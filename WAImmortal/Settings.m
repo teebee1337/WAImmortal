@@ -265,8 +265,8 @@
                 cell.accessoryView = toggle;
                 break;
             case 3:
-                cell.textLabel.text = @"Lock All Chats (Face ID)";
-                cell.detailTextLabel.text = @"Require Face ID when opening any conversation";
+                cell.textLabel.text = @"Lock All Chats";
+                cell.detailTextLabel.text = @"Require device authentication when opening a conversation";
                 toggle.on = s.lockAllChats;
                 toggle.tag = 404;
                 cell.accessoryView = toggle;

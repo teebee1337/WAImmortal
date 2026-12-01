@@ -4,6 +4,7 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <LocalAuthentication/LocalAuthentication.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #include <dlfcn.h>
 #include <substrate.h>
 #include <sys/sysctl.h>
@@ -23,6 +24,7 @@ static NSInteger gRuntimePatch = 8;
 
 static NSString *gNetworkOSVersion = @"26.7.3";
 static NSString *gNetworkOSBuild = @"23H131";
+static NSString *gRealOSBuild = @"";
 static NSString *gDeviceMachine = @"iPhone14,2";
 
 static int (*_orig_sysctlbyname)(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen) = NULL;
@@ -43,6 +45,11 @@ static void waimmortal_initSpoofConfig(void) {
             if (parts.count >= 1) gRealMajor = [parts[0] integerValue];
             if (parts.count >= 2) gRealMinor = [parts[1] integerValue];
             if (parts.count >= 3) gRealPatch = [parts[2] integerValue];
+        }
+        char realBuildBuf[64] = {0};
+        size_t realBuildLen = sizeof(realBuildBuf);
+        if (sysctlbyname("kern.osversion", realBuildBuf, &realBuildLen, NULL, 0) == 0 && realBuildBuf[0]) {
+            gRealOSBuild = [NSString stringWithUTF8String:realBuildBuf];
         }
 
         if (gRealMajor == 15) {
@@ -89,7 +96,9 @@ static void waimmortal_initSpoofConfig(void) {
                 [gDeviceMachine hasPrefix:@"iPad5,"]) {
                 gNetworkOSVersion = @"15.8.8";
                 gNetworkOSBuild = @"19H422";
-            } else if ([gDeviceMachine hasPrefix:@"iPhone10,"]) {
+            } else if ([gDeviceMachine hasPrefix:@"iPhone10,"] ||
+                       [gDeviceMachine isEqualToString:@"iPad6,11"] ||
+                       [gDeviceMachine isEqualToString:@"iPad6,12"]) {
                 gNetworkOSVersion = @"16.7.16";
                 gNetworkOSBuild = @"20H392";
             } else if ([gDeviceMachine hasPrefix:@"iPhone11,"]) {
@@ -269,10 +278,6 @@ static int waimmortal_writeSysctlString(const char *str, void *oldp, size_t *old
 }
 
 static int _new_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
-    if (name && strcmp(name, "kern.osversion") == 0) {
-        waimmortal_initSpoofConfig();
-        return waimmortal_writeSysctlString([gNetworkOSBuild UTF8String], oldp, oldlenp);
-    }
     if (name && strcmp(name, "kern.osproductversion") == 0) {
         waimmortal_initSpoofConfig();
         if (gShouldSpoofRuntime) {
@@ -315,7 +320,8 @@ static int _new_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void
 
 - (NSString *)operatingSystemVersionString {
     waimmortal_initSpoofConfig();
-    return [NSString stringWithFormat:@"Version %@ (Build %@)", gNetworkOSVersion, gNetworkOSBuild];
+    if (!gShouldSpoofRuntime || !gRealOSBuild.length) return %orig;
+    return [NSString stringWithFormat:@"Version %@ (Build %@)", gRuntimeVersion, gRealOSBuild];
 }
 
 %end
@@ -329,7 +335,7 @@ static NSDictionary *waimmortal_spoofSystemVersionDict(NSDictionary *dict, NSStr
     if (gShouldSpoofRuntime) {
         mut[@"ProductVersion"] = gRuntimeVersion;
     }
-    mut[@"ProductBuildVersion"] = gNetworkOSBuild;
+    if (gRealOSBuild.length) mut[@"ProductBuildVersion"] = gRealOSBuild;
     return [mut copy];
 }
 
@@ -483,9 +489,9 @@ static NSDictionary *waimmortal_spoofSystemVersionDict(NSDictionary *dict, NSStr
 // -------------------------------------------------------------
 // 3. Privacy & Stealth: Manual Blue Ticks & Anonymous Status
 // -------------------------------------------------------------
-static NSMutableDictionary<NSString *, NSArray *> *gPendingReadReceipts = nil;
+static NSMutableDictionary<NSString *, NSMutableArray *> *gPendingReadReceipts = nil;
 static NSObject *gPendingReceiptsLock = nil;
-static BOOL gIsFlushingReceipts = NO;
+static NSString *const kWAImmortalFlushingReceipts = @"WAImmortalFlushingReceipts";
 static __weak XMPPConnectionMain *gLastXMPPConnection = nil;
 static __weak id gLastSentMsg = nil;
 
@@ -496,7 +502,7 @@ static __weak id gLastSentMsg = nil;
     if (!messages || messages.count == 0) return;
 
     // If currently flushing receipts upon reply, send immediately to server
-    if (gIsFlushingReceipts) {
+    if ([[[NSThread currentThread] threadDictionary][kWAImmortalFlushingReceipts] boolValue]) {
         %orig(messages);
         return;
     }
@@ -520,21 +526,24 @@ static __weak id gLastSentMsg = nil;
 
     // Manual Blue Ticks (Hold until reply)
     if (s.manualBlueTicks) {
-        id firstMsg = messages.firstObject;
-        id rawJid = [firstMsg respondsToSelector:@selector(chatJID)] ? [firstMsg performSelector:@selector(chatJID)] : nil;
-        NSString *jid = waimmortal_stringFromJID(rawJid);
-        if (jid && jid.length > 0 && ![jid containsString:@"status@broadcast"]) {
-            if (!gPendingReceiptsLock) {
-                gPendingReceiptsLock = [[NSObject alloc] init];
-            }
-            @synchronized(gPendingReceiptsLock) {
-                if (!gPendingReadReceipts) {
-                    gPendingReadReceipts = [[NSMutableDictionary alloc] init];
+        if (!gPendingReceiptsLock) gPendingReceiptsLock = [[NSObject alloc] init];
+        NSMutableArray *unidentified = [NSMutableArray array];
+        @synchronized(gPendingReceiptsLock) {
+            if (!gPendingReadReceipts) gPendingReadReceipts = [[NSMutableDictionary alloc] init];
+            for (id message in messages) {
+                id rawJid = [message respondsToSelector:@selector(chatJID)] ? [message performSelector:@selector(chatJID)] : nil;
+                NSString *jid = waimmortal_stringFromJID(rawJid);
+                if (jid.length && ![jid containsString:@"status@broadcast"]) {
+                    NSMutableArray *pending = gPendingReadReceipts[jid];
+                    if (!pending) pending = gPendingReadReceipts[jid] = [NSMutableArray array];
+                    if (![pending containsObject:message]) [pending addObject:message];
+                } else {
+                    [unidentified addObject:message];
                 }
-                gPendingReadReceipts[jid] = [messages copy];
             }
-            return; // Hold read receipt until user replies
         }
+        if (unidentified.count) %orig(unidentified);
+        return;
     }
 
     %orig(messages);
@@ -604,8 +613,7 @@ static void waimmortal_handleOutgoingMessageSent(id msg, WAChatManager *chatMgr)
         NSArray *pending = nil;
         @synchronized(gPendingReceiptsLock) {
             if (jid && jid.length > 0 && gPendingReadReceipts[jid]) {
-                pending = gPendingReadReceipts[jid];
-                [gPendingReadReceipts removeObjectForKey:jid];
+                pending = [gPendingReadReceipts[jid] copy];
             }
         }
         if (pending && pending.count > 0) {
@@ -616,15 +624,15 @@ static void waimmortal_handleOutgoingMessageSent(id msg, WAChatManager *chatMgr)
                 }
                 if (!conn) conn = gLastXMPPConnection;
                 if (conn && [conn respondsToSelector:@selector(sendReadReceiptsForMessagesIfNeeded:)]) {
-                    @synchronized(gPendingReceiptsLock) {
-                        gIsFlushingReceipts = YES;
-                    }
+                    [NSThread currentThread].threadDictionary[kWAImmortalFlushingReceipts] = @YES;
                     @try {
                         [conn sendReadReceiptsForMessagesIfNeeded:pending];
-                    } @finally {
                         @synchronized(gPendingReceiptsLock) {
-                            gIsFlushingReceipts = NO;
+                            [gPendingReadReceipts[jid] removeObjectsInArray:pending];
+                            if (gPendingReadReceipts[jid].count == 0) [gPendingReadReceipts removeObjectForKey:jid];
                         }
+                    } @finally {
+                        [[NSThread currentThread].threadDictionary removeObjectForKey:kWAImmortalFlushingReceipts];
                     }
                 }
             } @catch (NSException *e) {}
@@ -718,10 +726,20 @@ static void waimmortal_handleOutgoingMessageSent(id msg, WAChatManager *chatMgr)
 // -------------------------------------------------------------
 // 6. Privacy & Stealth: Anti-View-Once (Unlimited Viewing)
 // -------------------------------------------------------------
+static char kWAImmortalViewOnceKey;
+static BOOL waimmortal_isVoiceMessage(id message) {
+    SEL voice = NSSelectorFromString(@"isVoiceMessage");
+    SEL audio = NSSelectorFromString(@"isAudioMessage");
+    if ([message respondsToSelector:voice]) return ((BOOL (*)(id, SEL))objc_msgSend)(message, voice);
+    if ([message respondsToSelector:audio]) return ((BOOL (*)(id, SEL))objc_msgSend)(message, audio);
+    return NO;
+}
+
 %hook WAMessage
 
 - (BOOL)isViewOnce {
     if ([WAImmortalSettings sharedSettings].antiViewOnce) {
+        if (%orig) objc_setAssociatedObject(self, &kWAImmortalViewOnceKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return NO;
     }
     return %orig;
@@ -729,6 +747,7 @@ static void waimmortal_handleOutgoingMessageSent(id msg, WAChatManager *chatMgr)
 
 - (BOOL)isMessageViewOnce {
     if ([WAImmortalSettings sharedSettings].antiViewOnce) {
+        if (%orig) objc_setAssociatedObject(self, &kWAImmortalViewOnceKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return NO;
     }
     return %orig;
@@ -777,37 +796,36 @@ static void waimmortal_handleOutgoingMessageSent(id msg, WAChatManager *chatMgr)
 }
 
 - (BOOL)canSaveMedia {
-    if ([WAImmortalSettings sharedSettings].antiViewOnce || [WAImmortalSettings sharedSettings].voiceNoteExporter) {
-        return YES;
-    }
+    WAImmortalSettings *settings = [WAImmortalSettings sharedSettings];
+    if (settings.antiViewOnce && !objc_getAssociatedObject(self, &kWAImmortalViewOnceKey)) [self isViewOnce];
+    if ((settings.antiViewOnce && [objc_getAssociatedObject(self, &kWAImmortalViewOnceKey) boolValue]) ||
+        (settings.voiceNoteExporter && waimmortal_isVoiceMessage(self))) return YES;
     return %orig;
 }
 
 - (BOOL)containsSaveableMedia {
-    if ([WAImmortalSettings sharedSettings].antiViewOnce || [WAImmortalSettings sharedSettings].voiceNoteExporter) {
-        return YES;
-    }
+    WAImmortalSettings *settings = [WAImmortalSettings sharedSettings];
+    if (settings.antiViewOnce && !objc_getAssociatedObject(self, &kWAImmortalViewOnceKey)) [self isViewOnce];
+    if ((settings.antiViewOnce && [objc_getAssociatedObject(self, &kWAImmortalViewOnceKey) boolValue]) ||
+        (settings.voiceNoteExporter && waimmortal_isVoiceMessage(self))) return YES;
     return %orig;
 }
 
 - (BOOL)canForwardMedia {
-    if ([WAImmortalSettings sharedSettings].antiViewOnce || [WAImmortalSettings sharedSettings].voiceNoteExporter) {
-        return YES;
-    }
+    if ([WAImmortalSettings sharedSettings].antiViewOnce && !objc_getAssociatedObject(self, &kWAImmortalViewOnceKey)) [self isViewOnce];
+    if ([WAImmortalSettings sharedSettings].antiViewOnce && [objc_getAssociatedObject(self, &kWAImmortalViewOnceKey) boolValue]) return YES;
     return %orig;
 }
 
 - (BOOL)canBeForwarded {
-    if ([WAImmortalSettings sharedSettings].antiViewOnce || [WAImmortalSettings sharedSettings].voiceNoteExporter) {
-        return YES;
-    }
+    if ([WAImmortalSettings sharedSettings].antiViewOnce && !objc_getAssociatedObject(self, &kWAImmortalViewOnceKey)) [self isViewOnce];
+    if ([WAImmortalSettings sharedSettings].antiViewOnce && [objc_getAssociatedObject(self, &kWAImmortalViewOnceKey) boolValue]) return YES;
     return %orig;
 }
 
 - (BOOL)canEverBeForwarded {
-    if ([WAImmortalSettings sharedSettings].antiViewOnce || [WAImmortalSettings sharedSettings].voiceNoteExporter) {
-        return YES;
-    }
+    if ([WAImmortalSettings sharedSettings].antiViewOnce && !objc_getAssociatedObject(self, &kWAImmortalViewOnceKey)) [self isViewOnce];
+    if ([WAImmortalSettings sharedSettings].antiViewOnce && [objc_getAssociatedObject(self, &kWAImmortalViewOnceKey) boolValue]) return YES;
     return %orig;
 }
 
@@ -1897,7 +1915,7 @@ static BOOL gAppJustEnteredBackground = NO;
     [blurView.contentView addSubview:lockIcon];
 
     UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(20, blurView.bounds.size.height/2 + 16, blurView.bounds.size.width - 40, 24)];
-    lbl.text = @"Chat Locked with Face ID";
+    lbl.text = @"Chat Locked";
     lbl.textColor = [UIColor whiteColor];
     lbl.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
     lbl.textAlignment = NSTextAlignmentCenter;
@@ -1939,7 +1957,8 @@ static BOOL gAppJustEnteredBackground = NO;
             });
         }];
     } else {
-        [blurView removeFromSuperview];
+        // Leave the blur in place if authentication is unavailable.
+        NSLog(@"[WAImmortal] Chat authentication unavailable: %@", authError);
     }
 }
 
@@ -2060,6 +2079,8 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
         }
         NSLog(@"[WAImmortal] Successfully hooked symbol %s", name);
         MSHookFunction(sym, replacement, orig);
+    } else {
+        NSLog(@"[WAImmortal] Symbol unavailable: %s", name);
     }
 }
 
@@ -2076,7 +2097,9 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
         // Preload SharedModules if available
         NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
         NSString *sharedModulesPath = [bundlePath stringByAppendingPathComponent:@"Frameworks/SharedModules.framework/SharedModules"];
-        dlopen([sharedModulesPath UTF8String], RTLD_LAZY);
+        if (!dlopen([sharedModulesPath UTF8String], RTLD_LAZY)) {
+            NSLog(@"[WAImmortal] SharedModules could not be loaded: %s", dlerror());
+        }
 
         safelyHookSymbolOnce("WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion);
         safelyHookSymbolOnce("WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, (void **)&_orig_WADeprecatedPlatformCutOffDate);

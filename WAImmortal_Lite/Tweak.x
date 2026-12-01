@@ -18,6 +18,7 @@ static NSInteger gRuntimePatch = 8;
 
 static NSString *gNetworkOSVersion = @"26.7.3";
 static NSString *gNetworkOSBuild = @"23H131";
+static NSString *gRealOSBuild = @"";
 static NSString *gDeviceMachine = @"iPhone14,2";
 
 static int (*_orig_sysctlbyname)(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen) = NULL;
@@ -38,6 +39,11 @@ static void waimmortal_initSpoofConfig(void) {
             if (parts.count >= 1) gRealMajor = [parts[0] integerValue];
             if (parts.count >= 2) gRealMinor = [parts[1] integerValue];
             if (parts.count >= 3) gRealPatch = [parts[2] integerValue];
+        }
+        char realBuildBuf[64] = {0};
+        size_t realBuildLen = sizeof(realBuildBuf);
+        if (sysctlbyname("kern.osversion", realBuildBuf, &realBuildLen, NULL, 0) == 0 && realBuildBuf[0]) {
+            gRealOSBuild = [NSString stringWithUTF8String:realBuildBuf];
         }
 
         if (gRealMajor == 15) {
@@ -73,7 +79,9 @@ static void waimmortal_initSpoofConfig(void) {
                    [gDeviceMachine hasPrefix:@"iPad5,"]) {
             gNetworkOSVersion = @"15.8.8";
             gNetworkOSBuild = @"19H422";
-        } else if ([gDeviceMachine hasPrefix:@"iPhone10,"]) {
+        } else if ([gDeviceMachine hasPrefix:@"iPhone10,"] ||
+                   [gDeviceMachine isEqualToString:@"iPad6,11"] ||
+                   [gDeviceMachine isEqualToString:@"iPad6,12"]) {
             gNetworkOSVersion = @"16.7.16";
             gNetworkOSBuild = @"20H392";
         } else if ([gDeviceMachine hasPrefix:@"iPhone11,"]) {
@@ -143,10 +151,6 @@ static int waimmortal_writeSysctlString(const char *str, void *oldp, size_t *old
 }
 
 static int _new_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
-    if (name && strcmp(name, "kern.osversion") == 0) {
-        waimmortal_initSpoofConfig();
-        return waimmortal_writeSysctlString([gNetworkOSBuild UTF8String], oldp, oldlenp);
-    }
     if (name && strcmp(name, "kern.osproductversion") == 0) {
         waimmortal_initSpoofConfig();
         if (gShouldSpoofRuntime) {
@@ -189,7 +193,8 @@ static int _new_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void
 
 - (NSString *)operatingSystemVersionString {
     waimmortal_initSpoofConfig();
-    return [NSString stringWithFormat:@"Version %@ (Build %@)", gNetworkOSVersion, gNetworkOSBuild];
+    if (!gShouldSpoofRuntime || !gRealOSBuild.length) return %orig;
+    return [NSString stringWithFormat:@"Version %@ (Build %@)", gRuntimeVersion, gRealOSBuild];
 }
 
 %end
@@ -203,7 +208,7 @@ static NSDictionary *waimmortal_spoofSystemVersionDict(NSDictionary *dict, NSStr
     if (gShouldSpoofRuntime) {
         mut[@"ProductVersion"] = gRuntimeVersion;
     }
-    mut[@"ProductBuildVersion"] = gNetworkOSBuild;
+    if (gRealOSBuild.length) mut[@"ProductBuildVersion"] = gRealOSBuild;
     return [mut copy];
 }
 
@@ -453,6 +458,8 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
         }
         NSLog(@"[WAImmortal-Lite] Successfully hooked symbol %s", name);
         MSHookFunction(sym, replacement, orig);
+    } else {
+        NSLog(@"[WAImmortal-Lite] Symbol unavailable: %s", name);
     }
 }
 
@@ -464,7 +471,9 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
 
         NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
         NSString *sharedModulesPath = [bundlePath stringByAppendingPathComponent:@"Frameworks/SharedModules.framework/SharedModules"];
-        dlopen([sharedModulesPath UTF8String], RTLD_LAZY);
+        if (!dlopen([sharedModulesPath UTF8String], RTLD_LAZY)) {
+            NSLog(@"[WAImmortal-Lite] SharedModules could not be loaded: %s", dlerror());
+        }
 
         safelyHookSymbolOnce("WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion);
         safelyHookSymbolOnce("WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, (void **)&_orig_WADeprecatedPlatformCutOffDate);
