@@ -2,9 +2,32 @@
 #pragma once
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+
+static BOOL waimmortal_isProxyObject(id obj) {
+    if (!obj) return YES;
+    Class cls = object_getClass(obj);
+    if (!cls || class_isMetaClass(cls)) return YES;
+    Class proxyClass = [NSProxy class];
+    while (cls) {
+        if (cls == proxyClass) return YES;
+        cls = class_getSuperclass(cls);
+    }
+    return NO;
+}
+
+static BOOL waimmortal_inheritsFromNSObject(Class cls) {
+    Class root = [NSObject class];
+    while (cls) {
+        if (cls == root) return YES;
+        cls = class_getSuperclass(cls);
+    }
+    return NO;
+}
 
 static BOOL waimmortal_textIsOSUpdateWarning(NSString *text) {
-    if (![text isKindOfClass:[NSString class]] || text.length == 0) return NO;
+    if (!text || waimmortal_isProxyObject(text) || ![text isKindOfClass:[NSString class]] || text.length == 0) return NO;
     if ([text localizedCaseInsensitiveContainsString:@"iOS update required"] ||
         [text localizedCaseInsensitiveContainsString:@"Update your software to protect your account"] ||
         [text localizedCaseInsensitiveContainsString:@"software to log back in"] ||
@@ -38,7 +61,7 @@ static BOOL waimmortal_textIsOSUpdateWarning(NSString *text) {
 }
 
 static BOOL waimmortal_urlIsOSUpdateTarget(NSString *urlStr) {
-    if (![urlStr isKindOfClass:[NSString class]] || urlStr.length == 0) return NO;
+    if (!urlStr || waimmortal_isProxyObject(urlStr) || ![urlStr isKindOfClass:[NSString class]] || urlStr.length == 0) return NO;
     if ([urlStr localizedCaseInsensitiveContainsString:@"SOFTWARE_UPDATE"] ||
         [urlStr localizedCaseInsensitiveContainsString:@"about-supported-operating-systems"] ||
         [urlStr localizedCaseInsensitiveContainsString:@"supported-operating-systems"]) {
@@ -53,26 +76,37 @@ static BOOL waimmortal_urlIsOSUpdateTarget(NSString *urlStr) {
     return NO;
 }
 
-static NSString *waimmortal_safeStringProperty(id obj, SEL sel) {
-    if (!obj || ![obj respondsToSelector:sel]) return nil;
+static id waimmortal_safeObjectProperty(id obj, SEL sel) {
+    if (!obj || !sel || waimmortal_isProxyObject(obj)) return nil;
+    Class cls = object_getClass(obj);
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m && waimmortal_inheritsFromNSObject(cls)) {
+        @try {
+            if ([cls resolveInstanceMethod:sel]) {
+                m = class_getInstanceMethod(cls, sel);
+            }
+        } @catch (NSException *e) {
+            return nil;
+        }
+    }
+    if (!m || method_getNumberOfArguments(m) != 2) return nil;
+    char retType[16] = {0};
+    method_getReturnType(m, retType, sizeof(retType));
+    if (retType[0] != '@') return nil;
     @try {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
-        id val = [obj performSelector:sel];
-#pragma clang diagnostic pop
-        if ([val isKindOfClass:[NSString class]]) return (NSString *)val;
-        if ([val isKindOfClass:[NSAttributedString class]]) return [(NSAttributedString *)val string];
+        id val = ((id (*)(id, SEL))objc_msgSend)(obj, sel);
+        if (!val || waimmortal_isProxyObject(val)) return nil;
+        return val;
     } @catch (NSException *e) {}
     return nil;
 }
 
-static id waimmortal_safeObjectProperty(id obj, SEL sel) {
-    if (!obj || ![obj respondsToSelector:sel]) return nil;
+static NSString *waimmortal_safeStringProperty(id obj, SEL sel) {
+    id val = waimmortal_safeObjectProperty(obj, sel);
+    if (!val) return nil;
     @try {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
-        return [obj performSelector:sel];
-#pragma clang diagnostic pop
+        if ([val isKindOfClass:[NSString class]]) return (NSString *)val;
+        if ([val isKindOfClass:[NSAttributedString class]]) return [(NSAttributedString *)val string];
     } @catch (NSException *e) {}
     return nil;
 }
@@ -114,7 +148,7 @@ static BOOL waimmortal_isOSUpdateQuickPromotion(id promo) {
 }
 
 static NSArray *waimmortal_filterOSUpdatePromotions(NSArray *promotions) {
-    if (![promotions isKindOfClass:[NSArray class]] || promotions.count == 0) return promotions;
+    if (!promotions || waimmortal_isProxyObject(promotions) || ![promotions isKindOfClass:[NSArray class]] || promotions.count == 0) return promotions;
     NSMutableArray *filtered = nil;
     for (NSUInteger i = 0; i < promotions.count; i++) {
         id promo = promotions[i];
@@ -133,7 +167,7 @@ static NSArray *waimmortal_filterOSUpdatePromotions(NSArray *promotions) {
 }
 
 static BOOL waimmortal_bannerViewContainsOSUpdateWarning(UIView *v, int depth, BOOL allowTableCells) {
-    if (!v || depth > 10) return NO;
+    if (!v || depth > 10 || waimmortal_isProxyObject(v)) return NO;
     if ([v isKindOfClass:[UITabBar class]] || [v isKindOfClass:[UINavigationBar class]]) {
         return NO;
     }
@@ -175,10 +209,12 @@ static BOOL waimmortal_bannerViewContainsOSUpdateWarning(UIView *v, int depth, B
         }
     }
 
-    if (waimmortal_textIsOSUpdateWarning(v.accessibilityLabel) ||
-        waimmortal_textIsOSUpdateWarning(v.accessibilityValue)) {
-        return YES;
-    }
+    @try {
+        if (waimmortal_textIsOSUpdateWarning(v.accessibilityLabel) ||
+            waimmortal_textIsOSUpdateWarning(v.accessibilityValue)) {
+            return YES;
+        }
+    } @catch (NSException *e) {}
 
     for (UIView *sub in v.subviews) {
         if (waimmortal_bannerViewContainsOSUpdateWarning(sub, depth + 1, allowTableCells)) {

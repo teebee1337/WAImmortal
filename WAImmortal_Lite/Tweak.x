@@ -264,26 +264,26 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
     }
     if ([v isKindOfClass:[UITableView class]]) {
         UITableView *tv = (UITableView *)v;
-        if (tv.tableHeaderView && waimmortal_bannerViewContainsOSUpdateWarning(tv.tableHeaderView, 0, YES)) {
+        if (tv.tableHeaderView && !tv.tableHeaderView.hidden &&
+            waimmortal_bannerViewContainsOSUpdateWarning(tv.tableHeaderView, 0, YES)) {
             waimmortal_collapseBannerView(tv.tableHeaderView);
         }
-        for (UITableViewCell *cell in tv.visibleCells) {
-            if (waimmortal_isBannerLikeClass([cell class]) &&
-                waimmortal_bannerViewContainsOSUpdateWarning(cell, 0, YES)) {
-                waimmortal_collapseBannerView(cell);
-            }
+        // Walk existing subviews without touching tv.visibleCells (which forces UITableView layout mid-layout).
+        for (UIView *sub in tv.subviews) {
+            waimmortal_scanAndHideOSUpdateBanner(sub, depth + 1);
         }
         return;
     }
     if ([v isKindOfClass:[UITableViewCell class]]) {
-        if (waimmortal_isBannerLikeClass([v class]) &&
+        if (!v.hidden &&
+            waimmortal_isBannerLikeClass([v class]) &&
             waimmortal_bannerViewContainsOSUpdateWarning(v, 0, YES)) {
             waimmortal_collapseBannerView(v);
         }
         return;
     }
     if (waimmortal_isBannerLikeClass([v class])) {
-        if (waimmortal_bannerViewContainsOSUpdateWarning(v, 0, YES)) {
+        if (!v.hidden && waimmortal_bannerViewContainsOSUpdateWarning(v, 0, YES)) {
             waimmortal_collapseBannerView(v);
             return;
         }
@@ -357,7 +357,8 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
 
 - (id)eligibleBannerCell {
     id cell = %orig;
-    if (cell && [cell isKindOfClass:[UIView class]] &&
+    if (cell && !waimmortal_isProxyObject(cell) &&
+        [cell isKindOfClass:[UIView class]] &&
         waimmortal_bannerViewContainsOSUpdateWarning((UIView *)cell, 0, YES)) {
         return nil;
     }
@@ -366,7 +367,8 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
 
 - (id)eligibleBannerCellCopy {
     id cell = %orig;
-    if (cell && [cell isKindOfClass:[UIView class]] &&
+    if (cell && !waimmortal_isProxyObject(cell) &&
+        [cell isKindOfClass:[UIView class]] &&
         waimmortal_bannerViewContainsOSUpdateWarning((UIView *)cell, 0, YES)) {
         return nil;
     }

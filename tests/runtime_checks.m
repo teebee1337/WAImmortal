@@ -103,6 +103,37 @@
 - (void)presentViewController:(id)vc animated:(BOOL)animated completion:(id)completion { self.presented = YES; }
 @end
 
+@interface WATestNilTargetProxy : NSProxy
+@end
+@implementation WATestNilTargetProxy
++ (instancetype)proxy { return [self alloc]; }
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)sel { return nil; }
+- (void)forwardInvocation:(NSInvocation *)invocation {}
+@end
+
+@interface WATestProxyConfigSubview : UIView
+@end
+@implementation WATestProxyConfigSubview
+- (id)config { return [WATestNilTargetProxy proxy]; }
+@end
+
+@interface WATestScalarConfigSubview : UIView
+@end
+@implementation WATestScalarConfigSubview
+- (NSInteger)config { return 42; }
+@end
+
+@interface WATestBannerConfig : NSObject
+@property (copy) NSString *title;
+@property (copy) NSString *body;
+@end
+@implementation WATestBannerConfig @end
+
+@interface WATestBannerView : UIView
+@property (strong) id config;
+@end
+@implementation WATestBannerView @end
+
 @protocol WATestSettings
 + (id)sharedSettings;
 @end
@@ -315,6 +346,24 @@ static int checkFullFeatures(void) {
     [manager attemptOutgoingVoiceCallWithParams:nil completion:nil];
     CHECK(manager.starts == 1);
     puts("PASS call guard without a presenter");
+
+    // Banner scanning must ignore NSProxy / non-object -config getters without throwing or crashing,
+    // while still collapsing real OS-update banners.
+    [settings setValue:@YES forKey:@"hideOSUpdateBanner"];
+    UIWindow *win = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 320, 480)];
+    WATestBannerView *safeBanner = [[WATestBannerView alloc] initWithFrame:CGRectMake(0, 0, 320, 60)];
+    [safeBanner addSubview:[[WATestProxyConfigSubview alloc] initWithFrame:CGRectZero]];
+    [safeBanner addSubview:[[WATestScalarConfigSubview alloc] initWithFrame:CGRectZero]];
+    [win addSubview:safeBanner];
+    CHECK(!safeBanner.hidden);
+    WATestBannerConfig *warnCfg = [WATestBannerConfig new];
+    warnCfg.title = @"iOS update required";
+    warnCfg.body = @"Update your software to protect your account.";
+    WATestBannerView *warnBanner = [[WATestBannerView alloc] initWithFrame:CGRectMake(0, 0, 320, 60)];
+    warnBanner.config = warnCfg;
+    [win addSubview:warnBanner];
+    CHECK(warnBanner.hidden);
+    puts("PASS banner scan survives NSProxy and scalar -config getters while hiding OS update banners");
     return 0;
 }
 

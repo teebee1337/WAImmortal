@@ -453,6 +453,7 @@ static NSObject *gPendingReceiptsLock = nil;
 static NSString *const kWAImmortalFlushingReceipts = @"WAImmortalFlushingReceipts";
 static __weak XMPPConnectionMain *gLastXMPPConnection = nil;
 static __weak id gLastSentMsg = nil;
+static os_unfair_lock gLastSentMsgLock = OS_UNFAIR_LOCK_INIT;
 
 static NSObject *waimmortal_receiptsLock(void) {
     static dispatch_once_t onceToken;
@@ -471,11 +472,15 @@ static BOOL waimmortal_isStatusJID(NSString *jid) {
 // Core Data objects can be deleted (chat cleared, message revoked) while queued; never hand those back to WhatsApp.
 static BOOL waimmortal_isLiveMessage(id msg) {
     if (!msg) return NO;
-    if ([msg isKindOfClass:[NSManagedObject class]]) {
-        NSManagedObject *mo = (NSManagedObject *)msg;
-        if (mo.isDeleted || mo.managedObjectContext == nil) return NO;
+    @try {
+        if ([msg isKindOfClass:[NSManagedObject class]]) {
+            NSManagedObject *mo = (NSManagedObject *)msg;
+            if (mo.isDeleted || mo.managedObjectContext == nil) return NO;
+        }
+        return YES;
+    } @catch (NSException *e) {
+        return NO;
     }
-    return YES;
 }
 
 static NSArray *waimmortal_liveMessages(NSArray *messages) {
@@ -648,8 +653,12 @@ static NSArray *waimmortal_filterOutgoingReceipts(NSArray *messages) {
 }
 
 static void waimmortal_handleOutgoingMessageSent(id msg, WAChatManager *chatMgr) {
-    if (!msg || msg == gLastSentMsg) return;
-    gLastSentMsg = msg;
+    if (!msg) return;
+    os_unfair_lock_lock(&gLastSentMsgLock);
+    BOOL duplicate = (msg == gLastSentMsg);
+    if (!duplicate) gLastSentMsg = msg;
+    os_unfair_lock_unlock(&gLastSentMsgLock);
+    if (duplicate) return;
 
     WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
     if (s.sendHaptics) {
@@ -737,16 +746,18 @@ static void waimmortal_handleOutgoingMessageSent(id msg, WAChatManager *chatMgr)
         %orig(message, arg2, arg3, date, arg5);
         return;
     }
-    if (message && [message respondsToSelector:@selector(setText:)]) {
-        NSString *current = [message respondsToSelector:@selector(text)] ? [message text] : @"";
-        if (current && current.length > 0) {
-            if (![current containsString:@"🗑️ [Revoked]"]) {
-                [message setText:[NSString stringWithFormat:@"🗑️ [Revoked] %@", current]];
+    @try {
+        if (message && [message respondsToSelector:@selector(setText:)]) {
+            NSString *current = [message respondsToSelector:@selector(text)] ? [message text] : @"";
+            if ([current isKindOfClass:[NSString class]] && current.length > 0) {
+                if (![current containsString:@"🗑️ [Revoked]"]) {
+                    [message setText:[NSString stringWithFormat:@"🗑️ [Revoked] %@", current]];
+                }
+            } else {
+                [message setText:@"🗑️ [Revoked]"];
             }
-        } else {
-            [message setText:@"🗑️ [Revoked]"];
         }
-    }
+    } @catch (NSException *e) {}
     return; // Prevent deletion from chat database
 }
 
@@ -1058,26 +1069,26 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
     }
     if ([v isKindOfClass:[UITableView class]]) {
         UITableView *tv = (UITableView *)v;
-        if (tv.tableHeaderView && waimmortal_bannerViewContainsOSUpdateWarning(tv.tableHeaderView, 0, YES)) {
+        if (tv.tableHeaderView && !tv.tableHeaderView.hidden &&
+            waimmortal_bannerViewContainsOSUpdateWarning(tv.tableHeaderView, 0, YES)) {
             waimmortal_collapseBannerView(tv.tableHeaderView);
         }
-        for (UITableViewCell *cell in tv.visibleCells) {
-            if ((waimmortal_classFlags([cell class]) & kWAIClassFlagBanner) &&
-                waimmortal_bannerViewContainsOSUpdateWarning(cell, 0, YES)) {
-                waimmortal_collapseBannerView(cell);
-            }
+        // Walk existing subviews without touching tv.visibleCells (which forces UITableView layout mid-layout).
+        for (UIView *sub in tv.subviews) {
+            waimmortal_scanAndHideOSUpdateBanner(sub, depth + 1);
         }
         return;
     }
     if ([v isKindOfClass:[UITableViewCell class]]) {
-        if ((waimmortal_classFlags([v class]) & kWAIClassFlagBanner) &&
+        if (!v.hidden &&
+            (waimmortal_classFlags([v class]) & kWAIClassFlagBanner) &&
             waimmortal_bannerViewContainsOSUpdateWarning(v, 0, YES)) {
             waimmortal_collapseBannerView(v);
         }
         return;
     }
     if (waimmortal_classFlags([v class]) & kWAIClassFlagBanner) {
-        if (waimmortal_bannerViewContainsOSUpdateWarning(v, 0, YES)) {
+        if (!v.hidden && waimmortal_bannerViewContainsOSUpdateWarning(v, 0, YES)) {
             waimmortal_collapseBannerView(v);
             return;
         }
@@ -1186,6 +1197,7 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
 - (id)eligibleBannerCell {
     id cell = %orig;
     if (cell && [WAImmortalSettings sharedSettings].hideOSUpdateBanner &&
+        !waimmortal_isProxyObject(cell) &&
         [cell isKindOfClass:[UIView class]] &&
         waimmortal_bannerViewContainsOSUpdateWarning((UIView *)cell, 0, YES)) {
         return nil;
@@ -1196,6 +1208,7 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
 - (id)eligibleBannerCellCopy {
     id cell = %orig;
     if (cell && [WAImmortalSettings sharedSettings].hideOSUpdateBanner &&
+        !waimmortal_isProxyObject(cell) &&
         [cell isKindOfClass:[UIView class]] &&
         waimmortal_bannerViewContainsOSUpdateWarning((UIView *)cell, 0, YES)) {
         return nil;
@@ -1269,7 +1282,8 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
             if (completion) completion();
             return;
         }
-        if ([viewControllerToPresent isKindOfClass:[UIAlertController class]]) {
+        if ([WAImmortalSettings sharedSettings].hideOSUpdateBanner &&
+            [viewControllerToPresent isKindOfClass:[UIAlertController class]]) {
             UIAlertController *alert = (UIAlertController *)viewControllerToPresent;
             NSString *combined = [NSString stringWithFormat:@"%@ %@", alert.title ?: @"", alert.message ?: @""];
             if (waimmortal_textIsOSUpdateWarning(combined)) {
@@ -1474,8 +1488,11 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc) {
     if (![filtered isEqualToArray:current]) {
         UIViewController *previouslySelected = tbc.selectedViewController;
         tWAITabSetterDepth++;
-        [tbc setViewControllers:filtered animated:NO];
-        tWAITabSetterDepth--;
+        @try {
+            [tbc setViewControllers:filtered animated:NO];
+        } @finally {
+            tWAITabSetterDepth--;
+        }
         if (previouslySelected && [filtered containsObject:previouslySelected]) {
             tbc.selectedIndex = [filtered indexOfObject:previouslySelected];
         } else {
@@ -1561,8 +1578,11 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc) {
     objc_setAssociatedObject(self, &kWAIOriginalTabsKey, [viewControllers copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     gActiveTabBarController = self;
     tWAITabSetterDepth++;
-    %orig(waimmortal_filteredTabs(viewControllers), animated);
-    tWAITabSetterDepth--;
+    @try {
+        %orig(waimmortal_filteredTabs(viewControllers), animated);
+    } @finally {
+        tWAITabSetterDepth--;
+    }
     if (!gInitialTabSelected) {
         waimmortal_selectChatsTab(self);
     }
@@ -1576,8 +1596,11 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc) {
     objc_setAssociatedObject(self, &kWAIOriginalTabsKey, [viewControllers copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     gActiveTabBarController = self;
     tWAITabSetterDepth++;
-    %orig(waimmortal_filteredTabs(viewControllers));
-    tWAITabSetterDepth--;
+    @try {
+        %orig(waimmortal_filteredTabs(viewControllers));
+    } @finally {
+        tWAITabSetterDepth--;
+    }
     if (!gInitialTabSelected) {
         waimmortal_selectChatsTab(self);
     }
