@@ -59,10 +59,13 @@
 
 @interface WAStatusViewerSectionView : UIView
 @property (weak) id delegate;
-- (UIMenu *)headerViewMenuForMoreOptions:(UIMenu *)menu;
+@property (copy) id (^menuBuilder)(void);
+- (UIMenu *)headerViewMenuForMoreOptions:(id)menu;
 @end
 @implementation WAStatusViewerSectionView
-- (UIMenu *)headerViewMenuForMoreOptions:(UIMenu *)menu { return menu; }
+- (UIMenu *)headerViewMenuForMoreOptions:(id)menu {
+    return self.menuBuilder ? self.menuBuilder() : menu;
+}
 @end
 
 @interface WATestPhotoLibrary : NSObject
@@ -107,6 +110,53 @@
 @end
 @implementation WATestNilTargetProxy
 + (instancetype)proxy { return [self alloc]; }
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)sel { return nil; }
+- (void)forwardInvocation:(NSInvocation *)invocation {}
+@end
+
+@interface WDSActionConfiguration : NSProxy
+@property (nonatomic, copy) NSString *wdsTitle;
+@property (nonatomic, copy) void (^wdsCallback)(void);
++ (id)actionWithTitle:(NSString *)title callback:(void (^)(void))callback;
+@end
+@implementation WDSActionConfiguration
++ (id)actionWithTitle:(NSString *)title callback:(void (^)(void))callback {
+    WDSActionConfiguration *cfg = [self alloc];
+    cfg->_wdsTitle = [title copy];
+    cfg->_wdsCallback = [callback copy];
+    return cfg;
+}
+- (NSString *)wdsTitle { return _wdsTitle; }
+- (void (^)(void))wdsCallback { return _wdsCallback; }
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)sel { return nil; }
+- (void)forwardInvocation:(NSInvocation *)invocation {}
+@end
+
+@interface WDSActionGroupConfiguration : NSProxy
+@property (nonatomic, copy) NSArray *wdsActions;
+- (instancetype)initWithActions:(NSArray *)actions;
+@end
+@implementation WDSActionGroupConfiguration
+- (instancetype)initWithActions:(NSArray *)actions {
+    _wdsActions = [actions copy];
+    return self;
+}
+- (NSArray *)wdsActions { return _wdsActions; }
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)sel { return nil; }
+- (void)forwardInvocation:(NSInvocation *)invocation {}
+@end
+
+@interface WDSMenuConfiguration : NSProxy
+@property (nonatomic, copy) NSArray *(^groupsProvider)(void);
++ (id)deferredWithTitle:(NSString *)title groups:(NSArray *(^)(void))groups;
+@end
+@implementation WDSMenuConfiguration
++ (id)deferredWithTitle:(NSString *)title groups:(NSArray *(^)(void))groups {
+    WDSMenuConfiguration *cfg = [self alloc];
+    cfg->_groupsProvider = [groups copy];
+    return cfg;
+}
+- (NSArray *(^)(void))groupsProvider { return _groupsProvider; }
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)sel { return nil; }
 - (void)forwardInvocation:(NSInvocation *)invocation {}
 @end
@@ -178,6 +228,23 @@ static int checkStatusDownloader(id settings) {
 
     [settings setValue:@YES forKey:@"statusDownloader"];
     CHECK([header headerViewMenuForMoreOptions:nil] == nil);
+    id proxyMenu = [WATestNilTargetProxy proxy];
+    CHECK([header headerViewMenuForMoreOptions:proxyMenu] == proxyMenu);
+    WDSActionConfiguration *nativeWDSAction = [WDSActionConfiguration actionWithTitle:@"Native WDS" callback:^{}];
+    WDSActionGroupConfiguration *nativeWDSGroup = [[WDSActionGroupConfiguration alloc] initWithActions:@[nativeWDSAction]];
+    header.menuBuilder = ^id{
+        return [WDSMenuConfiguration deferredWithTitle:nil groups:^NSArray *{
+            return @[nativeWDSGroup];
+        }];
+    };
+    WDSMenuConfiguration *wdsMenu = (WDSMenuConfiguration *)[header headerViewMenuForMoreOptions:nil];
+    header.menuBuilder = nil;
+    NSArray *wdsGroups = [wdsMenu groupsProvider]();
+    CHECK(wdsGroups.count == 2);
+    WDSActionGroupConfiguration *addedGroup = wdsGroups.lastObject;
+    CHECK([addedGroup wdsActions].count == 1);
+    WDSActionConfiguration *addedAction = [addedGroup wdsActions].firstObject;
+    CHECK([[addedAction wdsTitle] isEqualToString:@"Save to Photos"]);
     UIMenu *menu = [header headerViewMenuForMoreOptions:nativeMenu];
     CHECK(menu.children.count == 2 && [menu.children.firstObject.title isEqualToString:nativeAction.title]);
     CHECK([menu.children.lastObject.title isEqualToString:@"Save to Photos"] && saveFromHeader && viewer.statusReads == 0);
@@ -211,6 +278,24 @@ static int checkStatusDownloader(id settings) {
     header.delegate = nil;
     saveFromHeader((UIAction *)menu.children.lastObject);
     CHECK(photos.saves == 2);
+
+    header.delegate = viewer;
+    viewer.openingStatus = NO;
+    viewer.selectedStatus = next;
+    [addedAction wdsCallback]();
+    CHECK(photos.saves == 3);
+    [settings setValue:@NO forKey:@"statusDownloader"];
+    [addedAction wdsCallback]();
+    CHECK(photos.saves == 3);
+    header.menuBuilder = ^id{
+        return [WDSMenuConfiguration deferredWithTitle:nil groups:^NSArray *{
+            return @[nativeWDSGroup];
+        }];
+    };
+    WDSMenuConfiguration *disabledWdsMenu = (WDSMenuConfiguration *)[header headerViewMenuForMoreOptions:nil];
+    header.menuBuilder = nil;
+    CHECK([disabledWdsMenu groupsProvider]().count == 1);
+    [settings setValue:@YES forKey:@"statusDownloader"];
 
     method_setImplementation(makeActionMethod, (IMP)originalAction);
     method_setImplementation(sharedLibrary, originalLibrary);

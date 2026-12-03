@@ -142,6 +142,18 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
 - (void)addButtonsToActionSheet:(WAActionSheetPresenter *)actionSheet forIncomingStatusMessage:(id)arg2;
 @end
 
+@interface WDSActionConfiguration : NSProxy
++ (id)actionWithTitle:(NSString *)title callback:(void (^)(void))callback;
+@end
+
+@interface WDSActionGroupConfiguration : NSProxy
+- (instancetype)initWithActions:(NSArray *)actions;
+@end
+
+@interface WDSMenuConfiguration : NSProxy
++ (id)deferredWithTitle:(NSString *)title groups:(NSArray *(^)(void))groups;
+@end
+
 @interface WAImmortalStatusModelProbe : NSObject
 - (BOOL)isFromMe;
 - (id)statusModel;
@@ -2127,6 +2139,60 @@ static void waimmortal_saveSelectedStatus(id item, id displayed) {
     }
 }
 
+static void waimmortal_saveStatusFromSection(UIView *section) {
+    if (![WAImmortalSettings sharedSettings].statusDownloader) return;
+    // WhatsApp can build this menu before the viewer has selected a status.
+    @try {
+        Class viewerClass = NSClassFromString(@"WAStatusViewerViewController");
+        if (!viewerClass || !section) return;
+
+        UIResponder *responder = section;
+        while (responder && ![responder isKindOfClass:viewerClass]) responder = responder.nextResponder;
+        WAStatusViewerViewController *viewer = (WAStatusViewerViewController *)responder;
+        if (!viewer && [section respondsToSelector:@selector(delegate)]) {
+            id candidate = [section valueForKey:@"delegate"];
+            if (candidate && !waimmortal_isProxyObject(candidate) && [candidate isKindOfClass:viewerClass]) {
+                viewer = candidate;
+            }
+        }
+        id selected = [viewer respondsToSelector:@selector(currentStatusItem)] ? [viewer currentStatusItem] : nil;
+        id displayed = [viewer respondsToSelector:@selector(displayedStatus)] ? [viewer displayedStatus] : nil;
+        waimmortal_saveSelectedStatus(selected, displayed);
+    } @catch (NSException *exception) {
+        waimmortal_showToast(@"Couldn't save to Photos");
+    }
+}
+
+static __thread void *gWAIActiveStatusSectionPtr = NULL;
+
+static id waimmortal_makeWDSSaveActionGroup(UIView *section) {
+    Class actionCls = NSClassFromString(@"WDSActionConfiguration");
+    Class groupCls = NSClassFromString(@"WDSActionGroupConfiguration");
+    if (!actionCls || !groupCls) return nil;
+
+    SEL actionSel = @selector(actionWithTitle:callback:);
+    Method actionMethod = class_getClassMethod(actionCls, actionSel);
+    SEL groupSel = @selector(initWithActions:);
+    Method groupMethod = class_getInstanceMethod(groupCls, groupSel);
+    if (!actionMethod || !groupMethod) return nil;
+    if (method_getNumberOfArguments(actionMethod) != 4 || method_getNumberOfArguments(groupMethod) != 3) return nil;
+
+    char retType[16] = {0};
+    method_getReturnType(actionMethod, retType, sizeof(retType));
+    if (retType[0] != '@') return nil;
+    method_getReturnType(groupMethod, retType, sizeof(retType));
+    if (retType[0] != '@') return nil;
+
+    __weak UIView *weakSection = section;
+    void (^callback)(void) = ^{
+        waimmortal_saveStatusFromSection(weakSection);
+    };
+    id action = ((id (*)(id, SEL, NSString *, id))objc_msgSend)(actionCls, actionSel, @"Save to Photos", callback);
+    if (!action) return nil;
+    id group = [((WDSActionGroupConfiguration *)[groupCls alloc]) initWithActions:@[action]];
+    return group;
+}
+
 %hook WAStatusViewerViewController
 
 - (void)markCurrentStatusAsViewed {
@@ -2166,40 +2232,68 @@ static void waimmortal_saveSelectedStatus(id item, id displayed) {
 
 %end
 
+%hook WDSMenuConfiguration
+
++ (id)deferredWithTitle:(id)title groups:(id)groups {
+    UIView *activeSection = (__bridge UIView *)gWAIActiveStatusSectionPtr;
+    if (!activeSection || ![WAImmortalSettings sharedSettings].statusDownloader || !groups) {
+        return %orig(title, groups);
+    }
+    __weak UIView *weakSection = activeSection;
+    NSArray *(^origGroups)(void) = [groups copy];
+    NSArray *(^wrappedGroups)(void) = ^NSArray *{
+        NSArray *result = origGroups ? origGroups() : @[];
+        if (![WAImmortalSettings sharedSettings].statusDownloader) {
+            return result;
+        }
+        @try {
+            if (!result || waimmortal_isProxyObject(result) || ![result isKindOfClass:[NSArray class]]) {
+                return result;
+            }
+            id saveGroup = waimmortal_makeWDSSaveActionGroup(weakSection);
+            if (saveGroup) {
+                return [result arrayByAddingObject:saveGroup];
+            }
+        } @catch (NSException *e) {}
+        return result;
+    };
+    return %orig(title, wrappedGroups);
+}
+
+%end
+
 %hook WAStatusViewerSectionView
 
 - (UIMenu *)headerViewMenuForMoreOptions:(id)arg1 {
-    UIMenu *menu = %orig(arg1);
-    if (![WAImmortalSettings sharedSettings].statusDownloader || ![menu isKindOfClass:[UIMenu class]]) {
+    BOOL enabled = [WAImmortalSettings sharedSettings].statusDownloader;
+    void *prevSection = gWAIActiveStatusSectionPtr;
+    if (enabled) {
+        gWAIActiveStatusSectionPtr = (__bridge void *)self;
+    }
+    id menu = %orig(arg1);
+    gWAIActiveStatusSectionPtr = prevSection;
+    if (!enabled || !menu || waimmortal_isProxyObject(menu)) {
         return menu;
     }
-    __weak UIView *weakSection = (UIView *)self;
-    UIAction *saveAction = [UIAction actionWithTitle:@"Save to Photos"
-                                               image:[UIImage systemImageNamed:@"square.and.arrow.down"]
-                                          identifier:nil
-                                             handler:^(__kindof UIAction * _Nonnull action) {
-        if (![WAImmortalSettings sharedSettings].statusDownloader) return;
-        // WhatsApp can build this menu before the viewer has selected a status.
-        @try {
-            Class viewerClass = NSClassFromString(@"WAStatusViewerViewController");
-            UIView *section = weakSection;
-            if (!viewerClass || !section) return;
-
-            UIResponder *responder = section;
-            while (responder && ![responder isKindOfClass:viewerClass]) responder = responder.nextResponder;
-            WAStatusViewerViewController *viewer = (WAStatusViewerViewController *)responder;
-            if (!viewer && [section respondsToSelector:@selector(delegate)]) {
-                id candidate = [section valueForKey:@"delegate"];
-                if ([candidate isKindOfClass:viewerClass]) viewer = candidate;
-            }
-            id selected = [viewer respondsToSelector:@selector(currentStatusItem)] ? [viewer currentStatusItem] : nil;
-            id displayed = [viewer respondsToSelector:@selector(displayedStatus)] ? [viewer displayedStatus] : nil;
-            waimmortal_saveSelectedStatus(selected, displayed);
-        } @catch (NSException *exception) {
-            waimmortal_showToast(@"Couldn't save to Photos");
+    @try {
+        if (![menu isKindOfClass:[UIMenu class]]) {
+            return menu;
         }
-    }];
-    return [menu menuByReplacingChildren:[menu.children arrayByAddingObject:saveAction]];
+        __weak UIView *weakSection = (UIView *)self;
+        UIAction *saveAction = [UIAction actionWithTitle:@"Save to Photos"
+                                                   image:[UIImage systemImageNamed:@"square.and.arrow.down"]
+                                              identifier:nil
+                                                 handler:^(__kindof UIAction * _Nonnull action) {
+            waimmortal_saveStatusFromSection(weakSection);
+        }];
+        if (!saveAction) {
+            return menu;
+        }
+        NSArray *children = [((UIMenu *)menu).children isKindOfClass:[NSArray class]] ? ((UIMenu *)menu).children : @[];
+        return [(UIMenu *)menu menuByReplacingChildren:[children arrayByAddingObject:saveAction]];
+    } @catch (NSException *e) {
+        return menu;
+    }
 }
 
 %end
