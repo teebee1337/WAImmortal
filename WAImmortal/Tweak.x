@@ -93,6 +93,30 @@ static NSString *waimmortal_stringFromJID(id jidObj) {
 - (BOOL)canForwardMedia;
 - (BOOL)isEligibleForPlayedReceipts;
 - (NSString *)mediaPath;
+- (NSString *)mediaFilePath;
+- (NSURL *)mediaURL;
+- (NSString *)relativeMediaPath;
+- (id)mediaItem;
+- (id)mutableMediaItem;
+- (id)userContext;
+@end
+
+@interface WAImmortalMediaItemProbe : NSObject
+- (NSString *)mediaLocalPath;
++ (NSString *)absolutePathFrom:(NSString *)relPath userContext:(id)ctx;
+@end
+
+@interface WAViewOnceMessageViewController : UIViewController
+@end
+
+@interface WAGenericMediaBrowserViewController : UIViewController
+- (BOOL)isFullScreen;
+- (BOOL)shouldAddActionButtonsToNavbar;
+@end
+
+@interface WAMediaBrowserViewController : WAGenericMediaBrowserViewController
+- (id)currentMessage;
+- (id)currentMedia;
 @end
 
 @interface WAChatStorage : NSObject
@@ -897,9 +921,32 @@ static void waimmortal_handleOutgoingMessageSent(id msg, id sender) {
 // -------------------------------------------------------------
 // 6. Privacy & Stealth: Anti-View-Once (Unlimited Viewing)
 // -------------------------------------------------------------
-// Keep real isViewOnce / isMessageViewOnce intact so WhatsApp's view-once viewer can open the media.
-static BOOL waimmortal_isRealViewOnce(id msg) {
+// Mask isViewOnce / isMessageViewOnce ONLY inside save/share action builders so WhatsApp's view-once
+// viewer still opens normally from chat while native Save / Share paths remain unlocked.
+static __thread BOOL tWAIMaskViewOnceForSave = NO;
+
+static id waimmortal_unwrapMessageObject(id obj) {
+    if (!obj || waimmortal_isProxyObject(obj)) return nil;
+    static Class sMsgCls;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sMsgCls = NSClassFromString(@"WAMessage");
+    });
+    Class msgCls = sMsgCls ?: NSClassFromString(@"WAMessage");
+    if (msgCls && [obj isKindOfClass:msgCls]) return obj;
+    if ([obj respondsToSelector:@selector(message)]) {
+        id inner = waimmortal_safeObjectProperty(obj, @selector(message));
+        if (inner && !waimmortal_isProxyObject(inner)) return inner;
+    }
+    return obj;
+}
+
+static BOOL waimmortal_isRealViewOnce(id rawMsg) {
+    id msg = waimmortal_unwrapMessageObject(rawMsg);
+    if (!msg) return NO;
     BOOL result = NO;
+    BOOL prev = tWAIMaskViewOnceForSave;
+    tWAIMaskViewOnceForSave = NO;
     @try {
         if ([msg respondsToSelector:@selector(isViewOnce)]) {
             result = [msg isViewOnce];
@@ -907,7 +954,10 @@ static BOOL waimmortal_isRealViewOnce(id msg) {
         if (!result && [msg respondsToSelector:@selector(isMessageViewOnce)]) {
             result = ((BOOL (*)(id, SEL))objc_msgSend)(msg, @selector(isMessageViewOnce));
         }
-    } @catch (NSException *e) {}
+    } @catch (NSException *e) {
+    } @finally {
+        tWAIMaskViewOnceForSave = prev;
+    }
     return result;
 }
 
@@ -931,6 +981,20 @@ static BOOL waimmortal_shouldUnlockMediaActions(id msg) {
 }
 
 %hook WAMessage
+
+- (BOOL)isViewOnce {
+    if (tWAIMaskViewOnceForSave && [WAImmortalSettings sharedSettings].antiViewOnce) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (BOOL)isMessageViewOnce {
+    if (tWAIMaskViewOnceForSave && [WAImmortalSettings sharedSettings].antiViewOnce) {
+        return NO;
+    }
+    return %orig;
+}
 
 - (BOOL)canOpenViewOnceMessages {
     if ([WAImmortalSettings sharedSettings].antiViewOnce) {
@@ -1015,6 +1079,52 @@ static BOOL waimmortal_shouldUnlockMediaActions(id msg) {
     BOOL origValue = %orig;
     if (origValue) return YES;
     return waimmortal_shouldUnlockMediaActions(self);
+}
+
+- (id)saveableMediaItem {
+    id orig = %orig;
+    if (orig || !waimmortal_shouldUnlockMediaActions(self)) {
+        return orig;
+    }
+    BOOL prev = tWAIMaskViewOnceForSave;
+    tWAIMaskViewOnceForSave = YES;
+    @try {
+        orig = %orig;
+    } @finally {
+        tWAIMaskViewOnceForSave = prev;
+    }
+    if (!orig) {
+        orig = waimmortal_safeObjectProperty(self, @selector(mediaItem));
+    }
+    return orig;
+}
+
+- (void)saveMediaToCameraRoll {
+    if (!waimmortal_shouldUnlockMediaActions(self)) {
+        %orig;
+        return;
+    }
+    BOOL prev = tWAIMaskViewOnceForSave;
+    tWAIMaskViewOnceForSave = YES;
+    @try {
+        %orig;
+    } @finally {
+        tWAIMaskViewOnceForSave = prev;
+    }
+}
+
+- (void)saveMediaToCameraRollWithSaver:(id)saver {
+    if (!waimmortal_shouldUnlockMediaActions(self)) {
+        %orig(saver);
+        return;
+    }
+    BOOL prev = tWAIMaskViewOnceForSave;
+    tWAIMaskViewOnceForSave = YES;
+    @try {
+        %orig(saver);
+    } @finally {
+        tWAIMaskViewOnceForSave = prev;
+    }
 }
 
 - (BOOL)canForwardMedia {
@@ -2093,14 +2203,26 @@ static void waimmortal_finishPhotosSave(BOOL success, NSString *tempPath) {
         UINotificationFeedbackGenerator *gen = [[UINotificationFeedbackGenerator alloc] init];
         [gen notificationOccurred:success ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeError];
     });
-    waimmortal_showToast(success ? @"Saved to Photos" : @"Couldn't save to Photos");
+    if (success) {
+        waimmortal_showToast(@"Saved to Photos");
+        return;
+    }
+    PHAuthorizationStatus auth = [PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelAddOnly];
+    if (auth == PHAuthorizationStatusDenied || auth == PHAuthorizationStatusRestricted) {
+        waimmortal_showToast(@"Allow Photos access for WhatsApp in Settings");
+    } else {
+        waimmortal_showToast(@"Couldn't save to Photos");
+    }
 }
 
 // Saves the original file when Photos understands it (keeps full quality + metadata), else re-encodes.
 static void waimmortal_saveMediaFileToPhotos(NSString *mediaPath) {
     NSData *data = [NSData dataWithContentsOfFile:mediaPath options:NSDataReadingMappedIfSafe error:nil];
     NSString *imageUTI = waimmortal_imageUTIForData(data);
-    UIImage *img = imageUTI ? nil : [UIImage imageWithContentsOfFile:mediaPath];
+    UIImage *img = imageUTI ? nil : (data.length > 0 ? [UIImage imageWithData:data] : nil);
+    if (!imageUTI && !img) {
+        img = [UIImage imageWithContentsOfFile:mediaPath];
+    }
 
     NSURL *videoURL = nil;
     NSString *tempVideoPath = nil;
@@ -2324,9 +2446,49 @@ static id waimmortal_makeWDSSaveActionGroup(UIView *section) {
 
 %end
 
+%hook WDSActionConfiguration
+
++ (id)actionWithTitle:(id)title callback:(void (^)(void))callback {
+    if (!tWAIMaskViewOnceForSave || !callback) {
+        return %orig(title, callback);
+    }
+    void (^origCB)(void) = [callback copy];
+    void (^wrappedCB)(void) = ^{
+        if (![WAImmortalSettings sharedSettings].antiViewOnce) {
+            origCB();
+            return;
+        }
+        BOOL prev = tWAIMaskViewOnceForSave;
+        tWAIMaskViewOnceForSave = YES;
+        @try {
+            origCB();
+        } @finally {
+            tWAIMaskViewOnceForSave = prev;
+        }
+    };
+    return %orig(title, wrappedCB);
+}
+
+%end
+
 %hook WDSMenuConfiguration
 
 + (id)deferredWithTitle:(id)title groups:(id)groups {
+    if (tWAIMaskViewOnceForSave && groups) {
+        NSArray *(^origVO)(void) = [groups copy];
+        groups = ^NSArray *{
+            if (![WAImmortalSettings sharedSettings].antiViewOnce) {
+                return origVO ? origVO() : @[];
+            }
+            BOOL prev = tWAIMaskViewOnceForSave;
+            tWAIMaskViewOnceForSave = YES;
+            @try {
+                return origVO ? origVO() : @[];
+            } @finally {
+                tWAIMaskViewOnceForSave = prev;
+            }
+        };
+    }
     UIView *activeSection = (__bridge UIView *)gWAIActiveStatusSectionPtr;
     if (!activeSection || ![WAImmortalSettings sharedSettings].statusDownloader || !groups) {
         return %orig(title, groups);
@@ -2389,6 +2551,624 @@ static id waimmortal_makeWDSSaveActionGroup(UIView *section) {
         return [(UIMenu *)menu menuByReplacingChildren:[children arrayByAddingObject:saveAction]];
     } @catch (NSException *e) {
         return menu;
+    }
+}
+
+%end
+
+// -------------------------------------------------------------
+// 8b. Media: View-Once Viewer Direct Save & Screenshot Unblock
+// -------------------------------------------------------------
+static const NSInteger kWAIViewOnceSaveBarItemTag = 888778;
+static const NSInteger kWAIViewOnceSaveFloatingBtnTag = 888779;
+static char kWAIViewOnceMessageAssocKey;
+static char kWAICachedCandidatePtrKey;
+static char kWAICachedIsViewOnceKey;
+static char kWAINavItemPinnedSaveItemKey;
+static __thread BOOL tWAIUpdatingPinnedNavItems = NO;
+static CFAbsoluteTime gWAILastViewOnceSaveTapTime = 0.0;
+
+static NSString *waimmortal_extractViewOnceMediaPath(id rawObj, id fallbackCtx) {
+    if (!rawObj || waimmortal_isProxyObject(rawObj)) return nil;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray *candidates = nil;
+    id unwrapped = waimmortal_unwrapMessageObject(rawObj);
+    if (unwrapped && unwrapped != rawObj) {
+        candidates = @[unwrapped, rawObj];
+    } else if (unwrapped) {
+        candidates = @[unwrapped];
+    } else {
+        return nil;
+    }
+
+    for (id obj in candidates) {
+        NSString *p = waimmortal_existingStatusFilePath(obj);
+        if (p) return p;
+
+        @try {
+            if ([obj respondsToSelector:@selector(mediaFilePath)]) {
+                NSString *mfp = [obj mediaFilePath];
+                if ([mfp isKindOfClass:[NSString class]] && mfp.length > 0 && [fm fileExistsAtPath:mfp]) {
+                    return mfp;
+                }
+            }
+            if ([obj respondsToSelector:@selector(mediaURL)]) {
+                NSURL *u = [obj mediaURL];
+                if ([u isKindOfClass:[NSURL class]] && u.isFileURL && u.path.length > 0 && [fm fileExistsAtPath:u.path]) {
+                    return u.path;
+                }
+            }
+            for (NSString *itemKey in @[@"mediaItem", @"mutableMediaItem"]) {
+                SEL sel = NSSelectorFromString(itemKey);
+                id item = waimmortal_safeObjectProperty(obj, sel);
+                if (!item) continue;
+                NSString *lp = waimmortal_safeObjectProperty(item, @selector(mediaLocalPath));
+                if ([lp isKindOfClass:[NSString class]] && lp.length > 0) {
+                    if ([fm fileExistsAtPath:lp]) return lp;
+                    Class mediaItemCls = NSClassFromString(@"WAMediaItem");
+                    id ctx = waimmortal_safeObjectProperty(obj, @selector(userContext)) ?: fallbackCtx;
+                    if (ctx && mediaItemCls && [mediaItemCls respondsToSelector:@selector(absolutePathFrom:userContext:)]) {
+                        NSString *abs = ((NSString *(*)(id, SEL, NSString *, id))objc_msgSend)(mediaItemCls, @selector(absolutePathFrom:userContext:), lp, ctx);
+                        if ([abs isKindOfClass:[NSString class]] && abs.length > 0 && [fm fileExistsAtPath:abs]) {
+                            return abs;
+                        }
+                    }
+                }
+                NSURL *iu = waimmortal_safeObjectProperty(item, @selector(mediaURL));
+                if ([iu isKindOfClass:[NSURL class]] && iu.isFileURL && iu.path.length > 0 && [fm fileExistsAtPath:iu.path]) {
+                    return iu.path;
+                }
+            }
+            if ([obj respondsToSelector:@selector(relativeMediaPath)]) {
+                NSString *rel = [obj relativeMediaPath];
+                Class mediaItemCls = NSClassFromString(@"WAMediaItem");
+                id ctx = waimmortal_safeObjectProperty(obj, @selector(userContext)) ?: fallbackCtx;
+                if (ctx && [rel isKindOfClass:[NSString class]] && rel.length > 0 &&
+                    mediaItemCls && [mediaItemCls respondsToSelector:@selector(absolutePathFrom:userContext:)]) {
+                    NSString *abs = ((NSString *(*)(id, SEL, NSString *, id))objc_msgSend)(mediaItemCls, @selector(absolutePathFrom:userContext:), rel, ctx);
+                    if ([abs isKindOfClass:[NSString class]] && abs.length > 0 && [fm fileExistsAtPath:abs]) {
+                        return abs;
+                    }
+                }
+            }
+        } @catch (NSException *e) {}
+    }
+    return nil;
+}
+
+static NSString *waimmortal_findActivePlayerFilePath(UIView *view, int depth) {
+    if (!view || depth > 12 || view.hidden) return nil;
+    static Class sPlayerLayerCls;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sPlayerLayerCls = NSClassFromString(@"AVPlayerLayer");
+    });
+    if (sPlayerLayerCls && [view.layer isKindOfClass:sPlayerLayerCls]) {
+        id player = waimmortal_safeObjectProperty(view.layer, NSSelectorFromString(@"player"));
+        id item = waimmortal_safeObjectProperty(player, NSSelectorFromString(@"currentItem"));
+        id asset = waimmortal_safeObjectProperty(item, NSSelectorFromString(@"asset"));
+        NSURL *url = waimmortal_safeObjectProperty(asset, @selector(URL));
+        if ([url isKindOfClass:[NSURL class]] && url.isFileURL && url.path.length > 0 &&
+            [[NSFileManager defaultManager] fileExistsAtPath:url.path]) {
+            return url.path;
+        }
+    }
+    for (UIView *sub in view.subviews) {
+        NSString *found = waimmortal_findActivePlayerFilePath(sub, depth + 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static UIImage *waimmortal_findLargestRenderedImage(UIView *view, int depth) {
+    if (!view || depth > 12 || view.hidden || view.alpha < 0.05) return nil;
+    UIImage *best = nil;
+    CGFloat bestArea = 150.0 * 150.0;
+    if ([view isKindOfClass:[UIImageView class]]) {
+        UIImage *img = ((UIImageView *)view).image;
+        if (img) {
+            CGFloat area = (img.size.width * img.scale) * (img.size.height * img.scale);
+            if (area >= bestArea && view.bounds.size.width >= 100.0 && view.bounds.size.height >= 100.0) {
+                best = img;
+                bestArea = area;
+            }
+        }
+    }
+    for (UIView *sub in view.subviews) {
+        UIImage *cand = waimmortal_findLargestRenderedImage(sub, depth + 1);
+        if (cand) {
+            CGFloat area = (cand.size.width * cand.scale) * (cand.size.height * cand.scale);
+            if (area > bestArea) {
+                best = cand;
+                bestArea = area;
+            }
+        }
+    }
+    return best;
+}
+
+static BOOL waimmortal_isAudioExtension(NSString *ext) {
+    if (!ext.length) return NO;
+    NSString *lower = [ext lowercaseString];
+    return [lower isEqualToString:@"opus"] || [lower isEqualToString:@"ogg"] ||
+           [lower isEqualToString:@"m4a"] || [lower isEqualToString:@"aac"] ||
+           [lower isEqualToString:@"mp3"] || [lower isEqualToString:@"caf"] ||
+           [lower isEqualToString:@"wav"];
+}
+
+static void waimmortal_saveViewOnceFromController(UIViewController *vc, id rawMsg) {
+    if (!vc) return;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - gWAILastViewOnceSaveTapTime < 0.8) return;
+    gWAILastViewOnceSaveTapTime = now;
+
+    @try {
+        id msg = waimmortal_unwrapMessageObject(rawMsg);
+        id fallbackCtx = waimmortal_safeObjectProperty(vc, @selector(userContext));
+        NSString *path = waimmortal_extractViewOnceMediaPath(rawMsg, fallbackCtx);
+        if (!path.length && vc.viewIfLoaded) {
+            path = waimmortal_findActivePlayerFilePath(vc.viewIfLoaded, 0);
+        }
+        if (path.length > 0) {
+            NSString *ext = path.pathExtension;
+            if (waimmortal_isVoiceOrAudioMessage(msg) || waimmortal_isAudioExtension(ext)) {
+                NSString *cleanExt = ext.length > 0 ? [ext lowercaseString] : @"opus";
+                NSString *tmpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                    [NSString stringWithFormat:@"ViewOnce_Audio_%@.%@", [NSUUID UUID].UUIDString, cleanExt]];
+                if (![[NSFileManager defaultManager] copyItemAtPath:path toPath:tmpPath error:nil]) {
+                    tmpPath = path;
+                }
+                NSURL *shareURL = [NSURL fileURLWithPath:tmpPath];
+                UIActivityViewController *avc = [[UIActivityViewController alloc] initWithActivityItems:@[shareURL] applicationActivities:nil];
+                if (![tmpPath isEqualToString:path]) {
+                    NSString *cleanupPath = [tmpPath copy];
+                    avc.completionWithItemsHandler = ^(UIActivityType activityType, BOOL completed, NSArray *returnedItems, NSError *activityError) {
+                        [[NSFileManager defaultManager] removeItemAtPath:cleanupPath error:nil];
+                    };
+                }
+                UIViewController *presenter = vc;
+                while (presenter.presentedViewController && !presenter.presentedViewController.isBeingDismissed) {
+                    presenter = presenter.presentedViewController;
+                }
+                if (avc.popoverPresentationController) {
+                    avc.popoverPresentationController.sourceView = presenter.view;
+                    avc.popoverPresentationController.sourceRect = CGRectMake(MAX(0, presenter.view.bounds.size.width - 44.0), 64.0, 24.0, 24.0);
+                }
+                [presenter presentViewController:avc animated:YES completion:nil];
+                return;
+            }
+            waimmortal_saveMediaFileToPhotos(path);
+            return;
+        }
+
+        UIImage *rendered = waimmortal_findLargestRenderedImage(vc.viewIfLoaded, 0);
+        if (rendered) {
+            [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
+                [PHAssetChangeRequest creationRequestForAssetFromImage:rendered];
+            } completionHandler:^(BOOL ok, NSError * _Nullable err) {
+                waimmortal_finishPhotosSave(ok, nil);
+            }];
+            return;
+        }
+        waimmortal_showToast(@"Media isn't downloaded yet");
+    } @catch (NSException *e) {
+        waimmortal_showToast(@"Couldn't save media");
+    }
+}
+
+static id waimmortal_currentViewOnceCandidate(UIViewController *vc) {
+    if (!vc) return nil;
+    if ([vc respondsToSelector:@selector(currentMessage)]) {
+        id cur = [(WAMediaBrowserViewController *)vc currentMessage];
+        if (cur) return cur;
+    }
+    if ([vc respondsToSelector:@selector(currentMedia)]) {
+        id curMedia = [(WAMediaBrowserViewController *)vc currentMedia];
+        if (curMedia) return curMedia;
+    }
+    return objc_getAssociatedObject(vc, &kWAIViewOnceMessageAssocKey);
+}
+
+static void waimmortal_unprotectCaptureViews(UIView *root, int depth) {
+    if (!root || depth > 6) return;
+    if ([root isKindOfClass:[UITextField class]]) {
+        UITextField *tf = (UITextField *)root;
+        if (tf.isSecureTextEntry) {
+            tf.secureTextEntry = NO;
+        }
+    }
+    for (UIView *sub in root.subviews) {
+        waimmortal_unprotectCaptureViews(sub, depth + 1);
+    }
+}
+
+static BOOL waimmortal_cachedIsCandidateViewOnce(UIViewController *vc, id candidate) {
+    if (!candidate) return NO;
+    NSValue *cachedPtr = objc_getAssociatedObject(vc, &kWAICachedCandidatePtrKey);
+    if (cachedPtr && cachedPtr.pointerValue == (__bridge const void *)candidate) {
+        NSNumber *cachedVal = objc_getAssociatedObject(vc, &kWAICachedIsViewOnceKey);
+        if (cachedVal) return cachedVal.boolValue;
+    }
+    BOOL val = waimmortal_isRealViewOnce(candidate);
+    objc_setAssociatedObject(vc, &kWAICachedCandidatePtrKey, [NSValue valueWithPointer:(__bridge const void *)candidate], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(vc, &kWAICachedIsViewOnceKey, @(val), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return val;
+}
+
+static void waimmortal_setPinnedRightBarButtonItems(UINavigationItem *navItem, NSArray<UIBarButtonItem *> *items) {
+    BOOL prev = tWAIUpdatingPinnedNavItems;
+    tWAIUpdatingPinnedNavItems = YES;
+    @try {
+        navItem.rightBarButtonItems = items;
+    } @finally {
+        tWAIUpdatingPinnedNavItems = prev;
+    }
+}
+
+static void waimmortal_updateViewOnceSaveButton(UIViewController *vc, id explicitCandidate, BOOL forceForViewOnceVC, BOOL unprotectTree) {
+    if (!vc) return;
+    id candidate = explicitCandidate ?: waimmortal_currentViewOnceCandidate(vc);
+    BOOL enabled = [WAImmortalSettings sharedSettings].antiViewOnce &&
+                   (forceForViewOnceVC || waimmortal_cachedIsCandidateViewOnce(vc, candidate));
+
+    UINavigationItem *navItem = vc.navigationItem;
+    UIView *existingFloat = [vc.viewIfLoaded viewWithTag:kWAIViewOnceSaveFloatingBtnTag];
+
+    if (!enabled) {
+        if (navItem) {
+            objc_setAssociatedObject(navItem, &kWAINavItemPinnedSaveItemKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            NSArray<UIBarButtonItem *> *existing = navItem.rightBarButtonItems;
+            for (UIBarButtonItem *item in existing) {
+                if (item.tag == kWAIViewOnceSaveBarItemTag) {
+                    NSMutableArray *trimmed = [existing mutableCopy];
+                    [trimmed removeObject:item];
+                    waimmortal_setPinnedRightBarButtonItems(navItem, trimmed);
+                    break;
+                }
+            }
+        }
+        existingFloat.hidden = YES;
+        return;
+    }
+
+    if (unprotectTree && vc.viewIfLoaded) {
+        waimmortal_unprotectCaptureViews(vc.viewIfLoaded, 0);
+    }
+
+    BOOL isFS = ([vc respondsToSelector:@selector(isFullScreen)] && [(WAGenericMediaBrowserViewController *)vc isFullScreen]);
+    if (isFS) {
+        existingFloat.hidden = YES;
+        return;
+    }
+
+    UINavigationBar *navBar = vc.navigationController.navigationBar;
+    BOOL navBarAcceptsButtons = ![vc respondsToSelector:@selector(shouldAddActionButtonsToNavbar)] ||
+                                [(WAGenericMediaBrowserViewController *)vc shouldAddActionButtonsToNavbar];
+    BOOL hasVisibleNavBar = (vc.navigationController != nil &&
+                             !vc.navigationController.navigationBarHidden &&
+                             navBar != nil && !navBar.hidden && navBar.alpha > 0.05 &&
+                             navBarAcceptsButtons);
+    __weak UIViewController *weakVC = vc;
+
+    if (hasVisibleNavBar && navItem) {
+        UIBarButtonItem *pinnedItem = objc_getAssociatedObject(navItem, &kWAINavItemPinnedSaveItemKey);
+        if (!pinnedItem) {
+            UIAction *act = [UIAction actionWithTitle:@"Save"
+                                                image:[UIImage systemImageNamed:@"square.and.arrow.down"]
+                                           identifier:nil
+                                              handler:^(__kindof UIAction * _Nonnull action) {
+                UIViewController *strongVC = weakVC;
+                waimmortal_saveViewOnceFromController(strongVC, waimmortal_currentViewOnceCandidate(strongVC));
+            }];
+            pinnedItem = [[UIBarButtonItem alloc] initWithPrimaryAction:act];
+            pinnedItem.tag = kWAIViewOnceSaveBarItemTag;
+            pinnedItem.accessibilityLabel = @"Save View Once Media";
+            objc_setAssociatedObject(navItem, &kWAINavItemPinnedSaveItemKey, pinnedItem, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        NSArray<UIBarButtonItem *> *existing = navItem.rightBarButtonItems ?: @[];
+        BOOL alreadyPresent = NO;
+        for (UIBarButtonItem *item in existing) {
+            if (item.tag == kWAIViewOnceSaveBarItemTag) {
+                alreadyPresent = YES;
+                break;
+            }
+        }
+        if (!alreadyPresent) {
+            waimmortal_setPinnedRightBarButtonItems(navItem, [existing arrayByAddingObject:pinnedItem]);
+        }
+        existingFloat.hidden = YES;
+        return;
+    }
+
+    if (navItem && objc_getAssociatedObject(navItem, &kWAINavItemPinnedSaveItemKey)) {
+        objc_setAssociatedObject(navItem, &kWAINavItemPinnedSaveItemKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        NSArray<UIBarButtonItem *> *existing = navItem.rightBarButtonItems;
+        for (UIBarButtonItem *item in existing) {
+            if (item.tag == kWAIViewOnceSaveBarItemTag) {
+                NSMutableArray *trimmed = [existing mutableCopy];
+                [trimmed removeObject:item];
+                waimmortal_setPinnedRightBarButtonItems(navItem, trimmed);
+                break;
+            }
+        }
+    }
+
+    if (!vc.viewIfLoaded) return;
+    if (!existingFloat) {
+        UIAction *act = [UIAction actionWithTitle:@""
+                                            image:[UIImage systemImageNamed:@"square.and.arrow.down"]
+                                       identifier:nil
+                                          handler:^(__kindof UIAction * _Nonnull action) {
+            UIViewController *strongVC = weakVC;
+            waimmortal_saveViewOnceFromController(strongVC, waimmortal_currentViewOnceCandidate(strongVC));
+        }];
+        UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem primaryAction:act];
+        btn.tag = kWAIViewOnceSaveFloatingBtnTag;
+        btn.translatesAutoresizingMaskIntoConstraints = NO;
+        btn.backgroundColor = [UIColor colorWithWhite:0.12 alpha:0.78];
+        btn.tintColor = [UIColor whiteColor];
+        btn.layer.cornerRadius = 20.0;
+        btn.layer.masksToBounds = YES;
+        btn.accessibilityLabel = @"Save View Once Media";
+        [vc.view addSubview:btn];
+        UILayoutGuide *safe = vc.view.safeAreaLayoutGuide;
+        [NSLayoutConstraint activateConstraints:@[
+            [btn.widthAnchor constraintEqualToConstant:40.0],
+            [btn.heightAnchor constraintEqualToConstant:40.0],
+            [btn.topAnchor constraintEqualToAnchor:safe.topAnchor constant:56.0],
+            [btn.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16.0],
+        ]];
+        existingFloat = btn;
+    }
+    existingFloat.hidden = NO;
+    [vc.view bringSubviewToFront:existingFloat];
+}
+
+%hook UINavigationItem
+
+- (void)setRightBarButtonItems:(NSArray<UIBarButtonItem *> *)items animated:(BOOL)animated {
+    if (!tWAIUpdatingPinnedNavItems && [WAImmortalSettings sharedSettings].antiViewOnce) {
+        UIBarButtonItem *pinned = objc_getAssociatedObject(self, &kWAINavItemPinnedSaveItemKey);
+        if (pinned) {
+            BOOL found = NO;
+            for (UIBarButtonItem *item in items) {
+                if (item.tag == kWAIViewOnceSaveBarItemTag) {
+                    found = YES;
+                    break;
+                }
+            }
+            if (!found) {
+                items = items.count > 0 ? [items arrayByAddingObject:pinned] : @[pinned];
+            }
+        }
+    }
+    %orig(items, animated);
+}
+
+- (void)setRightBarButtonItem:(UIBarButtonItem *)item animated:(BOOL)animated {
+    if (!tWAIUpdatingPinnedNavItems && [WAImmortalSettings sharedSettings].antiViewOnce) {
+        UIBarButtonItem *pinned = objc_getAssociatedObject(self, &kWAINavItemPinnedSaveItemKey);
+        if (pinned && item.tag != kWAIViewOnceSaveBarItemTag) {
+            NSArray *combined = item ? @[item, pinned] : @[pinned];
+            [self setRightBarButtonItems:combined animated:animated];
+            return;
+        }
+    }
+    %orig(item, animated);
+}
+
+%end
+
+%hook UIAction
+
++ (instancetype)actionWithTitle:(NSString *)title image:(UIImage *)image identifier:(UIActionIdentifier)identifier handler:(UIActionHandler)handler {
+    if (!tWAIMaskViewOnceForSave || !handler) {
+        return %orig(title, image, identifier, handler);
+    }
+    UIActionHandler origHandler = [handler copy];
+    UIActionHandler wrapped = ^(__kindof UIAction * _Nonnull action) {
+        if (![WAImmortalSettings sharedSettings].antiViewOnce) {
+            origHandler(action);
+            return;
+        }
+        BOOL prev = tWAIMaskViewOnceForSave;
+        tWAIMaskViewOnceForSave = YES;
+        @try {
+            origHandler(action);
+        } @finally {
+            tWAIMaskViewOnceForSave = prev;
+        }
+    };
+    return %orig(title, image, identifier, wrapped);
+}
+
+%end
+
+%hook WABlockScreenshotViewProvider
+
+- (id)initWithIsProtected:(BOOL)isProtected {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce) {
+        return %orig(NO);
+    }
+    return %orig(isProtected);
+}
+
+- (BOOL)isProtected {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (void)setIsProtected:(BOOL)isProtected {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce) {
+        %orig(NO);
+        return;
+    }
+    %orig(isProtected);
+}
+
+%end
+
+%hook WAViewOnceSpLogger
+
+- (void)logWamEventScreenshotAttemptWithIsBlocked:(BOOL)blocked message:(id)msg {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce) return;
+    %orig(blocked, msg);
+}
+
+- (void)logWamEventScreenRecordingAttemptWithIsBlocked:(BOOL)blocked message:(id)msg messageType:(int)type {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce) return;
+    %orig(blocked, msg, type);
+}
+
+%end
+
+%hook WAViewOnceMessageViewController
+
+- (id)initWithMessage:(id)message dependencies:(id)deps userContext:(id)ctx protectedViewController:(id)pvc {
+    id res = %orig(message, deps, ctx, pvc);
+    if (res && message) {
+        objc_setAssociatedObject(res, &kWAIViewOnceMessageAssocKey, message, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return res;
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    %orig(animated);
+    waimmortal_updateViewOnceSaveButton(self, nil, YES, YES);
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig(animated);
+    waimmortal_updateViewOnceSaveButton(self, nil, YES, YES);
+}
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    waimmortal_updateViewOnceSaveButton(self, nil, YES, NO);
+}
+
+- (void)userDidTakeScreenshot:(id)note {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce) return;
+    %orig(note);
+}
+
+%end
+
+%hook WAGenericMediaBrowserViewController
+
+- (id)initWithGenericMediaManager:(id)mgr toolbar:(id)tb sendingWithForwardPicker:(BOOL)fwd isProtected:(BOOL)prot isReplyViewEnabled:(BOOL)rve isRepliesEnabled:(BOOL)re userContext:(id)ctx {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce) prot = NO;
+    return %orig(mgr, tb, fwd, prot, rve, re, ctx);
+}
+
+- (id)initWithGenericMediaManager:(id)mgr toolbar:(id)tb sendingWithForwardPicker:(BOOL)fwd isProtected:(BOOL)prot isReplyViewEnabled:(BOOL)rve userContext:(id)ctx {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce) prot = NO;
+    return %orig(mgr, tb, fwd, prot, rve, ctx);
+}
+
+- (id)initWithGenericMediaManager:(id)mgr toolbar:(id)tb sendingWithForwardPicker:(BOOL)fwd isProtected:(BOOL)prot userContext:(id)ctx {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce) prot = NO;
+    return %orig(mgr, tb, fwd, prot, ctx);
+}
+
+- (BOOL)isProtected {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce) return NO;
+    return %orig;
+}
+
+%end
+
+%hook WAMediaBrowserViewController
+
+- (id)initWithMediaManager:(id)mgr selectedMedia:(id)media sendingWithForwardPicker:(BOOL)fwd mediaBrowserAdditionalMenuItemsProviding:(id)prov entryPoint:(long long)ep userContext:(id)ctx disableActionAndForward:(BOOL)disableAction restrictsMediaActions:(BOOL)restricts {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce && waimmortal_isRealViewOnce(media)) {
+        disableAction = NO;
+        restricts = NO;
+    }
+    id res = %orig(mgr, media, fwd, prov, ep, ctx, disableAction, restricts);
+    if (res && media) {
+        objc_setAssociatedObject(res, &kWAIViewOnceMessageAssocKey, media, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return res;
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    %orig(animated);
+    waimmortal_updateViewOnceSaveButton(self, nil, NO, YES);
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig(animated);
+    waimmortal_updateViewOnceSaveButton(self, nil, NO, YES);
+}
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    waimmortal_updateViewOnceSaveButton(self, nil, NO, NO);
+}
+
+- (void)updateToolbar {
+    %orig;
+    waimmortal_updateViewOnceSaveButton(self, nil, NO, NO);
+}
+
+- (void)updateOverflowMenuItemsForMedia:(id)media {
+    if (![WAImmortalSettings sharedSettings].antiViewOnce || !waimmortal_isRealViewOnce(media)) {
+        %orig(media);
+        waimmortal_updateViewOnceSaveButton(self, media, NO, NO);
+        return;
+    }
+    BOOL prev = tWAIMaskViewOnceForSave;
+    tWAIMaskViewOnceForSave = YES;
+    @try {
+        %orig(media);
+    } @finally {
+        tWAIMaskViewOnceForSave = prev;
+    }
+    waimmortal_updateViewOnceSaveButton(self, media, NO, YES);
+}
+
+- (void)addSaveToCameraRollActionTo:(id)dest media:(id)media isGroupSuspended:(BOOL)suspended {
+    if (![WAImmortalSettings sharedSettings].antiViewOnce || !waimmortal_isRealViewOnce(media)) {
+        %orig(dest, media, suspended);
+        return;
+    }
+    BOOL prev = tWAIMaskViewOnceForSave;
+    tWAIMaskViewOnceForSave = YES;
+    @try {
+        %orig(dest, media, suspended);
+    } @finally {
+        tWAIMaskViewOnceForSave = prev;
+    }
+}
+
+- (void)addShareActionTo:(id)dest media:(id)media isGroupSuspended:(BOOL)suspended barButtonItem:(id)barItem {
+    if (![WAImmortalSettings sharedSettings].antiViewOnce || !waimmortal_isRealViewOnce(media)) {
+        %orig(dest, media, suspended, barItem);
+        return;
+    }
+    BOOL prev = tWAIMaskViewOnceForSave;
+    tWAIMaskViewOnceForSave = YES;
+    @try {
+        %orig(dest, media, suspended, barItem);
+    } @finally {
+        tWAIMaskViewOnceForSave = prev;
+    }
+}
+
+- (void)showActivityViewControllerForMedia:(id)media fromBarButtonItem:(id)barItem {
+    if (![WAImmortalSettings sharedSettings].antiViewOnce || !waimmortal_isRealViewOnce(media)) {
+        %orig(media, barItem);
+        return;
+    }
+    BOOL prev = tWAIMaskViewOnceForSave;
+    tWAIMaskViewOnceForSave = YES;
+    @try {
+        %orig(media, barItem);
+    } @finally {
+        tWAIMaskViewOnceForSave = prev;
     }
 }
 

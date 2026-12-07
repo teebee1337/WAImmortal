@@ -167,6 +167,8 @@
 @property BOOL expired;
 @property NSUInteger expirations;
 @property (strong) id viewOnceCount;
+@property (strong) id mediaItem;
+@property (copy) NSString *mediaPath;
 - (BOOL)isViewOnce;
 - (BOOL)isMessageViewOnce;
 - (BOOL)canOpenViewOnceMessages;
@@ -179,6 +181,7 @@
 - (void)setViewOnceMessageExpirationDate:(id)date postUpdateNotification:(BOOL)notify;
 - (BOOL)canSaveMedia;
 - (BOOL)canForwardMedia;
+- (id)saveableMediaItem;
 @end
 @implementation WAMessage
 - (BOOL)isViewOnce { return self.realViewOnce; }
@@ -193,6 +196,43 @@
 - (void)setViewOnceMessageExpirationDate:(id)date postUpdateNotification:(BOOL)notify { self.expirations++; }
 - (BOOL)canSaveMedia { return NO; }
 - (BOOL)canForwardMedia { return NO; }
+- (id)saveableMediaItem { return [self isViewOnce] ? nil : self.mediaItem; }
+@end
+
+@interface WABlockScreenshotViewProvider : NSObject
+@property BOOL isProtected;
+- (id)initWithIsProtected:(BOOL)isProtected;
+@end
+@implementation WABlockScreenshotViewProvider
+- (id)initWithIsProtected:(BOOL)isProtected {
+    if ((self = [super init])) _isProtected = isProtected;
+    return self;
+}
+@end
+
+@interface WAViewOnceMessageViewController : UIViewController
+- (id)initWithMessage:(id)message dependencies:(id)deps userContext:(id)ctx protectedViewController:(id)pvc;
+@end
+@implementation WAViewOnceMessageViewController
+- (id)initWithMessage:(id)message dependencies:(id)deps userContext:(id)ctx protectedViewController:(id)pvc {
+    return [super init];
+}
+@end
+
+@interface WAGenericMediaBrowserViewController : UIViewController
+@property BOOL fullScreen;
+@property BOOL isProtected;
+@property BOOL useNavbarButtons;
+- (BOOL)isFullScreen;
+- (BOOL)shouldAddActionButtonsToNavbar;
+@end
+@implementation WAGenericMediaBrowserViewController
+- (instancetype)init {
+    if ((self = [super init])) _useNavbarButtons = YES;
+    return self;
+}
+- (BOOL)isFullScreen { return self.fullScreen; }
+- (BOOL)shouldAddActionButtonsToNavbar { return self.useNavbarButtons; }
 @end
 
 @interface WAChatStorage : NSObject
@@ -274,6 +314,51 @@
 - (NSArray *(^)(void))groupsProvider { return _groupsProvider; }
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)sel { return nil; }
 - (void)forwardInvocation:(NSInvocation *)invocation {}
+@end
+
+@interface WAMediaBrowserViewController : WAGenericMediaBrowserViewController
+@property (strong) id currentMessage;
+@property BOOL capturedDisableAction;
+@property BOOL capturedRestricts;
+@property BOOL maskedDuringAddSave;
+@property (strong) UIAction *deferredSaveAction;
+@property BOOL maskedWhenDeferredExecuted;
+@property (copy) NSArray *(^deferredWDSGroups)(void);
+@property (copy) void (^deferredWDSActionCallback)(void);
+@property BOOL maskedInDeferredWDSGroups;
+@property BOOL maskedInDeferredWDSCallback;
+- (id)initWithMediaManager:(id)mgr selectedMedia:(id)media sendingWithForwardPicker:(BOOL)fwd mediaBrowserAdditionalMenuItemsProviding:(id)prov entryPoint:(long long)ep userContext:(id)ctx disableActionAndForward:(BOOL)disableAction restrictsMediaActions:(BOOL)restricts;
+- (void)addSaveToCameraRollActionTo:(id)dest media:(id)media isGroupSuspended:(BOOL)suspended;
+- (void)updateOverflowMenuItemsForMedia:(id)media;
+@end
+@implementation WAMediaBrowserViewController
+- (id)initWithMediaManager:(id)mgr selectedMedia:(id)media sendingWithForwardPicker:(BOOL)fwd mediaBrowserAdditionalMenuItemsProviding:(id)prov entryPoint:(long long)ep userContext:(id)ctx disableActionAndForward:(BOOL)disableAction restrictsMediaActions:(BOOL)restricts {
+    if ((self = [super init])) {
+        self.currentMessage = media;
+        self.capturedDisableAction = disableAction;
+        self.capturedRestricts = restricts;
+    }
+    return self;
+}
+- (void)addSaveToCameraRollActionTo:(id)dest media:(id)media isGroupSuspended:(BOOL)suspended {
+    self.maskedDuringAddSave = ![(WAMessage *)media isViewOnce];
+    __weak typeof(self) weakSelf = self;
+    self.deferredSaveAction = [UIAction actionWithTitle:@"Save" image:nil identifier:nil handler:^(__kindof UIAction *action) {
+        weakSelf.maskedWhenDeferredExecuted = ![(WAMessage *)media isViewOnce];
+    }];
+}
+- (void)updateOverflowMenuItemsForMedia:(id)media {
+    __weak typeof(self) weakSelf = self;
+    WDSMenuConfiguration *proxy = [WDSMenuConfiguration deferredWithTitle:@"More" groups:^NSArray *{
+        weakSelf.maskedInDeferredWDSGroups = ![(WAMessage *)media isViewOnce];
+        WDSActionConfiguration *act = [WDSActionConfiguration actionWithTitle:@"Save" callback:^{
+            weakSelf.maskedInDeferredWDSCallback = ![(WAMessage *)media isViewOnce];
+        }];
+        weakSelf.deferredWDSActionCallback = act.wdsCallback;
+        return @[];
+    }];
+    self.deferredWDSGroups = proxy.groupsProvider;
+}
 @end
 
 @interface WATestProxyConfigSubview : UIView
@@ -672,6 +757,66 @@ static int checkFullFeatures(void) {
     CHECK(voMsg.expirations == 0 && voMsg.viewOnceCount == nil);
     [voMsg setValue:@1 forKey:@"_viewOnceCount"];
     CHECK([[voMsg viewOnceCount] integerValue] == 0);
+    NSObject *dummyMediaItem = [NSObject new];
+    voMsg.mediaItem = dummyMediaItem;
+    CHECK([voMsg saveableMediaItem] == dummyMediaItem);
+    CHECK([voMsg isViewOnce]); // Still YES outside save contexts so viewer opens!
+
+    WABlockScreenshotViewProvider *ssProv = [[WABlockScreenshotViewProvider alloc] initWithIsProtected:YES];
+    CHECK(!ssProv.isProtected);
+    [ssProv setIsProtected:YES];
+    CHECK(!ssProv.isProtected);
+
+    WAViewOnceMessageViewController *voVC = [[WAViewOnceMessageViewController alloc] initWithMessage:voMsg dependencies:nil userContext:nil protectedViewController:nil];
+    UINavigationController *voNav = [[UINavigationController alloc] initWithRootViewController:voVC];
+    [voVC loadViewIfNeeded];
+    UITextField *captureTF = [[UITextField alloc] initWithFrame:CGRectZero];
+    captureTF.secureTextEntry = YES;
+    [voVC.view addSubview:captureTF];
+    [voVC viewWillAppear:NO];
+    CHECK(voNav && voVC.navigationItem.rightBarButtonItems.count == 1 && voVC.navigationItem.rightBarButtonItems.firstObject.tag == 888778);
+    CHECK(!captureTF.isSecureTextEntry);
+    // Async navbar replacement by WhatsApp (e.g. after NUX dismissal) must keep our pinned Save bar button!
+    UIBarButtonItem *waButton = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemTrash target:nil action:nil];
+    [voVC.navigationItem setRightBarButtonItems:@[waButton] animated:NO];
+    CHECK(voVC.navigationItem.rightBarButtonItems.count == 2 && voVC.navigationItem.rightBarButtonItems.lastObject.tag == 888778);
+
+    WAMediaBrowserViewController *mbVC = [[WAMediaBrowserViewController alloc] initWithMediaManager:nil selectedMedia:voMsg sendingWithForwardPicker:NO mediaBrowserAdditionalMenuItemsProviding:nil entryPoint:0 userContext:nil disableActionAndForward:YES restrictsMediaActions:YES];
+    CHECK(!mbVC.capturedDisableAction && !mbVC.capturedRestricts);
+    [mbVC addSaveToCameraRollActionTo:nil media:voMsg isGroupSuspended:NO];
+    CHECK(mbVC.maskedDuringAddSave && [voMsg isViewOnce]);
+    Ivar handlerIvar = class_getInstanceVariable([mbVC.deferredSaveAction class], "_handler");
+    void (^deferredHandler)(UIAction *) = handlerIvar ? object_getIvar(mbVC.deferredSaveAction, handlerIvar) : nil;
+    CHECK(deferredHandler != nil);
+    deferredHandler(mbVC.deferredSaveAction);
+    CHECK(mbVC.maskedWhenDeferredExecuted && [voMsg isViewOnce]);
+    [mbVC updateOverflowMenuItemsForMedia:voMsg];
+    CHECK(mbVC.deferredWDSGroups != nil);
+    mbVC.deferredWDSGroups();
+    CHECK(mbVC.maskedInDeferredWDSGroups && [voMsg isViewOnce]);
+    CHECK(mbVC.deferredWDSActionCallback != nil);
+    mbVC.deferredWDSActionCallback();
+    CHECK(mbVC.maskedInDeferredWDSCallback && [voMsg isViewOnce]);
+    UINavigationController *mbNav = [[UINavigationController alloc] initWithRootViewController:mbVC];
+    [mbVC loadViewIfNeeded];
+    [mbVC viewWillAppear:NO];
+    CHECK(mbNav && mbVC.navigationItem.rightBarButtonItems.count == 1 && mbVC.navigationItem.rightBarButtonItems.firstObject.tag == 888778);
+    // Liquid Glass / floating controls mode (shouldAddActionButtonsToNavbar == NO) must unpin navbar item, show floating button, and hide in fullscreen.
+    mbVC.useNavbarButtons = NO;
+    [mbVC viewDidLayoutSubviews];
+    UIView *floatBtn = [mbVC.view viewWithTag:888779];
+    CHECK(floatBtn && !floatBtn.hidden && mbVC.navigationItem.rightBarButtonItems.count == 0);
+    mbVC.fullScreen = YES;
+    [mbVC viewDidLayoutSubviews];
+    CHECK(floatBtn.hidden);
+
+    WAMessage *regularMsg = [WAMessage new];
+    regularMsg.realViewOnce = NO;
+    WAMediaBrowserViewController *regMB = [[WAMediaBrowserViewController alloc] initWithMediaManager:nil selectedMedia:regularMsg sendingWithForwardPicker:NO mediaBrowserAdditionalMenuItemsProviding:nil entryPoint:0 userContext:nil disableActionAndForward:NO restrictsMediaActions:NO];
+    UINavigationController *regNav = [[UINavigationController alloc] initWithRootViewController:regMB];
+    [regMB loadViewIfNeeded];
+    [regMB viewWillAppear:NO];
+    CHECK(regNav && regMB.navigationItem.rightBarButtonItems.count == 0);
     WAChatStorage *storage = [WAChatStorage new];
     __block BOOL deleteCompleted = NO;
     [storage deleteExpiredViewOnceContent:voMsg completion:^(BOOL ok) { deleteCompleted = ok; }];
@@ -679,7 +824,9 @@ static int checkFullFeatures(void) {
 
     [settings setValue:@NO forKey:@"antiViewOnce"];
     CHECK([voMsg isViewOnceOpened] && [voMsg isViewOnceExpired] && [voMsg shouldExpireViewOnceContent]);
-    CHECK(![voMsg canOpenViewOnceMessages] && ![voMsg canSaveMedia] && ![voMsg canForwardMedia]);
+    CHECK(![voMsg canOpenViewOnceMessages] && ![voMsg canSaveMedia] && ![voMsg canForwardMedia] && ![voMsg saveableMediaItem]);
+    WABlockScreenshotViewProvider *ssOff = [[WABlockScreenshotViewProvider alloc] initWithIsProtected:YES];
+    CHECK(ssOff.isProtected);
     [storage deleteExpiredViewOnceContent:voMsg completion:nil];
     CHECK(storage.deletedViewOnceCount == 1);
     puts("PASS Anti-View-Once keeps view-once openable, prevents expiration/deletion and unlocks save/forward");
