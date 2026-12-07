@@ -724,6 +724,21 @@ static int checkManualReceipts(id settings) {
     settleMainQueue();
     CHECK(!other.submitted.count);
     [settings setValue:@NO forKey:@"manualBlueTicks"];
+
+    // Legacy confinement-queue contexts must not crash when flushing receipts.
+    [settings setValue:@YES forKey:@"manualBlueTicks"];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    NSManagedObjectContext *confinementCtx = [[NSManagedObjectContext alloc] initWithConcurrencyType:NSConfinementConcurrencyType];
+#pragma clang diagnostic pop
+    confinementCtx.persistentStoreCoordinator = store;
+    WATestReceiptMessage *confinementMsg = [[WATestReceiptMessage alloc] initWithEntity:entity insertIntoManagedObjectContext:confinementCtx];
+    confinementMsg.chatJID = @"confinement-chat";
+    CHECK([confinementCtx save:nil] && !confinementMsg.objectID.isTemporaryID);
+    [primary sendReadReceiptsForMessagesIfNeeded:@[confinementMsg]];
+    [settings setValue:@NO forKey:@"manualBlueTicks"];
+    [primary sendReadReceiptsForMessagesIfNeeded:@[]];
+    [sender sendMessage:confinementMsg];
     puts("PASS Manual Blue Ticks deduplicates receipts, retains them while logged out and isolates connections");
     return 0;
 }
@@ -812,15 +827,47 @@ static int checkFullFeatures(void) {
 
     WAMessage *regularMsg = [WAMessage new];
     regularMsg.realViewOnce = NO;
+    // Swiping from a view-once item to a regular item in the media browser must clear the Save button.
+    mbVC.fullScreen = NO;
+    [mbVC updateOverflowMenuItemsForMedia:regularMsg];
+    CHECK(mbVC.navigationItem.rightBarButtonItems.count == 0 && floatBtn.hidden);
+    [mbVC updateOverflowMenuItemsForMedia:voMsg];
+    CHECK(mbVC.navigationItem.rightBarButtonItems.count == 0 && !floatBtn.hidden);
+
     WAMediaBrowserViewController *regMB = [[WAMediaBrowserViewController alloc] initWithMediaManager:nil selectedMedia:regularMsg sendingWithForwardPicker:NO mediaBrowserAdditionalMenuItemsProviding:nil entryPoint:0 userContext:nil disableActionAndForward:NO restrictsMediaActions:NO];
     UINavigationController *regNav = [[UINavigationController alloc] initWithRootViewController:regMB];
     [regMB loadViewIfNeeded];
     [regMB viewWillAppear:NO];
     CHECK(regNav && regMB.navigationItem.rightBarButtonItems.count == 0);
     WAChatStorage *storage = [WAChatStorage new];
+    dispatch_semaphore_t delSem = dispatch_semaphore_create(0);
     __block BOOL deleteCompleted = NO;
-    [storage deleteExpiredViewOnceContent:voMsg completion:^(BOOL ok) { deleteCompleted = ok; }];
+    [storage deleteExpiredViewOnceContent:voMsg completion:^(BOOL ok) {
+        deleteCompleted = ok;
+        dispatch_semaphore_signal(delSem);
+    }];
+    CHECK(dispatch_semaphore_wait(delSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC))) == 0);
     CHECK(deleteCompleted && storage.deletedViewOnceCount == 0);
+
+    dispatch_semaphore_t errSem = dispatch_semaphore_create(0);
+    __block BOOL errCompleted = NO;
+    __block id receivedErr = [NSError errorWithDomain:@"test" code:1 userInfo:nil];
+    [storage deleteExpiredViewOnceContent:voMsg completion:^(NSError *err) {
+        receivedErr = err;
+        errCompleted = YES;
+        dispatch_semaphore_signal(errSem);
+    }];
+    CHECK(dispatch_semaphore_wait(errSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC))) == 0);
+    CHECK(errCompleted && receivedErr == nil && storage.deletedViewOnceCount == 0);
+
+    dispatch_semaphore_t voidSem = dispatch_semaphore_create(0);
+    __block BOOL voidCompleted = NO;
+    [storage deleteExpiredViewOnceContent:voMsg completion:^{
+        voidCompleted = YES;
+        dispatch_semaphore_signal(voidSem);
+    }];
+    CHECK(dispatch_semaphore_wait(voidSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC))) == 0);
+    CHECK(voidCompleted && storage.deletedViewOnceCount == 0);
 
     [settings setValue:@NO forKey:@"antiViewOnce"];
     CHECK([voMsg isViewOnceOpened] && [voMsg isViewOnceExpired] && [voMsg shouldExpireViewOnceContent]);

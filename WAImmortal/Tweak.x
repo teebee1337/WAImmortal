@@ -498,7 +498,15 @@ static CFReadStreamRef _new_CFReadStreamCreateWithFile(CFAllocatorRef alloc, CFU
 @end
 
 // A connection owns its receipt queue. A new account or connection never inherits it.
-static NSMapTable<XMPPConnectionMain *, NSMutableDictionary<NSString *, NSMutableArray<WAImmortalPendingReceipt *> *> *> *gPendingReadReceipts;
+@interface WAImmortalWeakConnection : NSObject
+@property (nonatomic, weak) XMPPConnectionMain *connection;
+@end
+
+@implementation WAImmortalWeakConnection
+@end
+
+static char kWAIConnectionReceiptsKey;
+static NSMutableArray<WAImmortalWeakConnection *> *gWAIConnectionHolders;
 static NSString *const kWAImmortalFlushingReceipts = @"WAImmortalFlushingReceipts";
 static __weak id gLastSentMsg = nil;
 static os_unfair_lock gLastSentMsgLock = OS_UNFAIR_LOCK_INIT;
@@ -509,9 +517,33 @@ static NSObject *waimmortal_receiptsLock(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         lock = [NSObject new];
-        gPendingReadReceipts = [NSMapTable weakToStrongObjectsMapTable];
+        gWAIConnectionHolders = [NSMutableArray array];
     });
     return lock;
+}
+
+static NSMutableDictionary<NSString *, NSMutableArray<WAImmortalPendingReceipt *> *> *waimmortal_connectionChats(XMPPConnectionMain *connection, BOOL create) {
+    if (!connection) return nil;
+    NSMutableDictionary *chats = objc_getAssociatedObject(connection, &kWAIConnectionReceiptsKey);
+    if (!chats && create) {
+        chats = [NSMutableDictionary dictionary];
+        objc_setAssociatedObject(connection, &kWAIConnectionReceiptsKey, chats, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        BOOL tracked = NO;
+        for (NSInteger i = (NSInteger)gWAIConnectionHolders.count - 1; i >= 0; i--) {
+            XMPPConnectionMain *existing = gWAIConnectionHolders[(NSUInteger)i].connection;
+            if (!existing) {
+                [gWAIConnectionHolders removeObjectAtIndex:(NSUInteger)i];
+            } else if (existing == connection) {
+                tracked = YES;
+            }
+        }
+        if (!tracked) {
+            WAImmortalWeakConnection *holder = [WAImmortalWeakConnection new];
+            holder.connection = connection;
+            [gWAIConnectionHolders addObject:holder];
+        }
+    }
+    return chats;
 }
 
 static BOOL waimmortal_isStatusJID(NSString *jid) {
@@ -541,7 +573,7 @@ static BOOL waimmortal_connectionCanSendReceipts(XMPPConnectionMain *connection)
 
 static void waimmortal_finishReceiptBatch(XMPPConnectionMain *connection, NSArray<WAImmortalPendingReceipt *> *batch, BOOL submitted) {
     @synchronized (waimmortal_receiptsLock()) {
-        NSMutableDictionary *chats = [gPendingReadReceipts objectForKey:connection];
+        NSMutableDictionary *chats = waimmortal_connectionChats(connection, NO);
         for (WAImmortalPendingReceipt *entry in batch) {
             entry.flushing = NO;
             if (!submitted) continue;
@@ -583,7 +615,8 @@ static void waimmortal_flushPendingReceipts(XMPPConnectionMain *connection, NSSt
     if (!connection) return;
     NSMutableArray<WAImmortalPendingReceipt *> *all = [NSMutableArray array];
     @synchronized (waimmortal_receiptsLock()) {
-        NSMutableDictionary *chats = [gPendingReadReceipts objectForKey:connection];
+        NSMutableDictionary *chats = waimmortal_connectionChats(connection, NO);
+        if (!chats.count) return;
         NSArray *batches = jid ? (chats[jid] ? @[chats[jid]] : @[]) : chats.allValues;
         for (NSArray<WAImmortalPendingReceipt *> *entries in batches) {
             for (WAImmortalPendingReceipt *entry in entries) {
@@ -593,12 +626,15 @@ static void waimmortal_flushPendingReceipts(XMPPConnectionMain *connection, NSSt
             }
         }
     }
+    if (!all.count) return;
 
     NSMapTable<NSManagedObjectContext *, NSMutableArray *> *byContext = [NSMapTable strongToStrongObjectsMapTable];
     NSMutableArray *other = [NSMutableArray array];
     for (WAImmortalPendingReceipt *entry in all) {
         NSManagedObjectContext *context = entry.context;
-        if (!context) {
+        if (!context ||
+            (context.concurrencyType != NSPrivateQueueConcurrencyType &&
+             context.concurrencyType != NSMainQueueConcurrencyType)) {
             [other addObject:entry];
             continue;
         }
@@ -611,9 +647,13 @@ static void waimmortal_flushPendingReceipts(XMPPConnectionMain *connection, NSSt
     }
     for (NSManagedObjectContext *context in byContext) {
         NSArray *batch = [byContext objectForKey:context];
-        [context performBlock:^{
-            waimmortal_sendReceiptBatch(connection, batch, context);
-        }];
+        @try {
+            [context performBlock:^{
+                waimmortal_sendReceiptBatch(connection, batch, context);
+            }];
+        } @catch (NSException *exception) {
+            waimmortal_finishReceiptBatch(connection, batch, NO);
+        }
     }
     if (other.count) waimmortal_sendReceiptBatch(connection, other, nil);
 }
@@ -625,9 +665,16 @@ static XMPPConnectionMain *waimmortal_receiptConnection(id sender, id message, N
     id owner = waimmortal_safeObjectProperty(sender, @selector(userContext));
     NSManagedObjectContext *context = [message isKindOfClass:[NSManagedObject class]] ?
                                       [(NSManagedObject *)message managedObjectContext] : nil;
-    NSArray *connections;
+    NSMutableArray *connections = [NSMutableArray array];
     @synchronized (waimmortal_receiptsLock()) {
-        connections = gPendingReadReceipts.keyEnumerator.allObjects;
+        for (NSInteger i = (NSInteger)gWAIConnectionHolders.count - 1; i >= 0; i--) {
+            XMPPConnectionMain *conn = gWAIConnectionHolders[(NSUInteger)i].connection;
+            if (!conn) {
+                [gWAIConnectionHolders removeObjectAtIndex:(NSUInteger)i];
+                continue;
+            }
+            [connections addObject:conn];
+        }
     }
     XMPPConnectionMain *match = nil;
     for (XMPPConnectionMain *connection in connections) {
@@ -635,7 +682,7 @@ static XMPPConnectionMain *waimmortal_receiptConnection(id sender, id message, N
         if (owner && connectionOwner && owner != connectionOwner) continue;
         BOOL sameAccount = owner && owner == connectionOwner;
         @synchronized (waimmortal_receiptsLock()) {
-            NSArray<WAImmortalPendingReceipt *> *entries = [gPendingReadReceipts objectForKey:connection][jid];
+            NSArray<WAImmortalPendingReceipt *> *entries = waimmortal_connectionChats(connection, NO)[jid];
             if (!entries.count) continue;
             for (WAImmortalPendingReceipt *entry in entries) {
                 if (context && entry.context == context) {
@@ -677,11 +724,8 @@ static NSArray *waimmortal_filterOutgoingReceipts(XMPPConnectionMain *connection
         WAImmortalPendingReceipt *entry = waimmortal_pendingReceipt(message, jid);
         if (!entry) continue;
         @synchronized (waimmortal_receiptsLock()) {
-            NSMutableDictionary *chats = [gPendingReadReceipts objectForKey:connection];
-            if (!chats) {
-                chats = [NSMutableDictionary dictionary];
-                [gPendingReadReceipts setObject:chats forKey:connection];
-            }
+            NSMutableDictionary *chats = waimmortal_connectionChats(connection, YES);
+            if (!chats) continue;
             NSMutableArray<WAImmortalPendingReceipt *> *queued = chats[jid];
             if (!queued) {
                 queued = [NSMutableArray array];
@@ -874,10 +918,75 @@ static void waimmortal_handleOutgoingMessageSent(id msg, id sender) {
     return; // Prevent deletion from chat database
 }
 
+struct WAIBlockDescriptor1 {
+    unsigned long int reserved;
+    unsigned long int size;
+};
+
+struct WAIBlockDescriptor2 {
+    void (*copy)(void *dst, const void *src);
+    void (*dispose)(const void *);
+};
+
+struct WAIBlockDescriptor3 {
+    const char *signature;
+};
+
+struct WAIBlockLiteral {
+    void *isa;
+    int flags;
+    int reserved;
+    void (*invoke)(void *, ...);
+    struct WAIBlockDescriptor1 *descriptor;
+};
+
+static void waimmortal_invokeDeleteExpiredCompletion(id completion) {
+    if (!completion) return;
+    Class blkCls = NSClassFromString(@"NSBlock");
+    if (blkCls && ![completion isKindOfClass:blkCls]) return;
+
+    @try {
+        struct WAIBlockLiteral *blk = (struct WAIBlockLiteral *)(__bridge void *)completion;
+        const int kBlockHasCopyDispose = (1 << 25);
+        const int kBlockHasSignature = (1 << 30);
+        if (blk && blk->descriptor && (blk->flags & kBlockHasSignature)) {
+            const uint8_t *descPtr = (const uint8_t *)blk->descriptor + sizeof(struct WAIBlockDescriptor1);
+            if (blk->flags & kBlockHasCopyDispose) descPtr += sizeof(struct WAIBlockDescriptor2);
+            const char *sig = ((const struct WAIBlockDescriptor3 *)descPtr)->signature;
+            if (sig && sig[0]) {
+                NSMethodSignature *ms = [NSMethodSignature signatureWithObjCTypes:sig];
+                if (ms.numberOfArguments <= 1) {
+                    ((void (^)(void))completion)();
+                    return;
+                }
+                const char *arg1 = [ms getArgumentTypeAtIndex:1];
+                if (arg1 && arg1[0] == '@') {
+                    ((void (^)(id))completion)(nil);
+                    return;
+                }
+                if (ms.numberOfArguments >= 3) {
+                    const char *arg2 = [ms getArgumentTypeAtIndex:2];
+                    if (arg2 && arg2[0] == '@') {
+                        ((void (^)(BOOL, id))completion)(YES, nil);
+                        return;
+                    }
+                }
+            }
+        }
+        ((void (^)(BOOL))completion)(YES);
+    } @catch (NSException *e) {}
+}
+
 - (void)deleteExpiredViewOnceContent:(id)arg1 completion:(id)completion {
     if ([WAImmortalSettings sharedSettings].antiViewOnce) {
         if (completion) {
-            ((void (^)(BOOL))completion)(YES);
+            Class blkCls = NSClassFromString(@"NSBlock");
+            if (!blkCls || [completion isKindOfClass:blkCls]) {
+                id completionCopy = [completion copy];
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                    waimmortal_invokeDeleteExpiredCompletion(completionCopy);
+                });
+            }
         }
         return;
     }
@@ -1050,23 +1159,6 @@ static BOOL waimmortal_shouldUnlockMediaActions(id msg) {
         return;
     }
     %orig(date, notify);
-}
-
-- (id)viewOnceCount {
-    id orig = %orig;
-    if ([WAImmortalSettings sharedSettings].antiViewOnce &&
-        [orig respondsToSelector:@selector(integerValue)] &&
-        [orig integerValue] > 0) {
-        return @0;
-    }
-    return orig;
-}
-
-- (void)setViewOnceCount:(id)count {
-    if ([WAImmortalSettings sharedSettings].antiViewOnce) {
-        return;
-    }
-    %orig(count);
 }
 
 - (BOOL)canSaveMedia {
@@ -2563,7 +2655,6 @@ static const NSInteger kWAIViewOnceSaveBarItemTag = 888778;
 static const NSInteger kWAIViewOnceSaveFloatingBtnTag = 888779;
 static char kWAIViewOnceMessageAssocKey;
 static char kWAICachedCandidatePtrKey;
-static char kWAICachedIsViewOnceKey;
 static char kWAINavItemPinnedSaveItemKey;
 static __thread BOOL tWAIUpdatingPinnedNavItems = NO;
 static CFAbsoluteTime gWAILastViewOnceSaveTapTime = 0.0;
@@ -2782,16 +2873,25 @@ static void waimmortal_unprotectCaptureViews(UIView *root, int depth) {
     }
 }
 
+@interface WAIWeakViewOnceCache : NSObject
+@property (nonatomic, weak) id candidate;
+@property (nonatomic) BOOL value;
+@end
+
+@implementation WAIWeakViewOnceCache
+@end
+
 static BOOL waimmortal_cachedIsCandidateViewOnce(UIViewController *vc, id candidate) {
     if (!candidate) return NO;
-    NSValue *cachedPtr = objc_getAssociatedObject(vc, &kWAICachedCandidatePtrKey);
-    if (cachedPtr && cachedPtr.pointerValue == (__bridge const void *)candidate) {
-        NSNumber *cachedVal = objc_getAssociatedObject(vc, &kWAICachedIsViewOnceKey);
-        if (cachedVal) return cachedVal.boolValue;
+    WAIWeakViewOnceCache *cached = objc_getAssociatedObject(vc, &kWAICachedCandidatePtrKey);
+    if (cached && cached.candidate == candidate) {
+        return cached.value;
     }
     BOOL val = waimmortal_isRealViewOnce(candidate);
-    objc_setAssociatedObject(vc, &kWAICachedCandidatePtrKey, [NSValue valueWithPointer:(__bridge const void *)candidate], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(vc, &kWAICachedIsViewOnceKey, @(val), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    WAIWeakViewOnceCache *next = [WAIWeakViewOnceCache new];
+    next.candidate = candidate;
+    next.value = val;
+    objc_setAssociatedObject(vc, &kWAICachedCandidatePtrKey, next, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return val;
 }
 
@@ -3115,6 +3215,9 @@ static void waimmortal_updateViewOnceSaveButton(UIViewController *vc, id explici
 }
 
 - (void)updateOverflowMenuItemsForMedia:(id)media {
+    if (media) {
+        objc_setAssociatedObject(self, &kWAIViewOnceMessageAssocKey, media, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     if (![WAImmortalSettings sharedSettings].antiViewOnce || !waimmortal_isRealViewOnce(media)) {
         %orig(media);
         waimmortal_updateViewOnceSaveButton(self, media, NO, NO);
@@ -4037,6 +4140,109 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
     }
 }
 
+static IMP _orig_WAMessage_viewOnceCount_obj = NULL;
+static id _new_WAMessage_viewOnceCount_obj(id receiver, SEL _cmd) {
+    id orig = _orig_WAMessage_viewOnceCount_obj ? ((id (*)(id, SEL))_orig_WAMessage_viewOnceCount_obj)(receiver, _cmd) : nil;
+    if ([WAImmortalSettings sharedSettings].antiViewOnce &&
+        [orig respondsToSelector:@selector(integerValue)] &&
+        [orig integerValue] > 0) {
+        return @0;
+    }
+    return orig;
+}
+
+static IMP _orig_WAMessage_viewOnceCount_i32 = NULL;
+static int _new_WAMessage_viewOnceCount_i32(id receiver, SEL _cmd) {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce) return 0;
+    return _orig_WAMessage_viewOnceCount_i32 ? ((int (*)(id, SEL))_orig_WAMessage_viewOnceCount_i32)(receiver, _cmd) : 0;
+}
+
+static IMP _orig_WAMessage_viewOnceCount_i64 = NULL;
+static long long _new_WAMessage_viewOnceCount_i64(id receiver, SEL _cmd) {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce) return 0;
+    return _orig_WAMessage_viewOnceCount_i64 ? ((long long (*)(id, SEL))_orig_WAMessage_viewOnceCount_i64)(receiver, _cmd) : 0;
+}
+
+static IMP _orig_WAMessage_setViewOnceCount_obj = NULL;
+static void _new_WAMessage_setViewOnceCount_obj(id receiver, SEL _cmd, id count) {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce) return;
+    if (_orig_WAMessage_setViewOnceCount_obj) {
+        ((void (*)(id, SEL, id))_orig_WAMessage_setViewOnceCount_obj)(receiver, _cmd, count);
+    }
+}
+
+static IMP _orig_WAMessage_setViewOnceCount_i32 = NULL;
+static void _new_WAMessage_setViewOnceCount_i32(id receiver, SEL _cmd, int count) {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce) return;
+    if (_orig_WAMessage_setViewOnceCount_i32) {
+        ((void (*)(id, SEL, int))_orig_WAMessage_setViewOnceCount_i32)(receiver, _cmd, count);
+    }
+}
+
+static IMP _orig_WAMessage_setViewOnceCount_i64 = NULL;
+static void _new_WAMessage_setViewOnceCount_i64(id receiver, SEL _cmd, long long count) {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce) return;
+    if (_orig_WAMessage_setViewOnceCount_i64) {
+        ((void (*)(id, SEL, long long))_orig_WAMessage_setViewOnceCount_i64)(receiver, _cmd, count);
+    }
+}
+
+static BOOL waimmortal_is32BitOrSmallerScalarType(char c) {
+    return c == 'c' || c == 'C' || c == 's' || c == 'S' || c == 'i' || c == 'I' || c == 'B';
+}
+
+static BOOL waimmortal_is64BitScalarType(char c) {
+    return c == 'q' || c == 'Q' || c == 'l' || c == 'L';
+}
+
+// Hook viewOnceCount / setViewOnceCount: by actual runtime type encoding so builds with scalar
+// counters never pass an integer through an ARC id-returning/accepting trampoline.
+static void waimmortal_installViewOnceCountHooks(void) {
+    Class cls = NSClassFromString(@"WAMessage");
+    if (!cls) return;
+
+    SEL getter = @selector(viewOnceCount);
+    Method gm = class_getInstanceMethod(cls, getter);
+    if (!gm) {
+        @try {
+            if ([cls resolveInstanceMethod:getter]) gm = class_getInstanceMethod(cls, getter);
+        } @catch (NSException *e) {}
+    }
+    if (gm && method_getNumberOfArguments(gm) == 2) {
+        char retType[16] = {0};
+        method_getReturnType(gm, retType, sizeof(retType));
+        if (retType[0] == '@') {
+            MSHookMessageEx(cls, getter, (IMP)&_new_WAMessage_viewOnceCount_obj, &_orig_WAMessage_viewOnceCount_obj);
+        } else if (waimmortal_is32BitOrSmallerScalarType(retType[0])) {
+            MSHookMessageEx(cls, getter, (IMP)&_new_WAMessage_viewOnceCount_i32, &_orig_WAMessage_viewOnceCount_i32);
+        } else if (waimmortal_is64BitScalarType(retType[0])) {
+            MSHookMessageEx(cls, getter, (IMP)&_new_WAMessage_viewOnceCount_i64, &_orig_WAMessage_viewOnceCount_i64);
+        }
+    }
+
+    SEL setter = @selector(setViewOnceCount:);
+    Method sm = class_getInstanceMethod(cls, setter);
+    if (!sm) {
+        @try {
+            if ([cls resolveInstanceMethod:setter]) sm = class_getInstanceMethod(cls, setter);
+        } @catch (NSException *e) {}
+    }
+    if (sm && method_getNumberOfArguments(sm) == 3) {
+        char retType[16] = {0}, argType[16] = {0};
+        method_getReturnType(sm, retType, sizeof(retType));
+        method_getArgumentType(sm, 2, argType, sizeof(argType));
+        if (retType[0] == 'v') {
+            if (argType[0] == '@') {
+                MSHookMessageEx(cls, setter, (IMP)&_new_WAMessage_setViewOnceCount_obj, &_orig_WAMessage_setViewOnceCount_obj);
+            } else if (waimmortal_is32BitOrSmallerScalarType(argType[0])) {
+                MSHookMessageEx(cls, setter, (IMP)&_new_WAMessage_setViewOnceCount_i32, &_orig_WAMessage_setViewOnceCount_i32);
+            } else if (waimmortal_is64BitScalarType(argType[0])) {
+                MSHookMessageEx(cls, setter, (IMP)&_new_WAMessage_setViewOnceCount_i64, &_orig_WAMessage_setViewOnceCount_i64);
+            }
+        }
+    }
+}
+
 %ctor {
     @autoreleasepool {
         if (waimmortal_isAppExtensionProcess() || waimmortal_disabledAtLaunch()) {
@@ -4058,6 +4264,7 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
         %init;
         waimmortal_installClientPayloadHooks();
         waimmortal_installLegacyCallCameraFix();
+        waimmortal_installViewOnceCountHooks();
 
         _orig_sysctlbyname = (int (*)(const char *, void *, size_t *, void *, size_t))dlsym(RTLD_NEXT, "sysctlbyname");
         _orig_sysctl = (int (*)(int *, u_int, void *, size_t *, void *, size_t))dlsym(RTLD_NEXT, "sysctl");
