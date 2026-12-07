@@ -2,6 +2,7 @@
 #import <UIKit/UIKit.h>
 #import <LocalAuthentication/LocalAuthentication.h>
 #import <Photos/Photos.h>
+#import <CoreData/CoreData.h>
 #import <objc/runtime.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -77,7 +78,9 @@
 }
 @end
 
-@interface WAChatViewController : UIViewController @end
+@interface WAChatViewController : UIViewController
+@property (strong) id chatSession;
+@end
 @implementation WAChatViewController
 - (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; }
 - (void)viewDidDisappear:(BOOL)animated { [super viewDidDisappear:animated]; }
@@ -86,9 +89,121 @@
 
 @interface WACallManager : NSObject
 @property NSUInteger starts;
+- (void)attemptOutgoingVoiceCallWithParams:(id)params completion:(void (^)(BOOL))completion;
 @end
 @implementation WACallManager
-- (void)attemptOutgoingVoiceCallWithParams:(id)params completion:(id)completion { self.starts++; }
+- (void)attemptOutgoingVoiceCallWithParams:(id)params completion:(void (^)(BOOL))completion {
+    self.starts++;
+    if (completion) completion(YES);
+}
+@end
+
+@interface WATestCallParams : NSObject
+@property BOOL video;
+@property (strong) id groupJID;
+@end
+@implementation WATestCallParams
+@end
+
+@interface WATestCallPresenter : UIViewController
+@property (strong) UIAlertController *prompt;
+@end
+@implementation WATestCallPresenter
+- (void)presentViewController:(UIViewController *)vc animated:(BOOL)animated completion:(void (^)(void))completion {
+    self.prompt = (UIAlertController *)vc;
+}
+@end
+
+@interface WATestLegacyApplication : NSObject
+@property (nonatomic, strong) UIWindow *keyWindow;
+@property (copy) dispatch_block_t restoreApplication;
+@end
+@implementation WATestLegacyApplication {
+    UIWindow *_keyWindow;
+}
+@synthesize keyWindow = _keyWindow;
+- (NSSet *)connectedScenes { return [NSSet set]; }
+- (UIWindow *)keyWindow {
+    if (self.restoreApplication) self.restoreApplication();
+    return _keyWindow;
+}
+@end
+
+@interface WATestReceiptMessage : NSManagedObject
+@property (strong) NSString *chatJID;
+@end
+@implementation WATestReceiptMessage
+@dynamic chatJID;
+@end
+
+@interface XMPPConnectionMain : NSObject
+@property (strong) id userContext;
+@property BOOL loggedIn;
+@property (strong) NSArray<NSManagedObjectID *> *submitted;
+- (void)sendReadReceiptsForMessagesIfNeeded:(NSArray *)messages;
+- (void)sendReadReceiptsForMessagesIfNeeded:(NSArray *)messages peripheralDeviceOrigin:(id)origin;
+@end
+@implementation XMPPConnectionMain
+- (BOOL)isUserLoggedInWithLogName:(NSString *)name { return self.loggedIn; }
+- (void)sendReadReceiptsForMessagesIfNeeded:(NSArray *)messages {
+    [self sendReadReceiptsForMessagesIfNeeded:messages peripheralDeviceOrigin:nil];
+}
+- (void)sendReadReceiptsForMessagesIfNeeded:(NSArray *)messages peripheralDeviceOrigin:(id)origin {
+    if (self.loggedIn) self.submitted = [(self.submitted ?: @[]) arrayByAddingObjectsFromArray:[messages valueForKey:@"objectID"]];
+}
+@end
+
+@interface WAMessageSender : NSObject
+@property (strong) id userContext;
+- (void)sendMessage:(id)message;
+@end
+@implementation WAMessageSender
+- (void)sendMessage:(id)message {}
+@end
+
+@interface WAMessage : NSObject
+@property BOOL realViewOnce;
+@property BOOL opened;
+@property BOOL expired;
+@property NSUInteger expirations;
+@property (strong) id viewOnceCount;
+- (BOOL)isViewOnce;
+- (BOOL)isMessageViewOnce;
+- (BOOL)canOpenViewOnceMessages;
+- (BOOL)shouldExpireViewOnceContent;
+- (BOOL)isViewOnceOpened;
+- (BOOL)isViewOnceExpired;
+- (void)setViewOnceOpened:(BOOL)opened;
+- (void)markViewOnceMessageExpiredIfPossible;
+- (void)setViewOnceDefaultExpiration;
+- (void)setViewOnceMessageExpirationDate:(id)date postUpdateNotification:(BOOL)notify;
+- (BOOL)canSaveMedia;
+- (BOOL)canForwardMedia;
+@end
+@implementation WAMessage
+- (BOOL)isViewOnce { return self.realViewOnce; }
+- (BOOL)isMessageViewOnce { return self.realViewOnce; }
+- (BOOL)canOpenViewOnceMessages { return NO; }
+- (BOOL)shouldExpireViewOnceContent { return YES; }
+- (BOOL)isViewOnceOpened { return self.opened; }
+- (BOOL)isViewOnceExpired { return self.expired; }
+- (void)setViewOnceOpened:(BOOL)opened { self.opened = opened; }
+- (void)markViewOnceMessageExpiredIfPossible { self.expired = YES; }
+- (void)setViewOnceDefaultExpiration { self.expirations++; }
+- (void)setViewOnceMessageExpirationDate:(id)date postUpdateNotification:(BOOL)notify { self.expirations++; }
+- (BOOL)canSaveMedia { return NO; }
+- (BOOL)canForwardMedia { return NO; }
+@end
+
+@interface WAChatStorage : NSObject
+@property NSUInteger deletedViewOnceCount;
+- (void)deleteExpiredViewOnceContent:(id)arg1 completion:(id)completion;
+@end
+@implementation WAChatStorage
+- (void)deleteExpiredViewOnceContent:(id)arg1 completion:(id)completion {
+    self.deletedViewOnceCount++;
+    if (completion) ((void (^)(BOOL))completion)(YES);
+}
 @end
 
 @interface WATestSwitch : NSObject
@@ -385,19 +500,35 @@ static int checkChatLock(id settings) {
     changeLock(presenter, change, toggle);
     settleMainQueue();
     CHECK(requests == 7 && !toggle.isOn);
+    void (^staleUnlock)(BOOL, NSError *) = pendingUnlock;
     toggle.on = YES;
     changeLock(presenter, change, toggle);
     [pendingChat viewWillAppear:NO];
     settleMainQueue();
-    CHECK(requests == 7 && pendingChat.view.subviews.count == 1);
-    deferUnlock = NO;
+    CHECK(requests == 8 && pendingUnlock != staleUnlock && pendingChat.view.subviews.count == 1);
+    staleUnlock(YES, nil);
+    settleMainQueue();
+    CHECK(pendingChat.view.subviews.count == 1);
+    pendingUnlock(YES, nil);
+    settleMainQueue();
+    CHECK(pendingChat.view.subviews.count == 0);
+
+    pendingChat.chatSession = [NSObject new];
+    [pendingChat viewWillAppear:NO];
+    settleMainQueue();
+    CHECK(requests == 9 && pendingChat.view.subviews.count == 1);
+    staleUnlock = pendingUnlock;
+    pendingChat.chatSession = [NSObject new];
+    [pendingChat viewWillAppear:NO];
+    settleMainQueue();
+    CHECK(requests == 10 && pendingUnlock != staleUnlock);
+    staleUnlock(YES, nil);
+    settleMainQueue();
+    CHECK(pendingChat.view.subviews.count == 1);
     pendingUnlock(YES, nil);
     pendingUnlock = nil;
     settleMainQueue();
-    CHECK(requests == 7 && pendingChat.view.subviews.count == 1);
-    [pendingChat viewWillAppear:NO];
-    settleMainQueue();
-    CHECK(requests == 8 && pendingChat.view.subviews.count == 0);
+    CHECK(pendingChat.view.subviews.count == 0);
 
     // Turning off Chat Lock must still work if the device passcode was later removed.
     available = NO;
@@ -408,7 +539,107 @@ static int checkChatLock(id settings) {
     policyError = nil;
 
     [UIView setAnimationsEnabled:YES];
-    puts("PASS Chat Lock re-enable without backgrounding, unrelated settings, and stale authentication reply");
+    puts("PASS Chat Lock relocks on chat change and rejects stale authentication replies");
+    return 0;
+}
+
+static int checkCallConfirm(id settings) {
+    WACallManager *manager = [WACallManager new];
+    WATestCallParams *params = [WATestCallParams new];
+    params.video = YES;
+    params.groupJID = @"group";
+    __block NSUInteger completions = 0;
+    __block BOOL result = YES;
+    void (^completion)(BOOL) = ^(BOOL success) { completions++; result = success; };
+
+    [settings setValue:@YES forKey:@"callConfirm"];
+    [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationDidBecomeActiveNotification object:nil];
+    [manager attemptOutgoingVoiceCallWithParams:params completion:completion];
+    settleMainQueue();
+    CHECK(manager.starts == 0 && completions == 1 && !result);
+
+    UIWindow *window = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 320, 480)];
+    WATestCallPresenter *presenter = [WATestCallPresenter new];
+    window.rootViewController = presenter;
+    [window addSubview:presenter.view];
+    WATestLegacyApplication *application = [WATestLegacyApplication new];
+    application.keyWindow = window;
+    Method sharedApplication = class_getClassMethod(UIApplication.class, @selector(sharedApplication));
+    IMP originalApplication = method_getImplementation(sharedApplication);
+    application.restoreApplication = ^{ method_setImplementation(sharedApplication, originalApplication); };
+    IMP fixtureApplication = imp_implementationWithBlock(^id(id app) { return application; });
+    method_setImplementation(sharedApplication, fixtureApplication);
+    [manager attemptOutgoingVoiceCallWithParams:params completion:completion];
+    settleMainQueue();
+    method_setImplementation(sharedApplication, originalApplication);
+    imp_removeBlock(fixtureApplication);
+    CHECK([presenter.prompt.title isEqualToString:@"Confirm Group Video Call"]);
+    CHECK(manager.starts == 0 && completions == 1);
+    UIAlertAction *cancel = presenter.prompt.actions.lastObject;
+    void (^cancelAction)(UIAlertAction *) = [cancel valueForKey:@"handler"];
+    CHECK(cancelAction);
+    cancelAction(cancel);
+    CHECK(manager.starts == 0 && completions == 2 && !result);
+    presenter.prompt = nil;
+
+    [settings setValue:@NO forKey:@"callConfirm"];
+    [manager attemptOutgoingVoiceCallWithParams:params completion:completion];
+    CHECK(manager.starts == 1 && completions == 3 && result);
+    puts("PASS Call Guard group video label and completion on cancel or missing presenter");
+    return 0;
+}
+
+static int checkManualReceipts(id settings) {
+    NSEntityDescription *entity = [NSEntityDescription new];
+    entity.name = @"ReceiptMessage";
+    entity.managedObjectClassName = NSStringFromClass(WATestReceiptMessage.class);
+    NSAttributeDescription *jid = [NSAttributeDescription new];
+    jid.name = @"chatJID";
+    jid.attributeType = NSStringAttributeType;
+    entity.properties = @[jid];
+    NSManagedObjectModel *model = [NSManagedObjectModel new];
+    model.entities = @[entity];
+    NSPersistentStoreCoordinator *store = [[NSPersistentStoreCoordinator alloc] initWithManagedObjectModel:model];
+    CHECK([store addPersistentStoreWithType:NSInMemoryStoreType configuration:nil URL:nil options:nil error:nil]);
+    NSManagedObjectContext *context = [[NSManagedObjectContext alloc] initWithConcurrencyType:NSMainQueueConcurrencyType];
+    context.persistentStoreCoordinator = store;
+    WATestReceiptMessage *first = [[WATestReceiptMessage alloc] initWithEntity:entity insertIntoManagedObjectContext:context];
+    WATestReceiptMessage *second = [[WATestReceiptMessage alloc] initWithEntity:entity insertIntoManagedObjectContext:context];
+    first.chatJID = @"same-chat";
+    second.chatJID = first.chatJID;
+    CHECK([context save:nil] && !first.objectID.isTemporaryID && !second.objectID.isTemporaryID);
+
+    XMPPConnectionMain *primary = [XMPPConnectionMain new];
+    primary.userContext = [NSObject new];
+    primary.loggedIn = YES;
+    XMPPConnectionMain *other = [XMPPConnectionMain new];
+    other.userContext = [NSObject new];
+    other.loggedIn = YES;
+    WAMessageSender *sender = [WAMessageSender new];
+    sender.userContext = primary.userContext;
+    [settings setValue:@YES forKey:@"manualBlueTicks"];
+    [primary sendReadReceiptsForMessagesIfNeeded:@[first]];
+    [primary sendReadReceiptsForMessagesIfNeeded:@[first] peripheralDeviceOrigin:nil];
+    [other sendReadReceiptsForMessagesIfNeeded:@[second]];
+    CHECK(!primary.submitted.count && !other.submitted.count);
+    primary.loggedIn = NO;
+    [sender sendMessage:first];
+    settleMainQueue();
+    CHECK(!primary.submitted.count && !other.submitted.count);
+    primary.loggedIn = YES;
+    [sender sendMessage:first];
+    [sender sendMessage:first];
+    settleMainQueue();
+    CHECK([primary.submitted isEqualToArray:@[first.objectID]] && !other.submitted.count);
+
+    [context deleteObject:second];
+    CHECK([context save:nil]);
+    sender.userContext = other.userContext;
+    [sender sendMessage:first];
+    settleMainQueue();
+    CHECK(!other.submitted.count);
+    [settings setValue:@NO forKey:@"manualBlueTicks"];
+    puts("PASS Manual Blue Ticks deduplicates receipts, retains them while logged out and isolates connections");
     return 0;
 }
 
@@ -421,16 +652,37 @@ static int checkFullFeatures(void) {
     CHECK(checkStatusDownloader(settings) == 0);
     CHECK(checkChatLock(settings) == 0);
 
-    WACallManager *manager = [WACallManager new];
-    [settings setValue:@YES forKey:@"callConfirm"];
-    [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationDidBecomeActiveNotification object:nil];
-    [manager attemptOutgoingVoiceCallWithParams:nil completion:nil];
-    settleMainQueue();
-    CHECK(manager.starts == 0); // No presenter exists in this fixture.
-    [settings setValue:@NO forKey:@"callConfirm"];
-    [manager attemptOutgoingVoiceCallWithParams:nil completion:nil];
-    CHECK(manager.starts == 1);
-    puts("PASS call guard without a presenter");
+    CHECK(checkManualReceipts(settings) == 0);
+    CHECK(checkCallConfirm(settings) == 0);
+
+    [settings setValue:@YES forKey:@"antiViewOnce"];
+    WAMessage *voMsg = [WAMessage new];
+    voMsg.realViewOnce = YES;
+    voMsg.opened = YES;
+    voMsg.expired = YES;
+    CHECK([voMsg isViewOnce] && [voMsg isMessageViewOnce]);
+    CHECK([voMsg canOpenViewOnceMessages] && ![voMsg shouldExpireViewOnceContent]);
+    CHECK(![voMsg isViewOnceOpened] && ![voMsg isViewOnceExpired]);
+    CHECK([voMsg canSaveMedia] && [voMsg canForwardMedia]);
+    [voMsg setViewOnceOpened:YES];
+    [voMsg markViewOnceMessageExpiredIfPossible];
+    [voMsg setViewOnceDefaultExpiration];
+    [voMsg setViewOnceMessageExpirationDate:[NSDate date] postUpdateNotification:YES];
+    voMsg.viewOnceCount = @1;
+    CHECK(voMsg.expirations == 0 && voMsg.viewOnceCount == nil);
+    [voMsg setValue:@1 forKey:@"_viewOnceCount"];
+    CHECK([[voMsg viewOnceCount] integerValue] == 0);
+    WAChatStorage *storage = [WAChatStorage new];
+    __block BOOL deleteCompleted = NO;
+    [storage deleteExpiredViewOnceContent:voMsg completion:^(BOOL ok) { deleteCompleted = ok; }];
+    CHECK(deleteCompleted && storage.deletedViewOnceCount == 0);
+
+    [settings setValue:@NO forKey:@"antiViewOnce"];
+    CHECK([voMsg isViewOnceOpened] && [voMsg isViewOnceExpired] && [voMsg shouldExpireViewOnceContent]);
+    CHECK(![voMsg canOpenViewOnceMessages] && ![voMsg canSaveMedia] && ![voMsg canForwardMedia]);
+    [storage deleteExpiredViewOnceContent:voMsg completion:nil];
+    CHECK(storage.deletedViewOnceCount == 1);
+    puts("PASS Anti-View-Once keeps view-once openable, prevents expiration/deletion and unlocks save/forward");
 
     // Banner scanning must ignore NSProxy / non-object -config getters without throwing or crashing,
     // while still collapsing real OS-update banners.

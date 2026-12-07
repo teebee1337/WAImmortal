@@ -23,6 +23,7 @@
 #include <string.h>
 #include <errno.h>
 #include <os/lock.h>
+#include <stdatomic.h>
 #import "Settings.h"
 #import "WAImmortalShared.h"
 #import "WABannerHelpers.h"
@@ -59,6 +60,7 @@ NSString *waimmortal_deviceMachineIdentifier(void) {
 
 @interface WAChatViewController : UIViewController
 - (id)chatSession;
+- (void)setChatSession:(id)session;
 - (id)chatJID;
 @end
 
@@ -460,139 +462,249 @@ static CFReadStreamRef _new_CFReadStreamCreateWithFile(CFAllocatorRef alloc, CFU
 // -------------------------------------------------------------
 // 3. Privacy & Stealth: Manual Blue Ticks & Anonymous Status
 // -------------------------------------------------------------
-static NSMutableDictionary<NSString *, NSMutableArray *> *gPendingReadReceipts = nil;
-static NSObject *gPendingReceiptsLock = nil;
+@interface WAImmortalPendingReceipt : NSObject
+@property (nonatomic, weak) NSManagedObjectContext *context;
+@property (nonatomic, strong) NSManagedObjectID *objectID;
+@property (nonatomic, strong) id legacyMessage;
+@property (nonatomic, copy) NSString *jid;
+@property (nonatomic) BOOL flushing;
+@end
+
+@implementation WAImmortalPendingReceipt
+@end
+
+// A connection owns its receipt queue. A new account or connection never inherits it.
+static NSMapTable<XMPPConnectionMain *, NSMutableDictionary<NSString *, NSMutableArray<WAImmortalPendingReceipt *> *> *> *gPendingReadReceipts;
 static NSString *const kWAImmortalFlushingReceipts = @"WAImmortalFlushingReceipts";
-static __weak XMPPConnectionMain *gLastXMPPConnection = nil;
 static __weak id gLastSentMsg = nil;
 static os_unfair_lock gLastSentMsgLock = OS_UNFAIR_LOCK_INIT;
+static const NSUInteger kWAImmortalMaxPendingReceiptsPerChat = 500;
 
 static NSObject *waimmortal_receiptsLock(void) {
+    static NSObject *lock;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        gPendingReceiptsLock = [[NSObject alloc] init];
+        lock = [NSObject new];
+        gPendingReadReceipts = [NSMapTable weakToStrongObjectsMapTable];
     });
-    return gPendingReceiptsLock;
+    return lock;
 }
-
-static const NSUInteger kWAImmortalMaxPendingReceiptsPerChat = 500;
 
 static BOOL waimmortal_isStatusJID(NSString *jid) {
     return [jid containsString:@"status@broadcast"] || [jid isEqualToString:@"status"];
 }
 
-// Core Data objects can be deleted (chat cleared, message revoked) while queued; never hand those back to WhatsApp.
-static BOOL waimmortal_isLiveMessage(id msg) {
-    if (!msg) return NO;
+static WAImmortalPendingReceipt *waimmortal_pendingReceipt(id message, NSString *jid) {
+    WAImmortalPendingReceipt *entry = [WAImmortalPendingReceipt new];
+    entry.jid = jid;
+    if ([message isKindOfClass:[NSManagedObject class]]) {
+        NSManagedObject *managed = message;
+        if (!managed.managedObjectContext || managed.objectID.isTemporaryID) return nil;
+        entry.context = managed.managedObjectContext;
+        entry.objectID = managed.objectID;
+    } else {
+        entry.legacyMessage = message;
+    }
+    return entry;
+}
+
+static BOOL waimmortal_connectionCanSendReceipts(XMPPConnectionMain *connection) {
+    if (!connection) return NO;
+    SEL selector = @selector(isUserLoggedInWithLogName:);
+    if (![connection respondsToSelector:selector]) return YES;
+    return ((BOOL (*)(id, SEL, NSString *))objc_msgSend)(connection, selector, @"WAImmortal read receipts");
+}
+
+static void waimmortal_finishReceiptBatch(XMPPConnectionMain *connection, NSArray<WAImmortalPendingReceipt *> *batch, BOOL submitted) {
+    @synchronized (waimmortal_receiptsLock()) {
+        NSMutableDictionary *chats = [gPendingReadReceipts objectForKey:connection];
+        for (WAImmortalPendingReceipt *entry in batch) {
+            entry.flushing = NO;
+            if (!submitted) continue;
+            NSMutableArray *entries = chats[entry.jid];
+            [entries removeObjectIdenticalTo:entry];
+            if (!entries.count) [chats removeObjectForKey:entry.jid];
+        }
+    }
+}
+
+static void waimmortal_sendReceiptBatch(XMPPConnectionMain *connection, NSArray<WAImmortalPendingReceipt *> *batch, NSManagedObjectContext *context) {
+    BOOL submitted = NO;
+    NSMutableDictionary *threadDictionary = [NSThread currentThread].threadDictionary;
+    id previous = threadDictionary[kWAImmortalFlushingReceipts];
     @try {
-        if ([msg isKindOfClass:[NSManagedObject class]]) {
-            NSManagedObject *mo = (NSManagedObject *)msg;
-            if (mo.isDeleted || mo.managedObjectContext == nil) return NO;
+        if (!waimmortal_connectionCanSendReceipts(connection)) return;
+        NSMutableArray *messages = [NSMutableArray arrayWithCapacity:batch.count];
+        for (WAImmortalPendingReceipt *entry in batch) {
+            id message = entry.legacyMessage;
+            if (entry.objectID && context) {
+                NSManagedObject *resolved = [context existingObjectWithID:entry.objectID error:nil];
+                if (resolved && !resolved.isDeleted) message = resolved;
+            }
+            if (message) [messages addObject:message];
         }
-        return YES;
-    } @catch (NSException *e) {
-        return NO;
+        threadDictionary[kWAImmortalFlushingReceipts] = @YES;
+        if (messages.count) [connection sendReadReceiptsForMessagesIfNeeded:messages];
+        submitted = YES;
+    } @catch (NSException *exception) {
+        // Leave pending entries available when the host declines the submission with an exception.
+    } @finally {
+        if (previous) threadDictionary[kWAImmortalFlushingReceipts] = previous;
+        else [threadDictionary removeObjectForKey:kWAImmortalFlushingReceipts];
+        waimmortal_finishReceiptBatch(connection, batch, submitted);
     }
 }
 
-static NSArray *waimmortal_liveMessages(NSArray *messages) {
-    NSMutableArray *live = [NSMutableArray arrayWithCapacity:messages.count];
-    for (id m in messages) {
-        if (waimmortal_isLiveMessage(m)) [live addObject:m];
-    }
-    return live;
-}
-
-// Returns every queued receipt and empties the queue.
-static NSArray *waimmortal_drainAllPendingReceipts(void) {
-    NSMutableArray *all = [NSMutableArray array];
-    @synchronized(waimmortal_receiptsLock()) {
-        for (NSMutableArray *queued in gPendingReadReceipts.allValues) {
-            [all addObjectsFromArray:queued];
-        }
-        [gPendingReadReceipts removeAllObjects];
-    }
-    return waimmortal_liveMessages(all);
-}
-
-// Shared by both receipt entry points. Returns the messages that should go to the server now (nil = send nothing).
-static NSArray *waimmortal_filterOutgoingReceipts(NSArray *messages) {
-    if (!messages || messages.count == 0) return nil;
-
-    // Flushing on reply: send exactly what we were given
-    if ([[[NSThread currentThread] threadDictionary][kWAImmortalFlushingReceipts] boolValue]) {
-        return messages;
-    }
-
-    WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
-
-    if (s.anonymousStatus) {
-        NSMutableArray *filtered = [NSMutableArray arrayWithCapacity:messages.count];
-        for (id msg in messages) {
-            id rawJid = [msg respondsToSelector:@selector(chatJID)] ? [msg performSelector:@selector(chatJID)] : nil;
-            if (waimmortal_isStatusJID(waimmortal_stringFromJID(rawJid))) continue;
-            [filtered addObject:msg];
-        }
-        if (filtered.count == 0) return nil;
-        messages = filtered;
-    }
-
-    if (!s.manualBlueTicks) {
-        // Manual Blue Ticks was switched off: release anything still queued together with this batch,
-        // on WhatsApp's own receipt thread, instead of dropping those receipts forever.
-        NSArray *leftover = waimmortal_drainAllPendingReceipts();
-        if (leftover.count == 0) return messages;
-        NSMutableArray *merged = [leftover mutableCopy];
-        for (id m in messages) {
-            if (![merged containsObject:m]) [merged addObject:m];
-        }
-        return merged;
-    }
-
-    NSMutableArray *passthrough = [NSMutableArray array];
-    @synchronized(waimmortal_receiptsLock()) {
-        if (!gPendingReadReceipts) {
-            gPendingReadReceipts = [[NSMutableDictionary alloc] init];
-        }
-        for (id message in messages) {
-            id rawJid = [message respondsToSelector:@selector(chatJID)] ? [message performSelector:@selector(chatJID)] : nil;
-            NSString *jid = waimmortal_stringFromJID(rawJid);
-            if (jid.length > 0 && !waimmortal_isStatusJID(jid)) {
-                NSMutableArray *pending = gPendingReadReceipts[jid];
-                if (!pending) {
-                    pending = [NSMutableArray array];
-                    gPendingReadReceipts[jid] = pending;
-                }
-                if (![pending containsObject:message]) {
-                    [pending addObject:message];
-                    if (pending.count > kWAImmortalMaxPendingReceiptsPerChat) {
-                        [pending removeObjectsInRange:NSMakeRange(0, pending.count - kWAImmortalMaxPendingReceiptsPerChat)];
-                    }
-                }
-            } else {
-                [passthrough addObject:message];
+static void waimmortal_flushPendingReceipts(XMPPConnectionMain *connection, NSString *jid) {
+    if (!connection) return;
+    NSMutableArray<WAImmortalPendingReceipt *> *all = [NSMutableArray array];
+    @synchronized (waimmortal_receiptsLock()) {
+        NSMutableDictionary *chats = [gPendingReadReceipts objectForKey:connection];
+        NSArray *batches = jid ? (chats[jid] ? @[chats[jid]] : @[]) : chats.allValues;
+        for (NSArray<WAImmortalPendingReceipt *> *entries in batches) {
+            for (WAImmortalPendingReceipt *entry in entries) {
+                if (entry.flushing) continue;
+                entry.flushing = YES;
+                [all addObject:entry];
             }
         }
     }
-    return passthrough.count > 0 ? passthrough : nil;
+
+    NSMapTable<NSManagedObjectContext *, NSMutableArray *> *byContext = [NSMapTable strongToStrongObjectsMapTable];
+    NSMutableArray *other = [NSMutableArray array];
+    for (WAImmortalPendingReceipt *entry in all) {
+        NSManagedObjectContext *context = entry.context;
+        if (!context) {
+            [other addObject:entry];
+            continue;
+        }
+        NSMutableArray *batch = [byContext objectForKey:context];
+        if (!batch) {
+            batch = [NSMutableArray array];
+            [byContext setObject:batch forKey:context];
+        }
+        [batch addObject:entry];
+    }
+    for (NSManagedObjectContext *context in byContext) {
+        NSArray *batch = [byContext objectForKey:context];
+        [context performBlock:^{
+            waimmortal_sendReceiptBatch(connection, batch, context);
+        }];
+    }
+    if (other.count) waimmortal_sendReceiptBatch(connection, other, nil);
+}
+
+static XMPPConnectionMain *waimmortal_receiptConnection(id sender, id message, NSString *jid) {
+    XMPPConnectionMain *direct = waimmortal_safeObjectProperty(sender, @selector(xmppConnection));
+    if (direct) return direct;
+
+    id owner = waimmortal_safeObjectProperty(sender, @selector(userContext));
+    NSManagedObjectContext *context = [message isKindOfClass:[NSManagedObject class]] ?
+                                      [(NSManagedObject *)message managedObjectContext] : nil;
+    NSArray *connections;
+    @synchronized (waimmortal_receiptsLock()) {
+        connections = gPendingReadReceipts.keyEnumerator.allObjects;
+    }
+    XMPPConnectionMain *match = nil;
+    for (XMPPConnectionMain *connection in connections) {
+        id connectionOwner = waimmortal_safeObjectProperty(connection, @selector(userContext));
+        if (owner && connectionOwner && owner != connectionOwner) continue;
+        BOOL sameAccount = owner && owner == connectionOwner;
+        @synchronized (waimmortal_receiptsLock()) {
+            NSArray<WAImmortalPendingReceipt *> *entries = [gPendingReadReceipts objectForKey:connection][jid];
+            if (!entries.count) continue;
+            for (WAImmortalPendingReceipt *entry in entries) {
+                if (context && entry.context == context) {
+                    sameAccount = YES;
+                    break;
+                }
+            }
+        }
+        if (sameAccount) {
+            if (match) return nil;
+            match = connection;
+        }
+    }
+    return match;
+}
+
+static NSArray *waimmortal_filterOutgoingReceipts(XMPPConnectionMain *connection, NSArray *messages) {
+    if (!messages.count) return nil;
+    if ([[NSThread currentThread].threadDictionary[kWAImmortalFlushingReceipts] boolValue]) return messages;
+
+    WAImmortalSettings *settings = [WAImmortalSettings sharedSettings];
+    if (!settings.manualBlueTicks && !settings.anonymousStatus) {
+        waimmortal_flushPendingReceipts(connection, nil);
+        return messages;
+    }
+
+    NSMutableArray *passthrough = [NSMutableArray array];
+    for (id message in messages) {
+        NSString *jid = waimmortal_stringFromJID(waimmortal_safeObjectProperty(message, @selector(chatJID)));
+        if (waimmortal_isStatusJID(jid)) {
+            if (!settings.anonymousStatus) [passthrough addObject:message];
+            continue;
+        }
+        if (!settings.manualBlueTicks || !jid.length) {
+            [passthrough addObject:message];
+            continue;
+        }
+
+        WAImmortalPendingReceipt *entry = waimmortal_pendingReceipt(message, jid);
+        if (!entry) continue;
+        @synchronized (waimmortal_receiptsLock()) {
+            NSMutableDictionary *chats = [gPendingReadReceipts objectForKey:connection];
+            if (!chats) {
+                chats = [NSMutableDictionary dictionary];
+                [gPendingReadReceipts setObject:chats forKey:connection];
+            }
+            NSMutableArray<WAImmortalPendingReceipt *> *queued = chats[jid];
+            if (!queued) {
+                queued = [NSMutableArray array];
+                chats[jid] = queued;
+            }
+            BOOL duplicate = NO;
+            for (WAImmortalPendingReceipt *pending in queued) {
+                if (entry.objectID ? [entry.objectID isEqual:pending.objectID] : entry.legacyMessage == pending.legacyMessage) {
+                    duplicate = YES;
+                    break;
+                }
+            }
+            if (!duplicate) {
+                if (queued.count >= kWAImmortalMaxPendingReceiptsPerChat) {
+                    NSUInteger oldest = 0;
+                    while (oldest < queued.count && queued[oldest].flushing) oldest++;
+                    if (oldest == queued.count) continue;
+                    [queued removeObjectAtIndex:oldest];
+                }
+                [queued addObject:entry];
+            }
+        }
+    }
+    if (!settings.manualBlueTicks) waimmortal_flushPendingReceipts(connection, nil);
+    return passthrough;
 }
 
 %hook XMPPConnectionMain
 
 - (void)sendReadReceiptsForMessagesIfNeeded:(NSArray *)messages {
-    gLastXMPPConnection = self;
-    NSArray *toSend = waimmortal_filterOutgoingReceipts(messages);
-    if (toSend.count > 0) {
+    NSArray *toSend = waimmortal_filterOutgoingReceipts(self, messages);
+    if (!toSend.count) return;
+    NSMutableDictionary *threadDictionary = [NSThread currentThread].threadDictionary;
+    id previous = threadDictionary[kWAImmortalFlushingReceipts];
+    threadDictionary[kWAImmortalFlushingReceipts] = @YES;
+    @try {
+        // The single-argument method calls the other interception point on newer builds.
         %orig(toSend);
+    } @finally {
+        if (previous) threadDictionary[kWAImmortalFlushingReceipts] = previous;
+        else [threadDictionary removeObjectForKey:kWAImmortalFlushingReceipts];
     }
 }
 
 - (void)sendReadReceiptsForMessagesIfNeeded:(NSArray *)messages peripheralDeviceOrigin:(id)origin {
-    gLastXMPPConnection = self;
-    NSArray *toSend = waimmortal_filterOutgoingReceipts(messages);
-    if (toSend.count > 0) {
-        %orig(toSend, origin);
-    }
+    NSArray *toSend = waimmortal_filterOutgoingReceipts(self, messages);
+    if (toSend.count) %orig(toSend, origin);
 }
 
 - (void)sendPresenceWithNickname:(id)arg1 {
@@ -664,61 +776,26 @@ static NSArray *waimmortal_filterOutgoingReceipts(NSArray *messages) {
     %orig(arg1, arg2);
 }
 
-static void waimmortal_handleOutgoingMessageSent(id msg, WAChatManager *chatMgr) {
+static void waimmortal_handleOutgoingMessageSent(id msg, id sender) {
     if (!msg) return;
     os_unfair_lock_lock(&gLastSentMsgLock);
     BOOL duplicate = (msg == gLastSentMsg);
     if (!duplicate) gLastSentMsg = msg;
     os_unfair_lock_unlock(&gLastSentMsgLock);
-    if (duplicate) return;
 
-    WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
-    if (s.sendHaptics) {
+    WAImmortalSettings *settings = [WAImmortalSettings sharedSettings];
+    if (settings.sendHaptics && !duplicate) {
         dispatch_async(dispatch_get_main_queue(), ^{
             UIImpactFeedbackGenerator *feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
             [feedback prepare];
             [feedback impactOccurred];
         });
     }
+    if (!settings.manualBlueTicks) return;
 
-    if (s.manualBlueTicks && gPendingReceiptsLock) {
-        id rawJid = [msg respondsToSelector:@selector(chatJID)] ? [msg performSelector:@selector(chatJID)] : nil;
-        NSString *jid = waimmortal_stringFromJID(rawJid);
-        NSArray *queuedSnapshot = nil;
-        NSObject *lock = waimmortal_receiptsLock();
-        @synchronized(lock) {
-            if (jid && jid.length > 0 && gPendingReadReceipts[jid].count > 0) {
-                queuedSnapshot = [gPendingReadReceipts[jid] copy];
-            }
-        }
-        NSArray *pending = queuedSnapshot.count > 0 ? waimmortal_liveMessages(queuedSnapshot) : nil;
-        if (queuedSnapshot.count > 0) {
-            @try {
-                XMPPConnectionMain *conn = nil;
-                if (chatMgr && [chatMgr respondsToSelector:@selector(xmppConnection)]) {
-                    conn = [chatMgr performSelector:@selector(xmppConnection)];
-                }
-                if (!conn) conn = gLastXMPPConnection;
-                if (conn && [conn respondsToSelector:@selector(sendReadReceiptsForMessagesIfNeeded:)]) {
-                    [NSThread currentThread].threadDictionary[kWAImmortalFlushingReceipts] = @YES;
-                    @try {
-                        if (pending.count > 0) {
-                            [conn sendReadReceiptsForMessagesIfNeeded:pending];
-                        }
-                        // Drop the whole snapshot, including entries whose message was deleted meanwhile
-                        @synchronized(lock) {
-                            NSMutableArray *queued = gPendingReadReceipts[jid];
-                            [queued removeObjectsInArray:queuedSnapshot];
-                            if (queued.count == 0) {
-                                [gPendingReadReceipts removeObjectForKey:jid];
-                            }
-                        }
-                    } @finally {
-                        [[NSThread currentThread].threadDictionary removeObjectForKey:kWAImmortalFlushingReceipts];
-                    }
-                }
-            } @catch (NSException *e) {}
-        }
+    NSString *jid = waimmortal_stringFromJID(waimmortal_safeObjectProperty(msg, @selector(chatJID)));
+    if (jid.length && !waimmortal_isStatusJID(jid)) {
+        waimmortal_flushPendingReceipts(waimmortal_receiptConnection(sender, msg, jid), jid);
     }
 }
 
@@ -733,17 +810,17 @@ static void waimmortal_handleOutgoingMessageSent(id msg, WAChatManager *chatMgr)
 
 - (void)sendMessage:(id)msg {
     %orig(msg);
-    waimmortal_handleOutgoingMessageSent(msg, nil);
+    waimmortal_handleOutgoingMessageSent(msg, self);
 }
 
 - (void)sendMessage:(id)msg transaction:(id)tx {
     %orig(msg, tx);
-    waimmortal_handleOutgoingMessageSent(msg, nil);
+    waimmortal_handleOutgoingMessageSent(msg, self);
 }
 
 - (void)sendMessage:(id)msg sticker:(id)sticker transaction:(id)tx {
     %orig(msg, sticker, tx);
-    waimmortal_handleOutgoingMessageSent(msg, nil);
+    waimmortal_handleOutgoingMessageSent(msg, self);
 }
 
 %end
@@ -771,6 +848,16 @@ static void waimmortal_handleOutgoingMessageSent(id msg, WAChatManager *chatMgr)
         }
     } @catch (NSException *e) {}
     return; // Prevent deletion from chat database
+}
+
+- (void)deleteExpiredViewOnceContent:(id)arg1 completion:(id)completion {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce) {
+        if (completion) {
+            ((void (^)(BOOL))completion)(YES);
+        }
+        return;
+    }
+    %orig(arg1, completion);
 }
 
 %end
@@ -810,13 +897,9 @@ static void waimmortal_handleOutgoingMessageSent(id msg, WAChatManager *chatMgr)
 // -------------------------------------------------------------
 // 6. Privacy & Stealth: Anti-View-Once (Unlimited Viewing)
 // -------------------------------------------------------------
-// Set while we ask WhatsApp for a message's *real* view-once state, so our own isViewOnce hook steps aside.
-static __thread BOOL tWAIReadRealViewOnce = NO;
-
+// Keep real isViewOnce / isMessageViewOnce intact so WhatsApp's view-once viewer can open the media.
 static BOOL waimmortal_isRealViewOnce(id msg) {
     BOOL result = NO;
-    BOOL prev = tWAIReadRealViewOnce;
-    tWAIReadRealViewOnce = YES;
     @try {
         if ([msg respondsToSelector:@selector(isViewOnce)]) {
             result = [msg isViewOnce];
@@ -825,7 +908,6 @@ static BOOL waimmortal_isRealViewOnce(id msg) {
             result = ((BOOL (*)(id, SEL))objc_msgSend)(msg, @selector(isMessageViewOnce));
         }
     } @catch (NSException *e) {}
-    tWAIReadRealViewOnce = prev;
     return result;
 }
 
@@ -850,15 +932,15 @@ static BOOL waimmortal_shouldUnlockMediaActions(id msg) {
 
 %hook WAMessage
 
-- (BOOL)isViewOnce {
-    if (!tWAIReadRealViewOnce && [WAImmortalSettings sharedSettings].antiViewOnce) {
-        return NO;
+- (BOOL)canOpenViewOnceMessages {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce) {
+        return YES;
     }
     return %orig;
 }
 
-- (BOOL)isMessageViewOnce {
-    if (!tWAIReadRealViewOnce && [WAImmortalSettings sharedSettings].antiViewOnce) {
+- (BOOL)shouldExpireViewOnceContent {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce) {
         return NO;
     }
     return %orig;
@@ -904,6 +986,16 @@ static BOOL waimmortal_shouldUnlockMediaActions(id msg) {
         return;
     }
     %orig(date, notify);
+}
+
+- (id)viewOnceCount {
+    id orig = %orig;
+    if ([WAImmortalSettings sharedSettings].antiViewOnce &&
+        [orig respondsToSelector:@selector(integerValue)] &&
+        [orig integerValue] > 0) {
+        return @0;
+    }
+    return orig;
 }
 
 - (void)setViewOnceCount:(id)count {
@@ -2270,8 +2362,12 @@ static id waimmortal_makeWDSSaveActionGroup(UIView *section) {
     if (enabled) {
         gWAIActiveStatusSectionPtr = (__bridge void *)self;
     }
-    id menu = %orig(arg1);
-    gWAIActiveStatusSectionPtr = prevSection;
+    id menu;
+    @try {
+        menu = %orig(arg1);
+    } @finally {
+        gWAIActiveStatusSectionPtr = prevSection;
+    }
     if (!enabled || !menu || waimmortal_isProxyObject(menu)) {
         return menu;
     }
@@ -2479,30 +2575,25 @@ static id waimmortal_makeWDSSaveActionGroup(UIView *section) {
 %end
 
 static UIViewController *waimmortal_getTopViewController(void) {
-    UIWindow *fallbackWindow = nil;
-    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-        if ([scene isKindOfClass:[UIWindowScene class]]) {
-            UIWindowScene *ws = (UIWindowScene *)scene;
-            for (UIWindow *w in ws.windows) {
-                if (!fallbackWindow) fallbackWindow = w;
-                if (w.isKeyWindow) {
-                    UIViewController *top = w.rootViewController;
-                    while (top.presentedViewController) {
-                        top = top.presentedViewController;
-                    }
-                    return top;
-                }
-            }
+    UIApplication *application = [UIApplication sharedApplication];
+    UIWindow *window = nil;
+    for (UIScene *scene in application.connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]] ||
+            scene.activationState != UISceneActivationStateForegroundActive) continue;
+        for (UIWindow *candidate in ((UIWindowScene *)scene).windows) {
+            if (candidate.hidden || !candidate.rootViewController) continue;
+            if (!window || candidate.isKeyWindow) window = candidate;
+            if (candidate.isKeyWindow) break;
         }
+        if (window.isKeyWindow) break;
     }
-    if (fallbackWindow && fallbackWindow.rootViewController) {
-        UIViewController *top = fallbackWindow.rootViewController;
-        while (top.presentedViewController) {
-            top = top.presentedViewController;
-        }
-        return top;
+    if (!window && !application.connectedScenes.count) {
+        // WhatsApp Business builds can still use the application-level window.
+        window = waimmortal_safeObjectProperty(application, NSSelectorFromString(@"keyWindow"));
     }
-    return nil;
+    UIViewController *top = window.rootViewController;
+    while (top.presentedViewController) top = top.presentedViewController;
+    return top;
 }
 
 // -------------------------------------------------------------
@@ -2510,12 +2601,15 @@ static UIViewController *waimmortal_getTopViewController(void) {
 // -------------------------------------------------------------
 static const NSInteger kWAIChatLockOverlayTag = 888777;
 static char kWAChatAuthGenKey;
-static char kWAChatAuthInProgressKey;
+static char kWAChatAuthSessionKey;
+static char kWAChatAuthContextKey;
 static char kWAChatHidAccessoryKey;
+static char kWAChatSceneIdentifierKey;
 // Chat approvals expire when the app backgrounds or Chat Lock is re-enabled.
 static NSUInteger gWAIChatLockGeneration = 1;
 static BOOL gWAIChatLockWasEnabled;
 static NSHashTable<UIViewController *> *gWAIVisibleChatVCs = nil;
+static NSHashTable<UIViewController *> *gWAITrackedChatVCs = nil;
 
 static NSString *waimmortal_biometryName(void) {
     static NSString *name = nil;
@@ -2537,10 +2631,25 @@ static NSHashTable *waimmortal_visibleChatVCs(void) {
     return gWAIVisibleChatVCs;
 }
 
+static NSHashTable *waimmortal_trackedChatVCs(void) {
+    if (!gWAITrackedChatVCs) gWAITrackedChatVCs = [NSHashTable weakObjectsHashTable];
+    return gWAITrackedChatVCs;
+}
+
 static BOOL waimmortal_chatNeedsUnlock(UIViewController *vc) {
     if (![WAImmortalSettings sharedSettings].lockAllChats) return NO;
     NSNumber *gen = objc_getAssociatedObject(vc, &kWAChatAuthGenKey);
-    return gen.unsignedIntegerValue != gWAIChatLockGeneration;
+    id approvedSession = objc_getAssociatedObject(vc, &kWAChatAuthSessionKey);
+    return gen.unsignedIntegerValue != gWAIChatLockGeneration ||
+           approvedSession != waimmortal_safeObjectProperty(vc, @selector(chatSession));
+}
+
+static void waimmortal_invalidateChatApproval(UIViewController *vc) {
+    LAContext *context = objc_getAssociatedObject(vc, &kWAChatAuthContextKey);
+    objc_setAssociatedObject(vc, &kWAChatAuthContextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(vc, &kWAChatAuthGenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(vc, &kWAChatAuthSessionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [context invalidate];
 }
 
 static BOOL waimmortal_chatHasLockOverlay(UIViewController *vc) {
@@ -2652,8 +2761,10 @@ static void waimmortal_authenticateChat(UIViewController *vc) {
         return;
     }
     waimmortal_showChatLockOverlay(vc);
-    if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) return; // retried on didBecomeActive
-    if ([objc_getAssociatedObject(vc, &kWAChatAuthInProgressKey) boolValue]) return;
+    UIWindowScene *scene = vc.viewIfLoaded.window.windowScene;
+    if (scene ? scene.activationState != UISceneActivationStateForegroundActive :
+                [UIApplication sharedApplication].applicationState != UIApplicationStateActive) return;
+    if (objc_getAssociatedObject(vc, &kWAChatAuthContextKey)) return;
 
     LAContext *context = [[LAContext alloc] init];
     context.localizedCancelTitle = @"Cancel";
@@ -2669,23 +2780,29 @@ static void waimmortal_authenticateChat(UIViewController *vc) {
         return;
     }
 
-    objc_setAssociatedObject(vc, &kWAChatAuthInProgressKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(vc, &kWAChatAuthContextKey, context, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSUInteger generationAtStart = gWAIChatLockGeneration;
+    id sessionAtStart = waimmortal_safeObjectProperty(vc, @selector(chatSession));
     __weak UIViewController *weakVC = vc;
+    __weak LAContext *weakContext = context;
     [context evaluatePolicy:LAPolicyDeviceOwnerAuthentication
             localizedReason:@"Authenticate to unlock this chat"
                       reply:^(BOOL success, NSError * _Nullable error) {
         dispatch_async(dispatch_get_main_queue(), ^{
             UIViewController *strongVC = weakVC;
-            if (!strongVC) return;
-            objc_setAssociatedObject(strongVC, &kWAChatAuthInProgressKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            LAContext *finishedContext = weakContext;
+            if (!strongVC || !finishedContext ||
+                objc_getAssociatedObject(strongVC, &kWAChatAuthContextKey) != finishedContext) return;
+            objc_setAssociatedObject(strongVC, &kWAChatAuthContextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             if (![WAImmortalSettings sharedSettings].lockAllChats) return;
-            if (generationAtStart != gWAIChatLockGeneration) {
+            if (generationAtStart != gWAIChatLockGeneration ||
+                sessionAtStart != waimmortal_safeObjectProperty(strongVC, @selector(chatSession))) {
                 if (strongVC.viewIfLoaded.window) waimmortal_authenticateChat(strongVC);
                 return;
             }
             if (success) {
                 objc_setAssociatedObject(strongVC, &kWAChatAuthGenKey, @(gWAIChatLockGeneration), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(strongVC, &kWAChatAuthSessionKey, sessionAtStart, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 waimmortal_removeChatLockOverlay(strongVC, YES);
                 if (strongVC.canBecomeFirstResponder && !strongVC.isFirstResponder && strongVC.viewIfLoaded.window) {
                     [strongVC becomeFirstResponder]; // bring the composer bar back
@@ -2708,9 +2825,31 @@ static void waimmortal_authenticateChat(UIViewController *vc) {
 
 %hook WAChatViewController
 
+- (void)setChatSession:(id)session {
+    if (waimmortal_safeObjectProperty(self, @selector(chatSession)) == session) {
+        %orig(session);
+        return;
+    }
+    waimmortal_invalidateChatApproval(self);
+    BOOL visibleAndLocked = [WAImmortalSettings sharedSettings].lockAllChats &&
+                            [waimmortal_visibleChatVCs() containsObject:self];
+    if (visibleAndLocked) waimmortal_showChatLockOverlay(self);
+    %orig(session);
+    if (visibleAndLocked) {
+        __weak UIViewController *weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIViewController *controller = weakSelf;
+            if (controller.viewIfLoaded.window && [waimmortal_visibleChatVCs() containsObject:controller]) {
+                waimmortal_authenticateChat(controller);
+            }
+        });
+    }
+}
+
 - (void)viewWillAppear:(BOOL)animated {
     %orig(animated);
     [waimmortal_visibleChatVCs() addObject:self];
+    [waimmortal_trackedChatVCs() addObject:self];
     if (![WAImmortalSettings sharedSettings].lockAllChats) {
         waimmortal_removeChatLockOverlay(self, NO);
         return;
@@ -2723,11 +2862,17 @@ static void waimmortal_authenticateChat(UIViewController *vc) {
     });
 }
 
+- (void)viewDidAppear:(BOOL)animated {
+    %orig(animated);
+    NSString *sceneIdentifier = self.viewIfLoaded.window.windowScene.session.persistentIdentifier;
+    objc_setAssociatedObject(self, &kWAChatSceneIdentifierKey, sceneIdentifier, OBJC_ASSOCIATION_COPY_NONATOMIC);
+}
+
 - (void)viewDidDisappear:(BOOL)animated {
     %orig(animated);
     [waimmortal_visibleChatVCs() removeObject:self];
     if ([self isMovingFromParentViewController] || [self isBeingDismissed]) {
-        objc_setAssociatedObject(self, &kWAChatAuthGenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        waimmortal_invalidateChatApproval(self);
     }
 }
 
@@ -2742,19 +2887,24 @@ static void waimmortal_authenticateChat(UIViewController *vc) {
 
 %end
 
-static void waimmortal_chatLockAppDidEnterBackground(void) {
-    gWAIChatLockGeneration++;
+static void waimmortal_chatLockDidEnterBackground(UIScene *scene) {
     if (![WAImmortalSettings sharedSettings].lockAllChats) return;
-    // Cover open chats now so the app switcher snapshot never shows them
-    for (UIViewController *vc in waimmortal_visibleChatVCs().allObjects) {
-        if (vc.viewIfLoaded.window) waimmortal_showChatLockOverlay(vc);
+    NSString *sceneIdentifier = scene.session.persistentIdentifier;
+    for (UIViewController *vc in waimmortal_trackedChatVCs().allObjects) {
+        UIWindow *window = vc.viewIfLoaded.window;
+        NSString *chatSceneIdentifier = window ? window.windowScene.session.persistentIdentifier :
+                                          objc_getAssociatedObject(vc, &kWAChatSceneIdentifierKey);
+        if (chatSceneIdentifier != sceneIdentifier && ![chatSceneIdentifier isEqualToString:sceneIdentifier]) continue;
+        waimmortal_invalidateChatApproval(vc);
+        if (window && [waimmortal_visibleChatVCs() containsObject:vc]) waimmortal_showChatLockOverlay(vc);
     }
 }
 
-static void waimmortal_chatLockAppDidBecomeActive(void) {
+static void waimmortal_chatLockDidBecomeActive(UIScene *scene) {
     if (![WAImmortalSettings sharedSettings].lockAllChats) return;
     for (UIViewController *vc in waimmortal_visibleChatVCs().allObjects) {
-        if (vc.viewIfLoaded.window && waimmortal_chatNeedsUnlock(vc)) {
+        UIWindow *window = vc.viewIfLoaded.window;
+        if (window && window.windowScene == scene && waimmortal_chatNeedsUnlock(vc)) {
             waimmortal_authenticateChat(vc);
         }
     }
@@ -2772,7 +2922,8 @@ static void waimmortal_chatLockSettingsChanged(void) {
         }
         return;
     }
-    for (UIViewController *vc in waimmortal_visibleChatVCs().allObjects) {
+    for (UIViewController *vc in waimmortal_trackedChatVCs().allObjects) {
+        waimmortal_invalidateChatApproval(vc);
         waimmortal_removeChatLockOverlay(vc, YES);
     }
 }
@@ -2784,19 +2935,22 @@ static void waimmortal_chatLockSettingsChanged(void) {
 // synchronous nested entry points pass straight through instead of asking again.
 static __thread int tWAICallBypassDepth = 0;
 static __weak UIAlertController *gWAICallPrompt;
-static volatile BOOL gWAIAppIsActive = NO; // maintained from UIApplication notifications in %ctor
+static atomic_bool gWAIAppIsActive;
 
-static BOOL waimmortal_interceptOutgoingCall(BOOL isVideo, BOOL isGroup, void (^proceed)(void)) {
+static BOOL waimmortal_interceptOutgoingCall(BOOL isVideo, BOOL isGroup, void (^proceed)(void), void (^cancel)(void)) {
     if (![WAImmortalSettings sharedSettings].callConfirm) return NO;
     if (tWAICallBypassDepth > 0) return NO;
     // Calls started from CallKit / Siri / Recents while WhatsApp isn't in front were already chosen deliberately
-    if (!gWAIAppIsActive) return NO;
+    if (!atomic_load(&gWAIAppIsActive)) return NO;
 
     void (^proceedCopy)(void) = [proceed copy];
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (gWAICallPrompt) return; // a second entry point fired for the same tap
         UIViewController *top = waimmortal_getTopViewController();
-        if (!top || !top.viewIfLoaded.window) return;
+        if (gWAICallPrompt || !top.viewIfLoaded.window ||
+            !atomic_load(&gWAIAppIsActive) || top.isBeingDismissed) {
+            if (cancel) cancel();
+            return;
+        }
         NSString *kind = isVideo ? @"Video" : @"Voice";
         NSString *title = [NSString stringWithFormat:@"Confirm %@%@ Call", isGroup ? @"Group " : @"", kind];
         NSString *msg = [NSString stringWithFormat:@"Are you sure you want to start a %@%@ call?", isGroup ? @"group " : @"", [kind lowercaseString]];
@@ -2809,6 +2963,7 @@ static BOOL waimmortal_interceptOutgoingCall(BOOL isVideo, BOOL isGroup, void (^
         }]];
         [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
             gWAICallPrompt = nil;
+            if (cancel) cancel();
         }]];
         gWAICallPrompt = alert;
         [top presentViewController:alert animated:YES completion:nil];
@@ -2817,12 +2972,25 @@ static BOOL waimmortal_interceptOutgoingCall(BOOL isVideo, BOOL isGroup, void (^
 }
 
 static BOOL waimmortal_paramsIsVideo(id params) {
-    @try {
-        if ([params respondsToSelector:@selector(isVideo)]) {
-            return [[params valueForKey:@"isVideo"] boolValue];
+    for (NSString *name in @[@"video", @"isVideo"]) {
+        SEL selector = NSSelectorFromString(name);
+        Method method = class_getInstanceMethod(object_getClass(params), selector);
+        if (!method || method_getNumberOfArguments(method) != 2) continue;
+        char type[8] = {0};
+        method_getReturnType(method, type, sizeof(type));
+        if (type[0] == @encode(BOOL)[0]) {
+            return ((BOOL (*)(id, SEL))objc_msgSend)(params, selector);
         }
-    } @catch (NSException *e) {}
+    }
     return NO;
+}
+
+static BOOL waimmortal_paramsIsGroup(id params) {
+    if (waimmortal_safeObjectProperty(params, @selector(groupJID))) return YES;
+    if (waimmortal_safeObjectProperty(params, @selector(oneOnOneCallTransferEntryPoint))) return NO;
+    id peers = waimmortal_safeObjectProperty(params, @selector(peerJIDs));
+    return ([peers isKindOfClass:[NSSet class]] || [peers isKindOfClass:[NSArray class]] ||
+            [peers isKindOfClass:[NSOrderedSet class]]) && [peers count] > 1;
 }
 
 %hook WACallManager
@@ -2832,15 +3000,17 @@ static BOOL waimmortal_paramsIsVideo(id params) {
     void (^proceed)(void) = ^{
         %orig(contactJIDs, arg2, isVideo, arg4);
     };
-    if (waimmortal_interceptOutgoingCall(isVideo, arg4 != nil, proceed)) return;
+    if (waimmortal_interceptOutgoingCall(isVideo, arg4 != nil, proceed, nil)) return;
     %orig(contactJIDs, arg2, isVideo, arg4);
 }
 
-- (void)attemptOutgoingVoiceCallWithParams:(id)params completion:(id)completion {
+- (void)attemptOutgoingVoiceCallWithParams:(id)params completion:(void (^)(BOOL))completion {
     void (^proceed)(void) = ^{
         %orig(params, completion);
     };
-    if (waimmortal_interceptOutgoingCall(waimmortal_paramsIsVideo(params), NO, proceed)) return;
+    void (^cancel)(void) = nil;
+    if (completion) cancel = ^{ completion(NO); };
+    if (waimmortal_interceptOutgoingCall(waimmortal_paramsIsVideo(params), waimmortal_paramsIsGroup(params), proceed, cancel)) return;
     %orig(params, completion);
 }
 
@@ -2849,7 +3019,7 @@ static BOOL waimmortal_paramsIsVideo(id params) {
     void (^proceed)(void) = ^{
         %orig(to, src, video, from, acct, ts, rid, nfm, deeplink);
     };
-    if (waimmortal_interceptOutgoingCall(video, NO, proceed)) return;
+    if (waimmortal_interceptOutgoingCall(video, NO, proceed, nil)) return;
     %orig(to, src, video, from, acct, ts, rid, nfm, deeplink);
 }
 
@@ -2857,7 +3027,8 @@ static BOOL waimmortal_paramsIsVideo(id params) {
     void (^proceed)(void) = ^{
         %orig(to, src, video, from, acct, ts, rid, nfm, deeplink, foa, completion);
     };
-    if (waimmortal_interceptOutgoingCall(video, NO, proceed)) return;
+    void (^cancel)(void) = completion ? ^{ ((void (^)(id))completion)(nil); } : nil;
+    if (waimmortal_interceptOutgoingCall(video, NO, proceed, cancel)) return;
     %orig(to, src, video, from, acct, ts, rid, nfm, deeplink, foa, completion);
 }
 
@@ -2865,7 +3036,7 @@ static BOOL waimmortal_paramsIsVideo(id params) {
     void (^proceed)(void) = ^{
         %orig(to, src, video, from, acct, noAB, ts);
     };
-    if (waimmortal_interceptOutgoingCall(video, NO, proceed)) return;
+    if (waimmortal_interceptOutgoingCall(video, NO, proceed, nil)) return;
     %orig(to, src, video, from, acct, noAB, ts);
 }
 
@@ -2873,7 +3044,8 @@ static BOOL waimmortal_paramsIsVideo(id params) {
     void (^proceed)(void) = ^{
         %orig(to, src, video, from, acct, noAB, ts, rid, sourceView, completion);
     };
-    if (waimmortal_interceptOutgoingCall(video, NO, proceed)) return;
+    void (^cancel)(void) = completion ? ^{ ((void (^)(id))completion)(nil); } : nil;
+    if (waimmortal_interceptOutgoingCall(video, NO, proceed, cancel)) return;
     %orig(to, src, video, from, acct, noAB, ts, rid, sourceView, completion);
 }
 
@@ -2882,7 +3054,7 @@ static BOOL waimmortal_paramsIsVideo(id params) {
     void (^proceed)(void) = ^{
         %orig(to, src, video, acct, ts);
     };
-    if (waimmortal_interceptOutgoingCall(video, YES, proceed)) return;
+    if (waimmortal_interceptOutgoingCall(video, YES, proceed, nil)) return;
     %orig(to, src, video, acct, ts);
 }
 
@@ -2890,7 +3062,8 @@ static BOOL waimmortal_paramsIsVideo(id params) {
     void (^proceed)(void) = ^{
         %orig(to, src, video, group, acct, voiceChat, muted, ts, completion);
     };
-    if (waimmortal_interceptOutgoingCall(video, YES, proceed)) return;
+    void (^cancel)(void) = completion ? ^{ ((void (^)(id))completion)(nil); } : nil;
+    if (waimmortal_interceptOutgoingCall(video, YES, proceed, cancel)) return;
     %orig(to, src, video, group, acct, voiceChat, muted, ts, completion);
 }
 
@@ -2898,7 +3071,8 @@ static BOOL waimmortal_paramsIsVideo(id params) {
     void (^proceed)(void) = ^{
         %orig(to, src, video, group, acct, noAB, voiceChat, muted, ts, rid, completion);
     };
-    if (waimmortal_interceptOutgoingCall(video, YES, proceed)) return;
+    void (^cancel)(void) = completion ? ^{ ((void (^)(id))completion)(nil); } : nil;
+    if (waimmortal_interceptOutgoingCall(video, YES, proceed, cancel)) return;
     %orig(to, src, video, group, acct, noAB, voiceChat, muted, ts, rid, completion);
 }
 
@@ -3198,18 +3372,24 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
             waimmortal_chatLockSettingsChanged();
         }];
         [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:mainQueue usingBlock:^(NSNotification * _Nonnull note) {
-            gWAIAppIsActive = NO;
-            waimmortal_chatLockAppDidEnterBackground();
+            atomic_store(&gWAIAppIsActive, NO);
+            waimmortal_chatLockDidEnterBackground(nil);
         }];
         [nc addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:mainQueue usingBlock:^(NSNotification * _Nonnull note) {
-            gWAIAppIsActive = NO;
+            atomic_store(&gWAIAppIsActive, NO);
         }];
         [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:mainQueue usingBlock:^(NSNotification * _Nonnull note) {
-            gWAIAppIsActive = YES;
-            waimmortal_chatLockAppDidBecomeActive();
+            atomic_store(&gWAIAppIsActive, YES);
+            waimmortal_chatLockDidBecomeActive(nil);
+        }];
+        [nc addObserverForName:UISceneDidEnterBackgroundNotification object:nil queue:mainQueue usingBlock:^(NSNotification *note) {
+            waimmortal_chatLockDidEnterBackground(note.object);
+        }];
+        [nc addObserverForName:UISceneDidActivateNotification object:nil queue:mainQueue usingBlock:^(NSNotification *note) {
+            waimmortal_chatLockDidBecomeActive(note.object);
         }];
         dispatch_async(dispatch_get_main_queue(), ^{
-            gWAIAppIsActive = ([UIApplication sharedApplication].applicationState == UIApplicationStateActive);
+            atomic_store(&gWAIAppIsActive, [UIApplication sharedApplication].applicationState == UIApplicationStateActive);
         });
     }
 }
