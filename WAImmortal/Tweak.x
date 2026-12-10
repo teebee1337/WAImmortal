@@ -4011,19 +4011,7 @@ static NSString *_new_WASystemVersionFromOSVersion(NSOperatingSystemVersion vers
 
 static NSString *_new_WABuildHTTPUserAgentString(void) {
     NSString *ua = _orig_WABuildHTTPUserAgentString ? _orig_WABuildHTTPUserAgentString() : nil;
-    waimmortal_initSpoofConfig();
-    if (!ua.length || !gShouldSpoofNetwork || !gNetworkOSVersion.length) return ua;
-    NSString *target = [NSString stringWithFormat:@"/%@ Device/", gNetworkOSVersion];
-    NSArray<NSString *> *candidates = @[
-        gRealVersionStr.length ? [NSString stringWithFormat:@"/%@ Device/", gRealVersionStr] : @"",
-        [NSString stringWithFormat:@"/%ld.%ld Device/", (long)gRealMajor, (long)gRealMinor]
-    ];
-    for (NSString *cand in candidates) {
-        if (cand.length > 0 && [ua containsString:cand]) {
-            return [ua stringByReplacingOccurrencesOfString:cand withString:target];
-        }
-    }
-    return ua;
+    return waimmortal_rewriteUserAgentString(ua);
 }
 
 static BOOL _new_PresentDeviceNotSupported(id arg0) {
@@ -4050,11 +4038,9 @@ static void waimmortal_installClientPayloadHooks(void) {
         if (!attrs || !strstr(attrs, "T@\"NSString\"")) continue;
 
         SEL setter = NSSelectorFromString(setters[i]);
-        Method sm = class_getInstanceMethod(cls, setter);
-        if (!sm && [cls resolveInstanceMethod:setter]) sm = class_getInstanceMethod(cls, setter);
+        Method sm = waimmortal_resolveInstanceMethod(cls, setter);
         SEL getter = NSSelectorFromString(field);
-        Method gm = class_getInstanceMethod(cls, getter);
-        if (!gm && [cls resolveInstanceMethod:getter]) gm = class_getInstanceMethod(cls, getter);
+        Method gm = waimmortal_resolveInstanceMethod(cls, getter);
 
         if (!sm || !gm || method_getNumberOfArguments(sm) != 3 || method_getNumberOfArguments(gm) != 2) continue;
         char sRet[16] = {0}, sArg[16] = {0}, gRet[16] = {0};
@@ -4095,10 +4081,7 @@ static void waimmortal_installLegacyCallCameraFix(void) {
     if (!cls) return;
 
     SEL sel = NSSelectorFromString(@"enable_calling_optic_camera_ios");
-    Method m = class_getInstanceMethod(cls, sel);
-    if (!m && [cls resolveInstanceMethod:sel]) {
-        m = class_getInstanceMethod(cls, sel);
-    }
+    Method m = waimmortal_resolveInstanceMethod(cls, sel);
     if (!m || method_getNumberOfArguments(m) != 2) return;
 
     char retType[16] = {0};
@@ -4109,35 +4092,8 @@ static void waimmortal_installLegacyCallCameraFix(void) {
     NSLog(@"[WAImmortal] Disabled broken pre-iOS 17 Optic call camera pipeline on iOS %ld", (long)gRealMajor);
 }
 
-typedef void (*WAHookFnPtr)(void *, void *, void **);
-
 static void safelyHookSymbolOnce(const char *name, void *replacement, void **orig, WAHookFnPtr hookFn) {
-    if (!hookFn) return;
-    void *sym = dlsym(RTLD_DEFAULT, name);
-    if (!sym && name[0] != '_') {
-        char prefixed[128];
-        snprintf(prefixed, sizeof(prefixed), "_%s", name);
-        sym = dlsym(RTLD_DEFAULT, prefixed);
-    }
-    if (sym) {
-        // Guard against 4-byte ARM64 unconditional B thunks so we never clobber the adjacent function
-#if __has_feature(ptrauth_calls)
-        const uint32_t *insnPtr = (const uint32_t *)ptrauth_strip(sym, ptrauth_key_asia);
-#else
-        const uint32_t *insnPtr = (const uint32_t *)sym;
-#endif
-        if ((uintptr_t)insnPtr % sizeof(uint32_t)) return;
-        uint32_t insn;
-        memcpy(&insn, insnPtr, sizeof(insn));
-        if ((insn & 0xFC000000) == 0x14000000) {
-            NSLog(@"[WAImmortal] Skipping 4-byte ARM64 B thunk at %s", name);
-            return;
-        }
-        NSLog(@"[WAImmortal] Successfully hooked symbol %s", name);
-        hookFn(sym, replacement, orig);
-    } else {
-        NSLog(@"[WAImmortal] Symbol unavailable: %s", name);
-    }
+    waimmortal_safelyHookSymbol(name, replacement, orig, hookFn, "WAImmortal");
 }
 
 static IMP _orig_WAMessage_viewOnceCount_obj = NULL;
@@ -4202,12 +4158,7 @@ static void waimmortal_installViewOnceCountHooks(void) {
     if (!cls) return;
 
     SEL getter = @selector(viewOnceCount);
-    Method gm = class_getInstanceMethod(cls, getter);
-    if (!gm) {
-        @try {
-            if ([cls resolveInstanceMethod:getter]) gm = class_getInstanceMethod(cls, getter);
-        } @catch (NSException *e) {}
-    }
+    Method gm = waimmortal_resolveInstanceMethod(cls, getter);
     if (gm && method_getNumberOfArguments(gm) == 2) {
         char retType[16] = {0};
         method_getReturnType(gm, retType, sizeof(retType));
@@ -4221,12 +4172,7 @@ static void waimmortal_installViewOnceCountHooks(void) {
     }
 
     SEL setter = @selector(setViewOnceCount:);
-    Method sm = class_getInstanceMethod(cls, setter);
-    if (!sm) {
-        @try {
-            if ([cls resolveInstanceMethod:setter]) sm = class_getInstanceMethod(cls, setter);
-        } @catch (NSException *e) {}
-    }
+    Method sm = waimmortal_resolveInstanceMethod(cls, setter);
     if (sm && method_getNumberOfArguments(sm) == 3) {
         char retType[16] = {0}, argType[16] = {0};
         method_getReturnType(sm, retType, sizeof(retType));
@@ -4264,6 +4210,7 @@ static void waimmortal_installViewOnceCountHooks(void) {
         %init;
         waimmortal_installClientPayloadHooks();
         waimmortal_installLegacyCallCameraFix();
+        waimmortal_installRegistrationAndIntegrityHooks("WAImmortal");
         waimmortal_installViewOnceCountHooks();
 
         _orig_sysctlbyname = (int (*)(const char *, void *, size_t *, void *, size_t))dlsym(RTLD_NEXT, "sysctlbyname");
@@ -4272,6 +4219,7 @@ static void waimmortal_installViewOnceCountHooks(void) {
         _orig_fopen_darwin_extsn = (FILE *(*)(const char *, const char *))dlsym(RTLD_NEXT, "fopen$DARWIN_EXTSN") ?: _orig_fopen;
         _orig_CFReadStreamCreateWithFile = (CFReadStreamRef (*)(CFAllocatorRef, CFURLRef))dlsym(RTLD_NEXT, "CFReadStreamCreateWithFile");
         _orig_WABuildHTTPUserAgentString = (NSString *(*)(void))dlsym(RTLD_DEFAULT, "WABuildHTTPUserAgentString");
+        _orig_METAOSGetVersionString = (NSString *(*)(void))dlsym(RTLD_DEFAULT, "METAOSGetVersionString");
 
 #ifdef WAIMMORTAL_JAILED
         WAHookFnPtr dynMSHook = (WAHookFnPtr)dlsym(RTLD_DEFAULT, "MSHookFunction");
@@ -4283,6 +4231,11 @@ static void waimmortal_installViewOnceCountHooks(void) {
                 {"fopen$DARWIN_EXTSN", (void *)&_new_fopen_darwin_extsn, (void **)&_orig_fopen_darwin_extsn},
                 {"CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile},
                 {"WABuildHTTPUserAgentString", (void *)&_new_WABuildHTTPUserAgentString, (void **)&_orig_WABuildHTTPUserAgentString},
+                {"METAOSGetVersionString", (void *)&_new_METAOSGetVersionString, (void **)&_orig_METAOSGetVersionString},
+                {"WADeferredCheckMethodExistsInClass", (void *)&_new_WADeferredCheckMethodExistsInClass, NULL},
+                {"WAGetIsDeviceJailbroken", (void *)&_new_ReturnNO, NULL},
+                {"WADeferredCheckMethodExistsInClassFastCheck", (void *)&_new_ReturnNO, NULL},
+                {"METADeviceAppearsJailbroken", (void *)&_new_ReturnNO, NULL},
                 {"WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, NULL},
                 {"WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, NULL},
                 {"WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL},
@@ -4294,6 +4247,9 @@ static void waimmortal_installViewOnceCountHooks(void) {
             waimmortal_rebind_symbols(cRebindings, sizeof(cRebindings) / sizeof(cRebindings[0]));
             safelyHookSymbolOnce("WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion, dynMSHook);
             safelyHookSymbolOnce("WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion, dynMSHook);
+            safelyHookSymbolOnce("METAOSGetVersionString", (void *)&_new_METAOSGetVersionString, (void **)&_orig_METAOSGetVersionString, dynMSHook);
+            safelyHookSymbolOnce("WADeferredCheckMethodExistsInClassFastCheck", (void *)&_new_ReturnNO, NULL, dynMSHook);
+            safelyHookSymbolOnce("METADeviceAppearsJailbroken", (void *)&_new_ReturnNO, NULL, dynMSHook);
             safelyHookSymbolOnce("WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, (void **)&_orig_WADeprecatedPlatformCutOffDate, dynMSHook);
             safelyHookSymbolOnce("WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, (void **)&_orig_WAIsAfterDeprecatedPlatformCutoffDate, dynMSHook);
             safelyHookSymbolOnce("WAAppExpirationDate", (void *)&_new_FarFutureDate, (void **)&_orig_WAAppExpirationDate, dynMSHook);
@@ -4309,6 +4265,11 @@ static void waimmortal_installViewOnceCountHooks(void) {
                 {"WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion},
                 {"WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion},
                 {"WABuildHTTPUserAgentString", (void *)&_new_WABuildHTTPUserAgentString, (void **)&_orig_WABuildHTTPUserAgentString},
+                {"METAOSGetVersionString", (void *)&_new_METAOSGetVersionString, (void **)&_orig_METAOSGetVersionString},
+                {"WADeferredCheckMethodExistsInClass", (void *)&_new_WADeferredCheckMethodExistsInClass, NULL},
+                {"WAGetIsDeviceJailbroken", (void *)&_new_ReturnNO, NULL},
+                {"WADeferredCheckMethodExistsInClassFastCheck", (void *)&_new_ReturnNO, NULL},
+                {"METADeviceAppearsJailbroken", (void *)&_new_ReturnNO, NULL},
                 {"WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, (void **)&_orig_WADeprecatedPlatformCutOffDate},
                 {"WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, (void **)&_orig_WAIsAfterDeprecatedPlatformCutoffDate},
                 {"WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL},
@@ -4328,6 +4289,11 @@ static void waimmortal_installViewOnceCountHooks(void) {
             {"fopen$DARWIN_EXTSN", (void *)&_new_fopen_darwin_extsn, (void **)&_orig_fopen_darwin_extsn},
             {"CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile},
             {"WABuildHTTPUserAgentString", (void *)&_new_WABuildHTTPUserAgentString, (void **)&_orig_WABuildHTTPUserAgentString},
+            {"METAOSGetVersionString", (void *)&_new_METAOSGetVersionString, (void **)&_orig_METAOSGetVersionString},
+            {"WADeferredCheckMethodExistsInClass", (void *)&_new_WADeferredCheckMethodExistsInClass, NULL},
+            {"WAGetIsDeviceJailbroken", (void *)&_new_ReturnNO, NULL},
+            {"WADeferredCheckMethodExistsInClassFastCheck", (void *)&_new_ReturnNO, NULL},
+            {"METADeviceAppearsJailbroken", (void *)&_new_ReturnNO, NULL},
             {"WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, NULL},
             {"WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, NULL},
             {"WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL},
@@ -4340,6 +4306,9 @@ static void waimmortal_installViewOnceCountHooks(void) {
 
         safelyHookSymbolOnce("WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion, rootlessHook);
         safelyHookSymbolOnce("WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion, rootlessHook);
+        safelyHookSymbolOnce("METAOSGetVersionString", (void *)&_new_METAOSGetVersionString, (void **)&_orig_METAOSGetVersionString, rootlessHook);
+        safelyHookSymbolOnce("WADeferredCheckMethodExistsInClassFastCheck", (void *)&_new_ReturnNO, NULL, rootlessHook);
+        safelyHookSymbolOnce("METADeviceAppearsJailbroken", (void *)&_new_ReturnNO, NULL, rootlessHook);
         safelyHookSymbolOnce("WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, (void **)&_orig_WADeprecatedPlatformCutOffDate, rootlessHook);
         safelyHookSymbolOnce("WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, (void **)&_orig_WAIsAfterDeprecatedPlatformCutoffDate, rootlessHook);
         safelyHookSymbolOnce("WAAppExpirationDate", (void *)&_new_FarFutureDate, (void **)&_orig_WAAppExpirationDate, rootlessHook);

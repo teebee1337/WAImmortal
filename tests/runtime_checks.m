@@ -4,6 +4,7 @@
 #import <Photos/Photos.h>
 #import <CoreData/CoreData.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <stdio.h>
@@ -17,8 +18,143 @@
 @implementation WATestCameraBase
 - (BOOL)enable_calling_optic_camera_ios { return YES; }
 @end
-@interface WAABProperties : WATestCameraBase @end
-@implementation WAABProperties @end
+@interface WAABProperties : WATestCameraBase
+- (long long)ios_key_attestation_at_reg_rollout;
+- (BOOL)ios_attestation_enabled;
+- (BOOL)ban_appeals_app_attest_collection;
+- (BOOL)ban_appeals_app_attest_collection_online;
+@end
+@implementation WAABProperties
+- (long long)ios_key_attestation_at_reg_rollout { return 100; }
+- (BOOL)ios_attestation_enabled { return YES; }
+- (BOOL)ban_appeals_app_attest_collection { return YES; }
+- (BOOL)ban_appeals_app_attest_collection_online { return YES; }
+@end
+
+@interface DCAppAttestService : NSObject
+- (BOOL)isSupported;
+@end
+@implementation DCAppAttestService
+- (BOOL)isSupported { return YES; }
+@end
+
+@interface _TtC13WAAttestation34RegistrationAttestationManagerImpl : NSObject
+@property NSUInteger clearCacheCount;
+@property BOOL prepared;
+- (void)clearCache;
+- (void)prepareWithCompletion:(void (^)(void))completion;
+- (id)attestationPayloadForRegistrationFor:(id)endpoint;
+- (id)assertionFor:(id)data path:(id)path;
+@end
+@implementation _TtC13WAAttestation34RegistrationAttestationManagerImpl
+- (void)clearCache { self.clearCacheCount++; }
+- (void)prepareWithCompletion:(void (^)(void))completion {
+    self.prepared = YES;
+    if (completion) completion();
+}
+- (id)attestationPayloadForRegistrationFor:(id)endpoint { return @"real-os-attestation"; }
+- (id)assertionFor:(id)data path:(id)path { return @"real-os-assertion"; }
+@end
+
+// Non-NSObject root subclass (no +resolveInstanceMethod:, no -clearCache, and bare NSProxy
+// throws if -respondsToSelector: is messaged instead of pure C class_respondsToSelector).
+@interface WARegistrationAttestationManager : NSProxy
+- (id)attestationPayloadForRegistrationFor:(id)endpoint;
+@end
+@implementation WARegistrationAttestationManager
+- (id)attestationPayloadForRegistrationFor:(id)endpoint { return @"non-nsobject-attestation"; }
+@end
+
+@interface WAAttestationManager : NSObject
+@property NSUInteger clearCount;
+@property BOOL observed;
+- (void)clear;
+- (void)observeConnectionStateChanges;
+@end
+@implementation WAAttestationManager
+- (void)clear { self.clearCount++; }
+- (void)observeConnectionStateChanges { self.observed = YES; }
+@end
+
+@interface WAFOASessionStatelessAdapterImpl : NSObject
+- (NSString *)httpLoggedOutUserAgent;
+- (NSString *)httpUserAgentForABProperties:(id)abProps;
+@end
+@implementation WAFOASessionStatelessAdapterImpl
+- (NSString *)httpLoggedOutUserAgent {
+    NSString *ver = UIDevice.currentDevice.systemVersion;
+    return [NSString stringWithFormat:@"WhatsApp/26.47.74 SMB iOS/%@ Device/iPhone_13_Pro [FBAN/WhatsAppSMBIPhone;FBSV/%@;FBDV/iPhone14,2]", ver, ver];
+}
+- (NSString *)httpUserAgentForABProperties:(id)abProps {
+    NSOperatingSystemVersion os = NSProcessInfo.processInfo.operatingSystemVersion;
+    return [NSString stringWithFormat:@"[FBAN/WhatsAppIPhone;FBSN/iOS;FBSV/%ld.%ld]", (long)os.majorVersion, (long)os.minorVersion];
+}
+@end
+
+@interface WAGraphQLHelpers : NSObject
++ (NSString *)facebookStyleUserAgent:(id)abProps;
++ (NSString *)facebookStyleUserAgentWithUnprocessedLanguage:(id)abProps;
+@end
+@implementation WAGraphQLHelpers
++ (NSString *)facebookStyleUserAgent:(id)abProps {
+    return [NSString stringWithFormat:@"[FBAN/WhatsAppIPhone;FBSV/%@;FBOP/5]", UIDevice.currentDevice.systemVersion];
+}
++ (NSString *)facebookStyleUserAgentWithUnprocessedLanguage:(id)abProps {
+    return [self facebookStyleUserAgent:abProps];
+}
+@end
+
+@interface WAGraphQLHTTPUserAgent : NSObject
++ (NSString *)facebookStyleUserAgentWithAbProperties:(id)abProps;
++ (NSString *)facebookStyleUserAgentWithUnprocessedLanguageWithAbProperties:(id)abProps;
+@end
+@implementation WAGraphQLHTTPUserAgent
++ (NSString *)facebookStyleUserAgentWithAbProperties:(id)abProps {
+    return [NSString stringWithFormat:@"WhatsApp/26.47.74 iOS/%@ Device/iPhone [FBAN/WhatsAppIPhone;FBSV/%@]",
+            UIDevice.currentDevice.systemVersion, UIDevice.currentDevice.systemVersion];
+}
++ (NSString *)facebookStyleUserAgentWithUnprocessedLanguageWithAbProperties:(id)abProps {
+    return [self facebookStyleUserAgentWithAbProperties:abProps];
+}
+@end
+
+@interface _TtC14WARegistration24WARegistrationURLBuilder : NSObject
+@property BOOL recordedJailbroken;
+- (id)verificationCodeRequestURLWithBaseURL:(id)baseURL method:(id)method jailbroken:(BOOL)jb context:(id)ctx oldPhoneNumber:(id)oldPN silentPushNotifRegCode:(id)silent iosDeviceRegistrationUUID:(id)uuid recaptchaPayload:(id)recaptcha passkeyCredToken:(id)passkey entrypoint:(id)ep simStatus:(id)sim;
+@end
+@implementation _TtC14WARegistration24WARegistrationURLBuilder
+- (id)verificationCodeRequestURLWithBaseURL:(id)baseURL method:(id)method jailbroken:(BOOL)jb context:(id)ctx oldPhoneNumber:(id)oldPN silentPushNotifRegCode:(id)silent iosDeviceRegistrationUUID:(id)uuid recaptchaPayload:(id)recaptcha passkeyCredToken:(id)passkey entrypoint:(id)ep simStatus:(id)sim {
+    self.recordedJailbroken = jb;
+    return jb ? @"jailbroken=1" : @"clean";
+}
+@end
+
+@interface WALogUploaderContextDependencies : NSObject
+- (BOOL)isDeviceJailbroken;
+@end
+@implementation WALogUploaderContextDependencies
+- (BOOL)isDeviceJailbroken { return YES; }
+@end
+
+@interface WASafeModeLogUploaderDependencies : NSObject
+@property (nonatomic, getter=isDeviceJailbroken) BOOL deviceJailbroken;
+- (instancetype)initWithPreferences:(id)prefs currentProcessPreferences:(id)curPrefs notificationCenter:(id)nc userLibraryDirectoryURL:(id)url primaryAccount:(BOOL)primary multiAccountEnabled:(BOOL)multi deviceJailbroken:(BOOL)jb;
+@end
+@implementation WASafeModeLogUploaderDependencies
+- (instancetype)initWithPreferences:(id)prefs currentProcessPreferences:(id)curPrefs notificationCenter:(id)nc userLibraryDirectoryURL:(id)url primaryAccount:(BOOL)primary multiAccountEnabled:(BOOL)multi deviceJailbroken:(BOOL)jb {
+    if ((self = [super init])) {
+        _deviceJailbroken = jb;
+    }
+    return self;
+}
+@end
+
+@interface METATerminationReporterTerminationReportMetricData : NSObject
+@property (copy) NSString *osVersion;
+@property (copy) NSString *nextOSVersion;
+@end
+@implementation METATerminationReporterTerminationReportMetricData
+@end
 
 #define CHECK(condition) do { if (!(condition)) { fprintf(stderr, "Failed at line %d: %s\n", __LINE__, #condition); return 1; } } while (0)
 
@@ -930,7 +1066,72 @@ int main(int argc, char **argv) {
         CHECK([[NSDictionary dictionaryWithContentsOfFile:other] isEqual:system]);
         CHECK([[NSPropertyListSerialization propertyListWithData:original options:0 format:nil error:nil] isEqual:system]);
         CHECK([[WATestCameraBase new] enable_calling_optic_camera_ios]);
-        CHECK([[WAABProperties new] enable_calling_optic_camera_ios] == (disabled || os.majorVersion >= 17));
+        WAABProperties *abProps = [WAABProperties new];
+        CHECK([abProps enable_calling_optic_camera_ios] == (disabled || os.majorVersion >= 17));
+        BOOL shouldSpoofHere = !disabled && os.majorVersion < 27;
+        WARegistrationAttestationManager *nonNSObjAttest = [WARegistrationAttestationManager alloc];
+        id nonNSObjPayload = [nonNSObjAttest attestationPayloadForRegistrationFor:@"exist"];
+        CHECK(shouldSpoofHere ? (nonNSObjPayload == nil) : [nonNSObjPayload isEqual:@"non-nsobject-attestation"]);
+        CHECK(([abProps ios_key_attestation_at_reg_rollout] == 0) == shouldSpoofHere);
+        CHECK([abProps ios_attestation_enabled] == !shouldSpoofHere);
+        CHECK([abProps ban_appeals_app_attest_collection] == !shouldSpoofHere);
+        CHECK([abProps ban_appeals_app_attest_collection_online] == !shouldSpoofHere);
+        CHECK([[DCAppAttestService new] isSupported] == !shouldSpoofHere);
+
+        _TtC13WAAttestation34RegistrationAttestationManagerImpl *regAttest = [_TtC13WAAttestation34RegistrationAttestationManagerImpl new];
+        __block BOOL prepDone = NO;
+        [regAttest prepareWithCompletion:^{ prepDone = YES; }];
+        CHECK(prepDone && regAttest.prepared);
+        if (shouldSpoofHere) {
+            CHECK(regAttest.clearCacheCount >= 1);
+            CHECK([regAttest attestationPayloadForRegistrationFor:@"exist"] == nil);
+            CHECK([regAttest assertionFor:@"payload" path:@"code"] == nil);
+        } else {
+            CHECK([regAttest attestationPayloadForRegistrationFor:@"exist"] != nil);
+        }
+
+        WAAttestationManager *attestMgr = [WAAttestationManager new];
+        [attestMgr observeConnectionStateChanges];
+        CHECK(attestMgr.observed && (attestMgr.clearCount > 0) == shouldSpoofHere);
+
+        WAFOASessionStatelessAdapterImpl *foa = [WAFOASessionStatelessAdapterImpl new];
+        NSString *loggedOutUA = [foa httpLoggedOutUserAgent];
+        NSString *abUA = [foa httpUserAgentForABProperties:abProps];
+        NSString *gqlUA1 = [WAGraphQLHelpers facebookStyleUserAgent:abProps];
+        NSString *gqlUA2 = [WAGraphQLHTTPUserAgent facebookStyleUserAgentWithUnprocessedLanguageWithAbProperties:abProps];
+        NSString *realSlashToken = [NSString stringWithFormat:@"/%@ Device/", version];
+        NSString *realFBSVToken = [NSString stringWithFormat:@"FBSV/%@;", version];
+        NSString *realShortFBSVToken = [NSString stringWithFormat:@"FBSV/%ld.%ld]", (long)os.majorVersion, (long)os.minorVersion];
+        if (shouldSpoofHere) {
+            CHECK(![loggedOutUA containsString:realSlashToken] && ![loggedOutUA containsString:realFBSVToken]);
+            CHECK(![abUA containsString:realShortFBSVToken]);
+            CHECK(![gqlUA1 containsString:realFBSVToken]);
+            CHECK(![gqlUA2 containsString:realSlashToken]);
+        } else if (disabled) {
+            CHECK([loggedOutUA containsString:realSlashToken] && [loggedOutUA containsString:realFBSVToken]);
+            CHECK([abUA containsString:realShortFBSVToken]);
+        }
+
+        _TtC14WARegistration24WARegistrationURLBuilder *regBuilder = [_TtC14WARegistration24WARegistrationURLBuilder new];
+        NSString *codeRes = [regBuilder verificationCodeRequestURLWithBaseURL:@"https://v.whatsapp.net/v2/code" method:@"sms" jailbroken:YES context:nil oldPhoneNumber:nil silentPushNotifRegCode:nil iosDeviceRegistrationUUID:nil recaptchaPayload:nil passkeyCredToken:nil entrypoint:nil simStatus:nil];
+        CHECK(regBuilder.recordedJailbroken == disabled);
+        CHECK([codeRes isEqualToString:(disabled ? @"jailbroken=1" : @"clean")]);
+
+        CHECK([[WALogUploaderContextDependencies new] isDeviceJailbroken] == disabled);
+        WASafeModeLogUploaderDependencies *safeDeps = [[WASafeModeLogUploaderDependencies alloc] initWithPreferences:nil currentProcessPreferences:nil notificationCenter:nil userLibraryDirectoryURL:nil primaryAccount:YES multiAccountEnabled:NO deviceJailbroken:YES];
+        CHECK([safeDeps isDeviceJailbroken] == disabled);
+        [safeDeps setDeviceJailbroken:YES];
+        CHECK([safeDeps isDeviceJailbroken] == disabled);
+
+        METATerminationReporterTerminationReportMetricData *termData = [METATerminationReporterTerminationReportMetricData new];
+        termData.osVersion = version;
+        if (shouldSpoofHere) {
+            CHECK(![termData.osVersion isEqualToString:version] && termData.nextOSVersion == nil);
+            [termData setNextOSVersion:version];
+            CHECK(termData.nextOSVersion.length > 0 && ![termData.nextOSVersion isEqualToString:version]);
+        } else if (disabled) {
+            CHECK([termData.osVersion isEqualToString:version]);
+        }
         NSString *cache = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"WAImmortal/SystemVersion.plist"];
         CHECK([cache hasPrefix:[home stringByAppendingString:@"/"]]);
         CHECK([files fileExistsAtPath:cache] == !disabled);
