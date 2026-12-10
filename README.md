@@ -1,6 +1,6 @@
 # WAImmortal
 
-Rootless iOS tweak for WhatsApp that bypasses the iOS 15/16 deprecation cutoff, unpatched iOS 17/18 security build blocks, expiration checks, and the "iOS update required / Update your software to protect your account" warning.
+Rootless iOS tweak for WhatsApp that bypasses the iOS 15/16 deprecation cutoff, login and re-registration OS blocks, unpatched iOS 17/18 security build blocks, expiration checks, and the "iOS update required / Update your software to protect your account" warning.
 
 Works on rootless jailbreaks with ElleKit (Dopamine iOS 15.0 to 16.6.1, Relaxin / RootHide iOS 17.0+, palera1n rootless, NathanLR) and jailed TrollStore injection on `arm64` and `arm64e`, targeting both **WhatsApp Messenger** and **WhatsApp Business**.
 
@@ -14,7 +14,7 @@ Grab the prebuilt `.deb` (rootless jailbreak) or standalone `*_TrollStore.dylib`
 
 - **WAImmortal Lite** (`com.turkbro.waimmortal.lite`): just the OS/build spoof, expiry bypass, and update banner/alert suppression. No UI changes, no settings menu.
 - **WAImmortal** (`com.turkbro.waimmortal`): everything in Lite plus in-app settings (`WhatsApp Settings -> WAImmortal Settings`, or shake to open):
-  - Anti-View-Once, Ghost Status, Freeze Last Seen, Hide Typing, No Blue Mic on voice notes
+  - Anti-View-Once (with direct photo/video/audio save and screenshot support), Ghost Status, Freeze Last Seen, Hide Typing, No Blue Mic on voice notes
   - Manual Blue Ticks (sends read receipts only when you reply) and Anti-Revoke
   - Call Confirm, Unlimited Pinned Chats, Forward Limit Bypass
   - Status Downloader (saves original media files), Voice Note Exporter, Biometric Chat Lock (Face ID / Touch ID)
@@ -49,7 +49,7 @@ Back up your chats first, then install the `.deb` in Sileo or Filza and restart 
 ## Troubleshooting
 
 - **Temporarily disabling WAImmortal without uninstalling:** create an empty file named `WAImmortal.disabled` inside the app data container's `Documents` folder using Filza or a file manager, then quit and reopen WhatsApp. Delete the file and relaunch to re-enable it. Full and Lite use the same marker; WhatsApp Business has its own data container.
-- **Still seeing `"Update your phone's software to log back in"` or blocked before OTP:** check **Choicy** or **RootHide Manager** and make sure tweak injection is not disabled or blacklisted for WhatsApp / WhatsApp Business. With **Full** installed, you can shake your phone right on the login screen to verify **WAImmortal Settings** opens.
+- **Still seeing `"Update your phone's software to log back in"` or blocked before OTP:** update to `v2027-HOHO` or newer first, then check **Choicy** or **RootHide Manager** and make sure tweak injection is not disabled or blacklisted for WhatsApp / WhatsApp Business. With **Full** installed, you can shake your phone right on the login screen to verify **WAImmortal Settings** opens.
 - **RootHide / Relaxin jailbreaks:** convert the `.deb` with **RootHide Patcher** before installing in Sileo, and make sure WhatsApp is not on the RootHide blacklist.
 - **Using alongside other WhatsApp tweaks:** install **WAImmortal Lite** instead of **Full** so you get the OS/expiry bypass without conflicting with other tweaks' privacy or UI hooks.
 
