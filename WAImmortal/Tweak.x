@@ -2201,6 +2201,14 @@ static UIResponder *waimmortal_currentFirstResponder(void) {
     %orig(motion, event);
     if (motion != UIEventSubtypeMotionShake) return;
     if (![WAImmortalSettings sharedSettings].shakeToOpen) return;
+    if (waimmortal_isAppExtensionProcess()) return;
+    if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) return;
+    if (self.hidden || !self.isKeyWindow) return;
+    if (@available(iOS 13.0, *)) {
+        if (self.windowScene && self.windowScene.activationState != UISceneActivationStateForegroundActive) {
+            return;
+        }
+    }
 
     // While typing, iOS uses shake for "Undo Typing"; don't stack our sheet on top of that alert
     UIResponder *fr = waimmortal_currentFirstResponder();

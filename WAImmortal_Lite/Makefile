@@ -1,7 +1,11 @@
+ifeq ($(ROOTFUL),1)
+TARGET := iphone:clang:latest:14.0
+else
 TARGET := iphone:clang:latest:15.0
+THEOS_PACKAGE_SCHEME = rootless
+endif
 INSTALL_TARGET_PROCESSES = WhatsApp WhatsAppSMB
 ARCHS = arm64 arm64e
-THEOS_PACKAGE_SCHEME = rootless
 
 include $(THEOS)/makefiles/common.mk
 

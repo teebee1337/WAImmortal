@@ -42,12 +42,12 @@ COMMON_FLAGS=(
 )
 
 echo "Compiling WAImmortal (Full) arm64..."
-"$TOOLCHAIN/clang" -target arm64-apple-ios15.0 "${COMMON_FLAGS[@]}" \
+"$TOOLCHAIN/clang" -target arm64-apple-ios14.0 "${COMMON_FLAGS[@]}" \
     "$TMP_DIR/Tweak.m" "$SCRIPT_DIR/Settings.m" "$SCRIPT_DIR/JailedHook.m" \
     -o "$TMP_DIR/WAImmortal_arm64.dylib"
 
 echo "Compiling WAImmortal (Full) arm64e..."
-"$TOOLCHAIN/clang" -target arm64e-apple-ios15.0 "${COMMON_FLAGS[@]}" \
+"$TOOLCHAIN/clang" -target arm64e-apple-ios14.0 "${COMMON_FLAGS[@]}" \
     "$TMP_DIR/Tweak.m" "$SCRIPT_DIR/Settings.m" "$SCRIPT_DIR/JailedHook.m" \
     -o "$TMP_DIR/WAImmortal_arm64e.dylib"
 
