@@ -60,48 +60,41 @@ static void waimmortal_migrateLegacySettings(void) {
 - (void)loadSettings {
     waimmortal_migrateLegacySettings();
     NSUserDefaults *defaults = waimmortal_store();
-    NSDictionary *plist = nil;
 
     // Read with smart defaults (mostly enabled for privacy/anti-expiry features)
-    self.antiViewOnce = [self boolForKey:@"antiViewOnce" defaults:defaults plist:plist defaultVal:YES];
-    self.anonymousStatus = [self boolForKey:@"anonymousStatus" defaults:defaults plist:plist defaultVal:YES];
-    self.manualBlueTicks = [self boolForKey:@"manualBlueTicks" defaults:defaults plist:plist defaultVal:NO];
-    self.disableTyping = [self boolForKey:@"disableTyping" defaults:defaults plist:plist defaultVal:YES];
-    self.antiRevoke = [self boolForKey:@"antiRevoke" defaults:defaults plist:plist defaultVal:YES];
-    self.hideMetaAIButton = [self boolForKey:@"hideMetaAIButton" defaults:defaults plist:plist defaultVal:YES];
-    self.hideChannelsTab = [self boolForKey:@"hideChannelsTab" defaults:defaults plist:plist defaultVal:NO];
-    self.hideCommunitiesTab = [self boolForKey:@"hideCommunitiesTab" defaults:defaults plist:plist defaultVal:NO];
-    self.sendHaptics = [self boolForKey:@"sendHaptics" defaults:defaults plist:plist defaultVal:YES];
-    self.statusDownloader = [self boolForKey:@"statusDownloader" defaults:defaults plist:plist defaultVal:YES];
-    self.callConfirm = [self boolForKey:@"callConfirm" defaults:defaults plist:plist defaultVal:YES];
-    self.unlimitedPinnedChats = [self boolForKey:@"unlimitedPinnedChats" defaults:defaults plist:plist defaultVal:YES];
-    self.bypassForwardLimit = [self boolForKey:@"bypassForwardLimit" defaults:defaults plist:plist defaultVal:YES];
-    self.voiceNoteExporter = [self boolForKey:@"voiceNoteExporter" defaults:defaults plist:plist defaultVal:YES];
-    self.lockAllChats = [self boolForKey:@"lockAllChats" defaults:defaults plist:plist defaultVal:NO];
-    self.archivedChatsPosition = [self integerForKey:@"archivedChatsPosition" defaults:defaults plist:plist defaultVal:0];
-    self.freezeLastSeen = [self boolForKey:@"freezeLastSeen" defaults:defaults plist:plist defaultVal:NO];
-    self.stealthVoiceNotes = [self boolForKey:@"stealthVoiceNotes" defaults:defaults plist:plist defaultVal:YES];
-    self.hideOSUpdateBanner = [self boolForKey:@"hideOSUpdateBanner" defaults:defaults plist:plist defaultVal:YES];
-    self.spoofProfile = [self integerForKey:@"spoofProfile" defaults:defaults plist:plist defaultVal:0];
-    self.shakeToOpen = [self boolForKey:@"shakeToOpen" defaults:defaults plist:plist defaultVal:YES];
+    self.antiViewOnce = [self boolForKey:@"antiViewOnce" defaults:defaults defaultVal:YES];
+    self.anonymousStatus = [self boolForKey:@"anonymousStatus" defaults:defaults defaultVal:YES];
+    self.manualBlueTicks = [self boolForKey:@"manualBlueTicks" defaults:defaults defaultVal:NO];
+    self.disableTyping = [self boolForKey:@"disableTyping" defaults:defaults defaultVal:YES];
+    self.antiRevoke = [self boolForKey:@"antiRevoke" defaults:defaults defaultVal:YES];
+    self.hideMetaAIButton = [self boolForKey:@"hideMetaAIButton" defaults:defaults defaultVal:YES];
+    self.hideChannelsTab = [self boolForKey:@"hideChannelsTab" defaults:defaults defaultVal:NO];
+    self.hideCommunitiesTab = [self boolForKey:@"hideCommunitiesTab" defaults:defaults defaultVal:NO];
+    self.sendHaptics = [self boolForKey:@"sendHaptics" defaults:defaults defaultVal:YES];
+    self.statusDownloader = [self boolForKey:@"statusDownloader" defaults:defaults defaultVal:YES];
+    self.callConfirm = [self boolForKey:@"callConfirm" defaults:defaults defaultVal:YES];
+    self.unlimitedPinnedChats = [self boolForKey:@"unlimitedPinnedChats" defaults:defaults defaultVal:YES];
+    self.bypassForwardLimit = [self boolForKey:@"bypassForwardLimit" defaults:defaults defaultVal:YES];
+    self.voiceNoteExporter = [self boolForKey:@"voiceNoteExporter" defaults:defaults defaultVal:YES];
+    self.lockAllChats = [self boolForKey:@"lockAllChats" defaults:defaults defaultVal:NO];
+    self.archivedChatsPosition = [self integerForKey:@"archivedChatsPosition" defaults:defaults defaultVal:0];
+    self.freezeLastSeen = [self boolForKey:@"freezeLastSeen" defaults:defaults defaultVal:NO];
+    self.stealthVoiceNotes = [self boolForKey:@"stealthVoiceNotes" defaults:defaults defaultVal:YES];
+    self.hideOSUpdateBanner = [self boolForKey:@"hideOSUpdateBanner" defaults:defaults defaultVal:YES];
+    self.spoofProfile = [self integerForKey:@"spoofProfile" defaults:defaults defaultVal:0];
+    self.shakeToOpen = [self boolForKey:@"shakeToOpen" defaults:defaults defaultVal:YES];
 }
 
-- (NSInteger)integerForKey:(NSString *)key defaults:(NSUserDefaults *)defaults plist:(NSDictionary *)plist defaultVal:(NSInteger)defaultVal {
+- (NSInteger)integerForKey:(NSString *)key defaults:(NSUserDefaults *)defaults defaultVal:(NSInteger)defaultVal {
     if ([defaults objectForKey:key] != nil) {
         return [defaults integerForKey:key];
-    }
-    if (plist && plist[key] != nil) {
-        return [plist[key] integerValue];
     }
     return defaultVal;
 }
 
-- (BOOL)boolForKey:(NSString *)key defaults:(NSUserDefaults *)defaults plist:(NSDictionary *)plist defaultVal:(BOOL)defaultVal {
+- (BOOL)boolForKey:(NSString *)key defaults:(NSUserDefaults *)defaults defaultVal:(BOOL)defaultVal {
     if ([defaults objectForKey:key] != nil) {
         return [defaults boolForKey:key];
-    }
-    if (plist && plist[key] != nil) {
-        return [plist[key] boolValue];
     }
     return defaultVal;
 }
@@ -192,18 +185,19 @@ static void waimmortal_migrateLegacySettings(void) {
     }
 }
 
+NSString *waimmortal_biometryName(void) {
+    LAContext *ctx = [[LAContext alloc] init];
+    NSError *err = nil;
+    BOOL canEval = [ctx canEvaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics error:&err];
+    if (canEval || (err && err.code == LAErrorBiometryLockout)) {
+        if (ctx.biometryType == LABiometryTypeFaceID) return @"Face ID";
+        if (ctx.biometryType == LABiometryTypeTouchID) return @"Touch ID";
+    }
+    return @"Passcode";
+}
+
 - (NSString *)biometryName {
-    static NSString *name = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        LAContext *ctx = [[LAContext alloc] init];
-        name = @"Passcode";
-        if ([ctx canEvaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics error:nil]) {
-            if (ctx.biometryType == LABiometryTypeFaceID) name = @"Face ID";
-            else if (ctx.biometryType == LABiometryTypeTouchID) name = @"Touch ID";
-        }
-    });
-    return name;
+    return waimmortal_biometryName();
 }
 
 - (UISwitch *)makeToggleWithTag:(NSInteger)tag isOn:(BOOL)isOn {
@@ -396,7 +390,9 @@ static void waimmortal_migrateLegacySettings(void) {
             return;
         }
         [sender setOn:settings.lockAllChats animated:YES];
-        NSString *message = error.code == LAErrorPasscodeNotSet ? @"Set a device passcode in iOS Settings first." : error.localizedDescription;
+        NSString *message = (error && error.code == LAErrorPasscodeNotSet)
+            ? @"Set a device passcode in iOS Settings first."
+            : (error.localizedDescription.length > 0 ? error.localizedDescription : @"Authentication is currently unavailable.");
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Chat Lock" message:message preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
         [self presentViewController:alert animated:YES completion:nil];

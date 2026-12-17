@@ -644,6 +644,8 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
             safelyHookSymbolOnce("METADeviceAppearsJailbroken", (void *)&_new_ReturnNO, NULL, dynMSHook);
             safelyHookSymbolOnce("WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, (void **)&_orig_WADeprecatedPlatformCutOffDate, dynMSHook);
             safelyHookSymbolOnce("WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, (void **)&_orig_WAIsAfterDeprecatedPlatformCutoffDate, dynMSHook);
+            safelyHookSymbolOnce("WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL, dynMSHook);
+            safelyHookSymbolOnce("WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL, dynMSHook);
             safelyHookSymbolOnce("WAAppExpirationDate", (void *)&_new_FarFutureDate, (void **)&_orig_WAAppExpirationDate, dynMSHook);
             safelyHookSymbolOnce("WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, (void **)&_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded, dynMSHook);
             safelyHookSymbolOnce("WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, (void **)&_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion, dynMSHook);
@@ -703,6 +705,8 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
         safelyHookSymbolOnce("METADeviceAppearsJailbroken", (void *)&_new_ReturnNO, NULL, rootlessHook);
         safelyHookSymbolOnce("WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, (void **)&_orig_WADeprecatedPlatformCutOffDate, rootlessHook);
         safelyHookSymbolOnce("WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, (void **)&_orig_WAIsAfterDeprecatedPlatformCutoffDate, rootlessHook);
+        safelyHookSymbolOnce("WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL, rootlessHook);
+        safelyHookSymbolOnce("WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL, rootlessHook);
         safelyHookSymbolOnce("WAAppExpirationDate", (void *)&_new_FarFutureDate, (void **)&_orig_WAAppExpirationDate, rootlessHook);
         safelyHookSymbolOnce("WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, (void **)&_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded, rootlessHook);
         safelyHookSymbolOnce("WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, (void **)&_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion, rootlessHook);

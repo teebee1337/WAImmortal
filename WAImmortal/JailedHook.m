@@ -9,6 +9,7 @@
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <mach-o/nlist.h>
+#include <os/lock.h>
 
 #ifdef WAIMMORTAL_JAILED
 void MSHookMessageEx(Class _class, SEL message, IMP hook, IMP *old) {
@@ -39,6 +40,7 @@ struct rebindings_entry {
 };
 
 static struct rebindings_entry *_rebindings_head = NULL;
+static os_unfair_lock _rebindings_lock = OS_UNFAIR_LOCK_INIT;
 
 static int prepend_rebindings(struct rebindings_entry **rebindings_head,
                               struct waimmortal_rebinding rebindings[],
@@ -61,12 +63,19 @@ static void perform_rebinding_with_section(struct rebindings_entry *rebindings,
                                            const struct section_64 *section,
                                            intptr_t slide,
                                            const struct nlist_64 *symtab,
+                                           uint32_t nsyms,
                                            const char *strtab,
-                                           const uint32_t *indirect_symtab) {
+                                           uint32_t strsize,
+                                           const uint32_t *indirect_symtab,
+                                           uint32_t nindirectsyms,
+                                           int is_data_const) {
+    if (section->reserved1 >= nindirectsyms) return;
     uint32_t *indirect_symbol_indices = (uint32_t *)(indirect_symtab + section->reserved1);
     void **indirect_symbol_bindings = (void **)((uintptr_t)slide + section->addr);
 
     size_t count = section->size / sizeof(void *);
+    size_t max_count = (size_t)(nindirectsyms - section->reserved1);
+    if (count > max_count) count = max_count;
     for (size_t i = 0; i < count; i++) {
         uint32_t symtab_index = indirect_symbol_indices[i];
         if (symtab_index == INDIRECT_SYMBOL_ABS ||
@@ -74,7 +83,13 @@ static void perform_rebinding_with_section(struct rebindings_entry *rebindings,
             symtab_index == (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABS)) {
             continue;
         }
+        if (symtab_index >= nsyms) {
+            continue;
+        }
         uint32_t strtab_offset = symtab[symtab_index].n_un.n_strx;
+        if (strtab_offset >= strsize || (strsize - strtab_offset) < 2) {
+            continue;
+        }
         const char *symbol_name = strtab + strtab_offset;
         if (symbol_name[0] == '\0' || symbol_name[1] == '\0') {
             continue;
@@ -98,6 +113,9 @@ static void perform_rebinding_with_section(struct rebindings_entry *rebindings,
                     }
                     if (kr == KERN_SUCCESS) {
                         indirect_symbol_bindings[i] = cur->rebindings[j].replacement;
+                        if (is_data_const) {
+                            vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ);
+                        }
                     }
                     goto symbol_loop;
                 }
@@ -153,8 +171,8 @@ static void rebind_symbols_for_image(struct rebindings_entry *rebindings,
     for (uint32_t i = 0; i < header->ncmds; i++, cur += cur_seg_cmd->cmdsize) {
         cur_seg_cmd = (const struct segment_command_64 *)cur;
         if (cur_seg_cmd->cmd == LC_SEGMENT_64) {
-            if (strcmp(cur_seg_cmd->segname, SEG_DATA) != 0 &&
-                strcmp(cur_seg_cmd->segname, "__DATA_CONST") != 0) {
+            int is_data_const = (strcmp(cur_seg_cmd->segname, "__DATA_CONST") == 0);
+            if (strcmp(cur_seg_cmd->segname, SEG_DATA) != 0 && !is_data_const) {
                 continue;
             }
             for (uint32_t j = 0; j < cur_seg_cmd->nsects; j++) {
@@ -162,7 +180,10 @@ static void rebind_symbols_for_image(struct rebindings_entry *rebindings,
                     (const struct section_64 *)(cur + sizeof(struct segment_command_64)) + j;
                 uint32_t type = sect->flags & SECTION_TYPE;
                 if (type == S_LAZY_SYMBOL_POINTERS || type == S_NON_LAZY_SYMBOL_POINTERS) {
-                    perform_rebinding_with_section(rebindings, sect, slide, symtab, strtab, indirect_symtab);
+                    perform_rebinding_with_section(rebindings, sect, slide, symtab, symtab_cmd->nsyms,
+                                                   strtab, symtab_cmd->strsize,
+                                                   indirect_symtab, dysymtab_cmd->nindirectsyms,
+                                                   is_data_const);
                 }
             }
         }
@@ -170,14 +191,22 @@ static void rebind_symbols_for_image(struct rebindings_entry *rebindings,
 }
 
 static void _rebind_symbols_for_image(const struct mach_header *header, intptr_t slide) {
-    rebind_symbols_for_image(_rebindings_head, header, slide);
+    os_unfair_lock_lock(&_rebindings_lock);
+    struct rebindings_entry *head = _rebindings_head;
+    os_unfair_lock_unlock(&_rebindings_lock);
+    if (head) {
+        rebind_symbols_for_image(head, header, slide);
+    }
 }
 
 int waimmortal_rebind_symbols(struct waimmortal_rebinding rebindings[], size_t rebindings_nel) {
+    os_unfair_lock_lock(&_rebindings_lock);
     int retval = prepend_rebindings(&_rebindings_head, rebindings, rebindings_nel);
+    int is_first = (retval == 0 && _rebindings_head && !_rebindings_head->next);
+    os_unfair_lock_unlock(&_rebindings_lock);
     if (retval < 0) return retval;
 
-    if (!_rebindings_head->next) {
+    if (is_first) {
         _dyld_register_func_for_add_image(_rebind_symbols_for_image);
     } else {
         uint32_t c = _dyld_image_count();
