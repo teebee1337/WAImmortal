@@ -970,7 +970,16 @@ struct WAIBlockLiteral {
     struct WAIBlockDescriptor1 *descriptor;
 };
 
-static void waimmortal_invokeDeleteExpiredCompletion(id completion) {
+static char waimmortal_stripObjCTypeQualifiers(const char *type) {
+    if (!type) return '\0';
+    while (*type == 'r' || *type == 'n' || *type == 'N' ||
+           *type == 'o' || *type == 'O' || *type == 'R' || *type == 'V') {
+        type++;
+    }
+    return *type;
+}
+
+static void waimmortal_invokeCompletionBlock(id completion, BOOL defaultBool) {
     if (!completion) return;
     Class blkCls = NSClassFromString(@"NSBlock");
     if (blkCls && ![completion isKindOfClass:blkCls]) return;
@@ -985,26 +994,50 @@ static void waimmortal_invokeDeleteExpiredCompletion(id completion) {
             const char *sig = ((const struct WAIBlockDescriptor3 *)descPtr)->signature;
             if (sig && sig[0]) {
                 NSMethodSignature *ms = [NSMethodSignature signatureWithObjCTypes:sig];
-                if (ms.numberOfArguments <= 1) {
-                    ((void (^)(void))completion)();
-                    return;
-                }
-                const char *arg1 = [ms getArgumentTypeAtIndex:1];
-                if (arg1 && arg1[0] == '@') {
-                    ((void (^)(id))completion)(nil);
-                    return;
-                }
-                if (ms.numberOfArguments >= 3) {
-                    const char *arg2 = [ms getArgumentTypeAtIndex:2];
-                    if (arg2 && arg2[0] == '@') {
-                        ((void (^)(BOOL, id))completion)(YES, nil);
+                if (ms) {
+                    if (ms.methodReturnLength > 16) return;
+                    NSUInteger argc = ms.numberOfArguments;
+                    if (argc <= 1) {
+                        ((void (^)(void))completion)();
                         return;
                     }
+                    char t1 = waimmortal_stripObjCTypeQualifiers([ms getArgumentTypeAtIndex:1]);
+                    BOOL t1IsBool = (t1 == 'B' || t1 == 'c' || t1 == 'C');
+                    BOOL t1IsInt32 = (t1 == 'i' || t1 == 'I' || t1 == 's' || t1 == 'S');
+                    BOOL t1IsInt64 = (t1 == 'q' || t1 == 'Q' || t1 == 'l' || t1 == 'L');
+                    if (argc == 2) {
+                        if (t1IsBool)       ((void (^)(BOOL))completion)(defaultBool);
+                        else if (t1IsInt32) ((void (^)(int))completion)(defaultBool ? 1 : 0);
+                        else if (t1IsInt64) ((void (^)(long))completion)(defaultBool ? 1L : 0L);
+                        else if (t1 == 'd') ((void (^)(double))completion)(0.0);
+                        else if (t1 == 'f') ((void (^)(float))completion)(0.0f);
+                        else                ((void (^)(id))completion)(nil);
+                        return;
+                    }
+                    char t2 = waimmortal_stripObjCTypeQualifiers([ms getArgumentTypeAtIndex:2]);
+                    BOOL t2IsBool = (t2 == 'B' || t2 == 'c' || t2 == 'C');
+                    if (argc == 3) {
+                        if (t1IsBool && t2IsBool) ((void (^)(BOOL, BOOL))completion)(defaultBool, NO);
+                        else if (t1IsBool)        ((void (^)(BOOL, id))completion)(defaultBool, nil);
+                        else if (t1IsInt32)       ((void (^)(int, id))completion)(defaultBool ? 1 : 0, nil);
+                        else if (t1IsInt64)       ((void (^)(long, id))completion)(defaultBool ? 1L : 0L, nil);
+                        else if (t2IsBool)        ((void (^)(id, BOOL))completion)(nil, defaultBool);
+                        else                      ((void (^)(id, id))completion)(nil, nil);
+                        return;
+                    }
+                    if (t1IsBool)       ((void (^)(BOOL, id, id))completion)(defaultBool, nil, nil);
+                    else if (t1IsInt32) ((void (^)(int, id, id))completion)(defaultBool ? 1 : 0, nil, nil);
+                    else                ((void (^)(id, id, id))completion)(nil, nil, nil);
+                    return;
                 }
             }
         }
-        ((void (^)(BOOL))completion)(YES);
+        ((void (^)(BOOL))completion)(defaultBool);
     } @catch (NSException *e) {}
+}
+
+static void waimmortal_invokeDeleteExpiredCompletion(id completion) {
+    waimmortal_invokeCompletionBlock(completion, YES);
 }
 
 - (void)deleteExpiredViewOnceContent:(id)arg1 completion:(id)completion {
@@ -3941,6 +3974,16 @@ static BOOL waimmortal_paramsIsGroup(id params) {
             [peers isKindOfClass:[NSOrderedSet class]]) && [peers count] > 1;
 }
 
+static void (^waimmortal_makeCallCancelBlock(id completion))(void) {
+    if (!completion) return nil;
+    Class blkCls = NSClassFromString(@"NSBlock");
+    if (blkCls && ![completion isKindOfClass:blkCls]) return nil;
+    id completionCopy = [completion copy];
+    return [^{
+        waimmortal_invokeCompletionBlock(completionCopy, NO);
+    } copy];
+}
+
 %hook WACallManager
 
 // Older WhatsApp builds
@@ -3952,12 +3995,11 @@ static BOOL waimmortal_paramsIsGroup(id params) {
     %orig(contactJIDs, arg2, isVideo, arg4);
 }
 
-- (void)attemptOutgoingVoiceCallWithParams:(id)params completion:(void (^)(BOOL))completion {
+- (void)attemptOutgoingVoiceCallWithParams:(id)params completion:(id)completion {
     void (^proceed)(void) = ^{
         %orig(params, completion);
     };
-    void (^cancel)(void) = nil;
-    if (completion) cancel = ^{ completion(NO); };
+    void (^cancel)(void) = waimmortal_makeCallCancelBlock(completion);
     if (waimmortal_interceptOutgoingCall(waimmortal_paramsIsVideo(params), waimmortal_paramsIsGroup(params), proceed, cancel)) return;
     %orig(params, completion);
 }
@@ -3975,7 +4017,7 @@ static BOOL waimmortal_paramsIsGroup(id params) {
     void (^proceed)(void) = ^{
         %orig(to, src, video, from, acct, ts, rid, nfm, deeplink, foa, completion);
     };
-    void (^cancel)(void) = completion ? ^{ ((void (^)(id))completion)(nil); } : nil;
+    void (^cancel)(void) = waimmortal_makeCallCancelBlock(completion);
     if (waimmortal_interceptOutgoingCall(video, NO, proceed, cancel)) return;
     %orig(to, src, video, from, acct, ts, rid, nfm, deeplink, foa, completion);
 }
@@ -3992,7 +4034,7 @@ static BOOL waimmortal_paramsIsGroup(id params) {
     void (^proceed)(void) = ^{
         %orig(to, src, video, from, acct, noAB, ts, rid, sourceView, completion);
     };
-    void (^cancel)(void) = completion ? ^{ ((void (^)(id))completion)(nil); } : nil;
+    void (^cancel)(void) = waimmortal_makeCallCancelBlock(completion);
     if (waimmortal_interceptOutgoingCall(video, NO, proceed, cancel)) return;
     %orig(to, src, video, from, acct, noAB, ts, rid, sourceView, completion);
 }
@@ -4010,7 +4052,7 @@ static BOOL waimmortal_paramsIsGroup(id params) {
     void (^proceed)(void) = ^{
         %orig(to, src, video, group, acct, voiceChat, muted, ts, completion);
     };
-    void (^cancel)(void) = completion ? ^{ ((void (^)(id))completion)(nil); } : nil;
+    void (^cancel)(void) = waimmortal_makeCallCancelBlock(completion);
     if (waimmortal_interceptOutgoingCall(video, YES, proceed, cancel)) return;
     %orig(to, src, video, group, acct, voiceChat, muted, ts, completion);
 }
@@ -4019,7 +4061,7 @@ static BOOL waimmortal_paramsIsGroup(id params) {
     void (^proceed)(void) = ^{
         %orig(to, src, video, group, acct, noAB, voiceChat, muted, ts, rid, completion);
     };
-    void (^cancel)(void) = completion ? ^{ ((void (^)(id))completion)(nil); } : nil;
+    void (^cancel)(void) = waimmortal_makeCallCancelBlock(completion);
     if (waimmortal_interceptOutgoingCall(video, YES, proceed, cancel)) return;
     %orig(to, src, video, group, acct, noAB, voiceChat, muted, ts, rid, completion);
 }

@@ -18,7 +18,7 @@ Grab the prebuilt `.deb` (`*_iphoneos-arm64.deb` for rootless iOS 15+, `*_iphone
   - Manual Blue Ticks (sends read receipts only when you reply) and Anti-Revoke
   - Call Confirm, Unlimited Pinned Chats, Forward Limit Bypass
   - Status Downloader (saves original media files), Voice Note Exporter, Biometric Chat Lock (Face ID / Touch ID)
-  - Hide Meta AI floating button, hide Channels/Communities tabs, move or hide Archived chats, optional Shake to Open settings
+  - Hide Meta AI floating button, hide Updates (Status & Channels) or Communities tabs, move or hide Archived chats, optional Shake to Open settings
 
 ## How the spoof works
 
@@ -32,7 +32,8 @@ Only what WhatsApp reports to its servers (`WASystemVersion`, `WASystemVersionFr
 - iPhone 8 / X / iPad 5 / iPad Pro 1st gen (`iPhone10,*`, `iPad6,*`) -> `iOS 16.7.16` (`20H392`)
 - iPad 6 / iPad Pro 2nd gen (`iPad7,1` to `iPad7,6`) -> `iPadOS 17.7.10` (`21H450`)
 - iPhone XS / XR / iPad 7 (`iPhone11,*`, `iPad7,11`, `iPad7,12`) -> `iOS 18.7.12` (`22H390`)
-- iPhone 11 / 12 / 13 / 14 / 15+ series & newer iPads (`iPhone12,*`+, `iPad8,*`+) -> `iOS 27.2.1` (`24B156`)
+- iPad 8 / iPad Air 3 / iPad mini 5 / iPad Pro 2018 (`iPad8,1` to `iPad8,8`, `iPad11,*`) -> `iPadOS 26.7.4` (`23H226`)
+- iPhone 11 / 12 / 13 / 14 / 15+ series & 2020+ iPads (`iPhone12,*`+, `iPad8,9` to `iPad8,12`, `iPad12,*`+) -> `iOS 27.3` (`24C69`)
 
 <p align="center">
   <img src="screenshots/firmware-spoofing.jpg" alt="WAImmortal Firmware Spoofing Settings" width="320">

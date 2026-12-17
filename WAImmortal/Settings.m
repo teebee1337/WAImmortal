@@ -307,7 +307,7 @@ NSString *waimmortal_biometryName(void) {
                 break;
             case 1:
                 cell.textLabel.text = @"Hide Channels Tab";
-                cell.detailTextLabel.text = @"Removes Updates/Channels tab from bottom bar";
+                cell.detailTextLabel.text = @"Removes Updates tab (Status & Channels) from bottom bar";
                 cell.accessoryView = [self makeToggleWithTag:201 isOn:s.hideChannelsTab];
                 break;
             case 2:

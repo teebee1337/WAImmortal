@@ -11,6 +11,7 @@
 #include <string.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
+#import "../WAImmortal/WAImmortalShared.h"
 
 @interface WATestCameraBase : NSObject
 - (BOOL)enable_calling_optic_camera_ios;
@@ -225,12 +226,22 @@
 
 @interface WACallManager : NSObject
 @property NSUInteger starts;
-- (void)attemptOutgoingVoiceCallWithParams:(id)params completion:(void (^)(BOOL))completion;
+- (void)attemptOutgoingVoiceCallWithParams:(id)params completion:(id)completion;
+- (void)attemptOutgoingCallTo:(id)to callUISource:(int)src withVideo:(BOOL)video from:(id)from accountService:(id)acct createdWithoutContactBookAccess:(BOOL)noAB startCallTimestamp:(double)ts callRandomID:(id)rid sourceView:(id)sourceView completion:(id)completion;
+- (void)attemptOutgoingGroupCallTo:(id)to callUISource:(int)src withVideo:(BOOL)video groupJID:(id)group accountService:(id)acct isVoiceChat:(BOOL)voiceChat isMuted:(BOOL)muted startCallTimestamp:(double)ts completionHandler:(id)completion;
 @end
 @implementation WACallManager
-- (void)attemptOutgoingVoiceCallWithParams:(id)params completion:(void (^)(BOOL))completion {
+- (void)attemptOutgoingVoiceCallWithParams:(id)params completion:(id)completion {
     self.starts++;
-    if (completion) completion(YES);
+    if (completion) ((void (^)(BOOL))completion)(YES);
+}
+- (void)attemptOutgoingCallTo:(id)to callUISource:(int)src withVideo:(BOOL)video from:(id)from accountService:(id)acct createdWithoutContactBookAccess:(BOOL)noAB startCallTimestamp:(double)ts callRandomID:(id)rid sourceView:(id)sourceView completion:(id)completion {
+    self.starts++;
+    if (completion) ((void (^)(BOOL))completion)(YES);
+}
+- (void)attemptOutgoingGroupCallTo:(id)to callUISource:(int)src withVideo:(BOOL)video groupJID:(id)group accountService:(id)acct isVoiceChat:(BOOL)voiceChat isMuted:(BOOL)muted startCallTimestamp:(double)ts completionHandler:(id)completion {
+    self.starts++;
+    if (completion) ((void (^)(BOOL))completion)(YES);
 }
 @end
 
@@ -594,6 +605,7 @@ static int checkStatusDownloader(id settings) {
     CHECK(selected.reads > 0 && next.reads == 0 && photos.saves == 0);
 
     saveFromHeader((UIAction *)menu.children.lastObject);
+    settleMainQueue();
     CHECK(next.reads > 0 && photos.saves == 1);
     [settings setValue:@NO forKey:@"statusDownloader"];
     NSUInteger reads = viewer.statusReads;
@@ -607,21 +619,26 @@ static int checkStatusDownloader(id settings) {
     menu = [header headerViewMenuForMoreOptions:nativeMenu];
     CHECK(viewer.statusReads == reads && menu.children.count == 2);
     saveFromHeader((UIAction *)menu.children.lastObject);
+    settleMainQueue();
     CHECK(photos.saves == 2);
     viewer.openingStatus = YES;
     saveFromHeader((UIAction *)menu.children.lastObject);
+    settleMainQueue();
     CHECK(photos.saves == 2);
     header.delegate = nil;
     saveFromHeader((UIAction *)menu.children.lastObject);
+    settleMainQueue();
     CHECK(photos.saves == 2);
 
     header.delegate = viewer;
     viewer.openingStatus = NO;
     viewer.selectedStatus = next;
     [addedAction wdsCallback]();
+    settleMainQueue();
     CHECK(photos.saves == 3);
     [settings setValue:@NO forKey:@"statusDownloader"];
     [addedAction wdsCallback]();
+    settleMainQueue();
     CHECK(photos.saves == 3);
     header.menuBuilder = ^id{
         return [WDSMenuConfiguration deferredWithTitle:nil groups:^NSArray *{
@@ -802,6 +819,32 @@ static int checkCallConfirm(id settings) {
     cancelAction(cancel);
     CHECK(manager.starts == 0 && completions == 2 && !result);
     presenter.prompt = nil;
+
+    __block NSUInteger intCompletions = 0;
+    __block int intStatus = 99;
+    [manager attemptOutgoingVoiceCallWithParams:params completion:^(int status) { intCompletions++; intStatus = status; }];
+    settleMainQueue();
+    CHECK(manager.starts == 0 && intCompletions == 1 && intStatus == 0);
+
+    __block NSUInteger oneToOneCompletions = 0;
+    __block BOOL oneToOneResult = YES;
+    [manager attemptOutgoingCallTo:@"peer" callUISource:1 withVideo:NO from:nil accountService:nil createdWithoutContactBookAccess:NO startCallTimestamp:0 callRandomID:@"rid" sourceView:nil completion:^(BOOL ok) {
+        oneToOneCompletions++;
+        oneToOneResult = ok;
+    }];
+    settleMainQueue();
+    CHECK(manager.starts == 0 && oneToOneCompletions == 1 && !oneToOneResult);
+
+    __block NSUInteger groupTwoArgCompletions = 0;
+    __block BOOL groupTwoArgOk = YES;
+    __block id groupTwoArgErr = [NSError errorWithDomain:@"call" code:7 userInfo:nil];
+    [manager attemptOutgoingGroupCallTo:@[@"a", @"b"] callUISource:1 withVideo:YES groupJID:@"group" accountService:nil isVoiceChat:NO isMuted:NO startCallTimestamp:0 completionHandler:^(BOOL ok, NSError *err) {
+        groupTwoArgCompletions++;
+        groupTwoArgOk = ok;
+        groupTwoArgErr = err;
+    }];
+    settleMainQueue();
+    CHECK(manager.starts == 0 && groupTwoArgCompletions == 1 && !groupTwoArgOk && groupTwoArgErr == nil);
 
     [settings setValue:@NO forKey:@"callConfirm"];
     [manager attemptOutgoingVoiceCallWithParams:params completion:completion];
@@ -1005,6 +1048,37 @@ static int checkFullFeatures(void) {
     CHECK(dispatch_semaphore_wait(voidSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC))) == 0);
     CHECK(voidCompleted && storage.deletedViewOnceCount == 0);
 
+    dispatch_semaphore_t twoObjSem = dispatch_semaphore_create(0);
+    __block BOOL twoObjCompleted = NO;
+    __block id gotObj1 = @"non-nil-1";
+    __block id gotObj2 = @"non-nil-2";
+    [storage deleteExpiredViewOnceContent:voMsg completion:^(id obj1, NSError *obj2) {
+        gotObj1 = obj1;
+        gotObj2 = obj2;
+        twoObjCompleted = YES;
+        dispatch_semaphore_signal(twoObjSem);
+    }];
+    CHECK(dispatch_semaphore_wait(twoObjSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC))) == 0);
+    CHECK(twoObjCompleted && gotObj1 == nil && gotObj2 == nil && storage.deletedViewOnceCount == 0);
+
+    dispatch_semaphore_t boolObjSem = dispatch_semaphore_create(0);
+    __block BOOL boolObjOk = NO;
+    __block id boolObjErr = @"non-nil-err";
+    [storage deleteExpiredViewOnceContent:voMsg completion:^(BOOL ok, NSError *err) {
+        boolObjOk = ok;
+        boolObjErr = err;
+        dispatch_semaphore_signal(boolObjSem);
+    }];
+    CHECK(dispatch_semaphore_wait(boolObjSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC))) == 0);
+    CHECK(boolObjOk && boolObjErr == nil && storage.deletedViewOnceCount == 0);
+
+    Class settingsVCClass = NSClassFromString(@"WAImmortalSettingsViewController");
+    CHECK(settingsVCClass != Nil);
+    UITableViewController *settingsVC = [settingsVCClass new];
+    [settingsVC loadViewIfNeeded];
+    UITableViewCell *channelsCell = [settingsVC tableView:settingsVC.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:1 inSection:2]];
+    CHECK([channelsCell.detailTextLabel.text isEqualToString:@"Removes Updates tab (Status & Channels) from bottom bar"]);
+
     [settings setValue:@NO forKey:@"antiViewOnce"];
     CHECK([voMsg isViewOnceOpened] && [voMsg isViewOnceExpired] && [voMsg shouldExpireViewOnceContent]);
     CHECK(![voMsg canOpenViewOnceMessages] && ![voMsg canSaveMedia] && ![voMsg canForwardMedia] && ![voMsg saveableMediaItem]);
@@ -1037,6 +1111,29 @@ static int checkFullFeatures(void) {
 // Run inside a disposable .app directory with a separate data directory, once per library and mode.
 int main(int argc, char **argv) {
     @autoreleasepool {
+        NSString *sv = nil, *sb = nil;
+        waimmortal_selectSpoofTarget(@"iPhone14,2", 15, 0, &sv, &sb);
+        CHECK([sv isEqualToString:@"27.3"] && [sb isEqualToString:@"24C69"]);
+        waimmortal_selectSpoofTarget(@"iPhone14,2", 15, 1, &sv, &sb);
+        CHECK([sv isEqualToString:@"15.8.8"] && [sb isEqualToString:@"19H422"]);
+        waimmortal_selectSpoofTarget(@"iPhone14,2", 26, 1, &sv, &sb);
+        CHECK([sv isEqualToString:@"26.7.4"] && [sb isEqualToString:@"23H226"]);
+        waimmortal_selectSpoofTarget(@"iPad8,1", 16, 0, &sv, &sb);
+        CHECK([sv isEqualToString:@"26.7.4"] && [sb isEqualToString:@"23H226"]);
+        waimmortal_selectSpoofTarget(@"iPad11,6", 15, 0, &sv, &sb);
+        CHECK([sv isEqualToString:@"26.7.4"] && [sb isEqualToString:@"23H226"]);
+        waimmortal_selectSpoofTarget(@"iPad8,9", 16, 0, &sv, &sb);
+        CHECK([sv isEqualToString:@"27.3"] && [sb isEqualToString:@"24C69"]);
+        waimmortal_selectSpoofTarget(@"iPad12,1", 15, 0, &sv, &sb);
+        CHECK([sv isEqualToString:@"27.3"] && [sb isEqualToString:@"24C69"]);
+        waimmortal_selectSpoofTarget(@"iPhone11,2", 15, 0, &sv, &sb);
+        CHECK([sv isEqualToString:@"18.7.12"] && [sb isEqualToString:@"22H390"]);
+        waimmortal_selectSpoofTarget(@"iPad7,5", 15, 0, &sv, &sb);
+        CHECK([sv isEqualToString:@"17.7.10"] && [sb isEqualToString:@"21H450"]);
+        waimmortal_selectSpoofTarget(@"iPhone10,6", 15, 0, &sv, &sb);
+        CHECK([sv isEqualToString:@"16.7.16"] && [sb isEqualToString:@"20H392"]);
+        waimmortal_selectSpoofTarget(@"iPhone9,1", 14, 0, &sv, &sb);
+        CHECK([sv isEqualToString:@"15.8.8"] && [sb isEqualToString:@"19H422"]);
         CHECK(argc == 4);
         NSString *home = @(argv[2]);
         CHECK([NSHomeDirectory() isEqualToString:home] && getuid() == 501);
