@@ -67,3 +67,15 @@ make package FINALPACKAGE=1 ROOTFUL=1
 # Standalone TrollStore / jailed universal dylib:
 ./build_standalone.sh
 ```
+
+### Building your own TrollStore IPA
+
+If you already have WhatsApp installed from the App Store on a TrollStore device, the easiest route is injecting `WAImmortal_TrollStore.dylib` (Full) or `WAImmortalLite_TrollStore.dylib` (Lite) directly with **TrollFools**.
+
+To pack a standalone `.ipa` yourself, start with your own decrypted WhatsApp (or WhatsApp Business) `.ipa` and a `*_TrollStore.dylib` from [Releases](https://github.com/teebee1337/WAImmortal/releases) (or built via `./build_standalone.sh`), then inject it with `cyan`:
+
+```bash
+cyan -i WhatsApp.ipa -o WhatsApp_WAImmortal.ipa -f WAImmortal_TrollStore.dylib
+```
+
+Swap in `WAImmortalLite_TrollStore.dylib` for the Lite edition, then install the resulting `.ipa` through TrollStore.
