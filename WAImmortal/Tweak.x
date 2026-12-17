@@ -943,12 +943,6 @@ static void waimmortal_handleOutgoingMessageSent(id msg, id sender) {
             } else {
                 [message setText:@"🗑️ [Revoked]"];
             }
-            if ([message isKindOfClass:[NSManagedObject class]]) {
-                NSManagedObjectContext *moc = [(NSManagedObject *)message managedObjectContext];
-                if (moc && moc.hasChanges) {
-                    [moc save:nil];
-                }
-            }
         }
     } @catch (NSException *e) {}
     return; // Prevent deletion from chat database
@@ -1053,12 +1047,6 @@ static void waimmortal_invokeDeleteExpiredCompletion(id completion) {
                     }
                 } else {
                     [messageToRevoke setText:@"🗑️ [Revoked]"];
-                }
-                if ([messageToRevoke isKindOfClass:[NSManagedObject class]]) {
-                    NSManagedObjectContext *moc = [(NSManagedObject *)messageToRevoke managedObjectContext];
-                    if (moc && moc.hasChanges) {
-                        [moc save:nil];
-                    }
                 }
             }
         } @catch (NSException *e) {}
@@ -2415,6 +2403,11 @@ static void waimmortal_saveMediaFileToPhotos(NSString *mediaPath) {
                     videoURL = [NSURL fileURLWithPath:pathCopy];
                 }
             }
+        }
+
+        if (!imageUTI && !img && !videoURL) {
+            waimmortal_finishPhotosSave(NO, tempVideoPath);
+            return;
         }
 
         [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
@@ -3844,9 +3837,11 @@ static void waimmortal_chatLockDidEnterBackground(UIScene *scene) {
     NSString *sceneIdentifier = scene.session.persistentIdentifier;
     for (UIViewController *vc in waimmortal_trackedChatVCs().allObjects) {
         UIWindow *window = vc.viewIfLoaded.window;
-        NSString *chatSceneIdentifier = window ? window.windowScene.session.persistentIdentifier :
-                                          objc_getAssociatedObject(vc, &kWAChatSceneIdentifierKey);
-        if (chatSceneIdentifier != sceneIdentifier && ![chatSceneIdentifier isEqualToString:sceneIdentifier]) continue;
+        if (scene) {
+            NSString *chatSceneIdentifier = window ? window.windowScene.session.persistentIdentifier :
+                                              objc_getAssociatedObject(vc, &kWAChatSceneIdentifierKey);
+            if (chatSceneIdentifier != sceneIdentifier && ![chatSceneIdentifier isEqualToString:sceneIdentifier]) continue;
+        }
         waimmortal_invalidateChatApproval(vc);
         if (window && [waimmortal_visibleChatVCs() containsObject:vc]) waimmortal_showChatLockOverlay(vc);
     }
@@ -3856,7 +3851,7 @@ static void waimmortal_chatLockDidBecomeActive(UIScene *scene) {
     if (![WAImmortalSettings sharedSettings].lockAllChats) return;
     for (UIViewController *vc in waimmortal_visibleChatVCs().allObjects) {
         UIWindow *window = vc.viewIfLoaded.window;
-        if (window && window.windowScene == scene && waimmortal_chatNeedsUnlock(vc)) {
+        if (window && (!scene || window.windowScene == scene) && waimmortal_chatNeedsUnlock(vc)) {
             waimmortal_authenticateChat(vc);
         }
     }
@@ -3881,7 +3876,7 @@ static void waimmortal_chatLockSettingsChanged(void) {
 }
 
 // -------------------------------------------------------------
-// 10. Call Confirm / Call Guard
+// 10b. Call Confirm / Call Guard
 // -------------------------------------------------------------
 // WhatsApp has several outgoing-call entry points that can call each other. After the user confirms,
 // synchronous nested entry points pass straight through instead of asking again.
@@ -3899,7 +3894,7 @@ static BOOL waimmortal_interceptOutgoingCall(BOOL isVideo, BOOL isGroup, void (^
     dispatch_async(dispatch_get_main_queue(), ^{
         UIViewController *top = waimmortal_getTopViewController();
         if (gWAICallPrompt || !top.viewIfLoaded.window ||
-            !atomic_load(&gWAIAppIsActive) || top.isBeingDismissed) {
+            !atomic_load(&gWAIAppIsActive) || top.isBeingDismissed || top.isBeingPresented) {
             if (cancel) cancel();
             return;
         }
@@ -3924,13 +3919,14 @@ static BOOL waimmortal_interceptOutgoingCall(BOOL isVideo, BOOL isGroup, void (^
 }
 
 static BOOL waimmortal_paramsIsVideo(id params) {
+    if (!params) return NO;
     for (NSString *name in @[@"video", @"isVideo"]) {
         SEL selector = NSSelectorFromString(name);
         Method method = class_getInstanceMethod(object_getClass(params), selector);
         if (!method || method_getNumberOfArguments(method) != 2) continue;
         char type[8] = {0};
         method_getReturnType(method, type, sizeof(type));
-        if (type[0] == @encode(BOOL)[0]) {
+        if (waimmortal_isBoolEncoding(type[0])) {
             return ((BOOL (*)(id, SEL))objc_msgSend)(params, selector);
         }
     }
