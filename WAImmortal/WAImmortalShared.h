@@ -3,7 +3,7 @@
 #pragma once
 #import <Foundation/Foundation.h>
 
-#define WAIMMORTAL_VERSION "2027-HOHO.17"
+#define WAIMMORTAL_VERSION "2027-HOHO.18"
 
 static inline BOOL waimmortal_machineMatches(NSString *machine, NSArray<NSString *> *prefixes, NSArray<NSString *> *exact) {
     for (NSString *p in prefixes) {
@@ -21,7 +21,7 @@ static inline void waimmortal_selectSpoofTarget(NSString *machine, NSInteger rea
                                                 NSString * __autoreleasing *outBuild) {
     NSString *v15 = @"15.8.8",   *b15 = @"19H422";
     NSString *v16 = @"16.7.16",  *b16 = @"20H392";
-    NSString *v17p = @"17.7.10", *b17p = @"21H450";
+    NSString *v17p = @"17.7.11", *b17p = @"21H461";
     NSString *v17 = @"17.7.2",   *b17 = @"21H221";
     NSString *v18 = @"18.7.12",  *b18 = @"22H390";
     NSString *v26 = @"26.7.4",   *b26 = @"23H226";

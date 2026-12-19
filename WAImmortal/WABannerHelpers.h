@@ -26,135 +26,162 @@ static BOOL waimmortal_inheritsFromNSObject(Class cls) {
     return NO;
 }
 
-static BOOL waimmortal_textIsOSUpdateWarning(NSString *text) {
-    if (!text || waimmortal_isProxyObject(text) || ![text isKindOfClass:[NSString class]] || text.length < 10) return NO;
-    if ([text localizedCaseInsensitiveContainsString:@"iOS update required"] ||
-        [text localizedCaseInsensitiveContainsString:@"Update your software to protect your account"] ||
-        [text localizedCaseInsensitiveContainsString:@"software to log back in"] ||
-        [text localizedCaseInsensitiveContainsString:@"Update your phone's software"] ||
-        [text localizedCaseInsensitiveContainsString:@"Update your phone to a newer version of iOS"] ||
-        [text localizedCaseInsensitiveContainsString:@"stop supporting this version of iOS"] ||
-        [text localizedCaseInsensitiveContainsString:@"Update to the latest version of iOS"] ||
-        [text localizedCaseInsensitiveContainsString:@"unsupported version of iOS"] ||
-        [text localizedCaseInsensitiveContainsString:@"WhatsApp will stop supporting"] ||
-        [text localizedCaseInsensitiveContainsString:@"no longer supports older versions of iOS"] ||
-        [text localizedCaseInsensitiveContainsString:@"no longer supports your phone"] ||
-        [text localizedCaseInsensitiveContainsString:@"Settings > General > Software Update"] ||
+static inline BOOL waimmortal_containsLiteralCI(NSString *haystack, NSString *needle) {
+    return [haystack rangeOfString:needle options:(NSCaseInsensitiveSearch | NSLiteralSearch)].location != NSNotFound;
+}
+
+static NSCache<NSString *, NSNumber *> *waimmortal_osWarningTextCache(void) {
+    static NSCache<NSString *, NSNumber *> *cache = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        cache = [[NSCache alloc] init];
+        cache.countLimit = 256;
+    });
+    return cache;
+}
+
+static BOOL waimmortal_textIsOSUpdateWarningUncached(NSString *text) {
+    if (waimmortal_containsLiteralCI(text, @"iOS update required") ||
+        waimmortal_containsLiteralCI(text, @"Update your software to protect your account") ||
+        waimmortal_containsLiteralCI(text, @"software to log back in") ||
+        waimmortal_containsLiteralCI(text, @"Update your phone's software") ||
+        waimmortal_containsLiteralCI(text, @"Update your phone to a newer version of iOS") ||
+        waimmortal_containsLiteralCI(text, @"stop supporting this version of iOS") ||
+        waimmortal_containsLiteralCI(text, @"Update to the latest version of iOS") ||
+        waimmortal_containsLiteralCI(text, @"unsupported version of iOS") ||
+        waimmortal_containsLiteralCI(text, @"WhatsApp will stop supporting") ||
+        waimmortal_containsLiteralCI(text, @"no longer supports older versions of iOS") ||
+        waimmortal_containsLiteralCI(text, @"no longer supports your phone") ||
+        waimmortal_containsLiteralCI(text, @"Settings > General > Software Update") ||
         // Turkish
-        [text localizedCaseInsensitiveContainsString:@"iOS güncellemesi gerekli"] ||
-        [text localizedCaseInsensitiveContainsString:@"telefonunuzun yazılımını güncelleyin"] ||
-        [text localizedCaseInsensitiveContainsString:@"yazılımınızı güncelleyin"] ||
-        [text localizedCaseInsensitiveContainsString:@"iOS sürümünü desteklemeyi durduracak"] ||
-        [text localizedCaseInsensitiveContainsString:@"Ayarlar > Genel > Yazılım Güncelleme"] ||
+        waimmortal_containsLiteralCI(text, @"iOS güncellemesi gerekli") ||
+        waimmortal_containsLiteralCI(text, @"telefonunuzun yazılımını güncelleyin") ||
+        waimmortal_containsLiteralCI(text, @"yazılımınızı güncelleyin") ||
+        waimmortal_containsLiteralCI(text, @"iOS sürümünü desteklemeyi durduracak") ||
+        waimmortal_containsLiteralCI(text, @"Ayarlar > Genel > Yazılım Güncelleme") ||
         // Spanish
-        [text localizedCaseInsensitiveContainsString:@"actualización de iOS"] ||
-        [text localizedCaseInsensitiveContainsString:@"dejará de ser compatible con esta versión de iOS"] ||
-        [text localizedCaseInsensitiveContainsString:@"actualiza el software de tu teléfono"] ||
-        [text localizedCaseInsensitiveContainsString:@"Configuración > General > Actualización de software"] ||
-        [text localizedCaseInsensitiveContainsString:@"Ajustes > General > Actualización de software"] ||
+        waimmortal_containsLiteralCI(text, @"actualización de iOS") ||
+        waimmortal_containsLiteralCI(text, @"dejará de ser compatible con esta versión de iOS") ||
+        waimmortal_containsLiteralCI(text, @"actualiza el software de tu teléfono") ||
+        waimmortal_containsLiteralCI(text, @"Configuración > General > Actualización de software") ||
+        waimmortal_containsLiteralCI(text, @"Ajustes > General > Actualización de software") ||
         // Portuguese
-        [text localizedCaseInsensitiveContainsString:@"atualização do iOS"] ||
-        [text localizedCaseInsensitiveContainsString:@"deixará de ser compatível com esta versão do iOS"] ||
-        [text localizedCaseInsensitiveContainsString:@"atualize o software do seu aparelho"] ||
-        [text localizedCaseInsensitiveContainsString:@"Ajustes > Geral > Atualização de Software"] ||
+        waimmortal_containsLiteralCI(text, @"atualização do iOS") ||
+        waimmortal_containsLiteralCI(text, @"deixará de ser compatível com esta versão do iOS") ||
+        waimmortal_containsLiteralCI(text, @"atualize o software do seu aparelho") ||
+        waimmortal_containsLiteralCI(text, @"Ajustes > Geral > Atualização de Software") ||
         // French
-        [text localizedCaseInsensitiveContainsString:@"mise à jour iOS"] ||
-        [text localizedCaseInsensitiveContainsString:@"ne prendra plus en charge cette version d'iOS"] ||
-        [text localizedCaseInsensitiveContainsString:@"mettez à jour le logiciel de votre téléphone"] ||
-        [text localizedCaseInsensitiveContainsString:@"Réglages > Général > Mise à jour logicielle"] ||
+        waimmortal_containsLiteralCI(text, @"mise à jour iOS") ||
+        waimmortal_containsLiteralCI(text, @"ne prendra plus en charge cette version d'iOS") ||
+        waimmortal_containsLiteralCI(text, @"mettez à jour le logiciel de votre téléphone") ||
+        waimmortal_containsLiteralCI(text, @"Réglages > Général > Mise à jour logicielle") ||
         // German
-        [text localizedCaseInsensitiveContainsString:@"iOS-Update erforderlich"] ||
-        [text localizedCaseInsensitiveContainsString:@"unterstützt diese iOS-Version nicht mehr"] ||
-        [text localizedCaseInsensitiveContainsString:@"aktualisiere die Software deines Telefons"] ||
-        [text localizedCaseInsensitiveContainsString:@"Einstellungen > Allgemein > Softwareupdate"] ||
+        waimmortal_containsLiteralCI(text, @"iOS-Update erforderlich") ||
+        waimmortal_containsLiteralCI(text, @"unterstützt diese iOS-Version nicht mehr") ||
+        waimmortal_containsLiteralCI(text, @"aktualisiere die Software deines Telefons") ||
+        waimmortal_containsLiteralCI(text, @"Einstellungen > Allgemein > Softwareupdate") ||
         // Italian
-        [text localizedCaseInsensitiveContainsString:@"aggiornamento di iOS"] ||
-        [text localizedCaseInsensitiveContainsString:@"non supporterà più questa versione di iOS"] ||
-        [text localizedCaseInsensitiveContainsString:@"aggiorna il software del telefono"] ||
-        [text localizedCaseInsensitiveContainsString:@"Impostazioni > Generali > Aggiornamento software"] ||
+        waimmortal_containsLiteralCI(text, @"aggiornamento di iOS") ||
+        waimmortal_containsLiteralCI(text, @"non supporterà più questa versione di iOS") ||
+        waimmortal_containsLiteralCI(text, @"aggiorna il software del telefono") ||
+        waimmortal_containsLiteralCI(text, @"Impostazioni > Generali > Aggiornamento software") ||
         // Arabic
-        [text localizedCaseInsensitiveContainsString:@"تحديث نظام iOS"] ||
-        [text localizedCaseInsensitiveContainsString:@"تحديث برنامج هاتفك"] ||
-        [text localizedCaseInsensitiveContainsString:@"سيتوقف واتساب عن دعم"] ||
-        [text localizedCaseInsensitiveContainsString:@"الإعدادات > عام > تحديث البرنامج"] ||
+        waimmortal_containsLiteralCI(text, @"تحديث نظام iOS") ||
+        waimmortal_containsLiteralCI(text, @"تحديث برنامج هاتفك") ||
+        waimmortal_containsLiteralCI(text, @"سيتوقف واتساب عن دعم") ||
+        waimmortal_containsLiteralCI(text, @"الإعدادات > عام > تحديث البرنامج") ||
         // Russian
-        [text localizedCaseInsensitiveContainsString:@"обновление iOS"] ||
-        [text localizedCaseInsensitiveContainsString:@"прекратит поддержку этой версии iOS"] ||
-        [text localizedCaseInsensitiveContainsString:@"обновите ПО"] ||
-        [text localizedCaseInsensitiveContainsString:@"Настройки > Основные > Обновление ПО"] ||
+        waimmortal_containsLiteralCI(text, @"обновление iOS") ||
+        waimmortal_containsLiteralCI(text, @"прекратит поддержку этой версии iOS") ||
+        waimmortal_containsLiteralCI(text, @"обновите ПО") ||
+        waimmortal_containsLiteralCI(text, @"Настройки > Основные > Обновление ПО") ||
         // Indonesian
-        [text localizedCaseInsensitiveContainsString:@"pembaruan iOS"] ||
-        [text localizedCaseInsensitiveContainsString:@"tidak lagi mendukung versi iOS"] ||
-        [text localizedCaseInsensitiveContainsString:@"perbarui perangkat lunak ponsel"] ||
-        [text localizedCaseInsensitiveContainsString:@"Pengaturan > Umum > Pembaruan Perangkat Lunak"]) {
+        waimmortal_containsLiteralCI(text, @"pembaruan iOS") ||
+        waimmortal_containsLiteralCI(text, @"tidak lagi mendukung versi iOS") ||
+        waimmortal_containsLiteralCI(text, @"perbarui perangkat lunak ponsel") ||
+        waimmortal_containsLiteralCI(text, @"Pengaturan > Umum > Pembaruan Perangkat Lunak")) {
         return YES;
     }
-    BOOL mentionsOS = ([text localizedCaseInsensitiveContainsString:@"iOS"] ||
-                       [text localizedCaseInsensitiveContainsString:@"operating system"] ||
-                       [text localizedCaseInsensitiveContainsString:@"phone's software"] ||
-                       [text localizedCaseInsensitiveContainsString:@"device's software"] ||
-                       [text localizedCaseInsensitiveContainsString:@"your software"] ||
-                       [text localizedCaseInsensitiveContainsString:@"işletim sistemi"] ||
-                       [text localizedCaseInsensitiveContainsString:@"yazılım"] ||
-                       [text localizedCaseInsensitiveContainsString:@"sistema operativo"] ||
-                       [text localizedCaseInsensitiveContainsString:@"sistema operacional"] ||
-                       [text localizedCaseInsensitiveContainsString:@"système d'exploitation"] ||
-                       [text localizedCaseInsensitiveContainsString:@"logiciel"] ||
-                       [text localizedCaseInsensitiveContainsString:@"Betriebssystem"] ||
-                       [text localizedCaseInsensitiveContainsString:@"نظام التشغيل"] ||
-                       [text localizedCaseInsensitiveContainsString:@"операционной системы"] ||
-                       [text localizedCaseInsensitiveContainsString:@"sistem operasi"] ||
-                       [text localizedCaseInsensitiveContainsString:@"perangkat lunak"]);
+    BOOL mentionsOS = (waimmortal_containsLiteralCI(text, @"iOS") ||
+                       waimmortal_containsLiteralCI(text, @"operating system") ||
+                       waimmortal_containsLiteralCI(text, @"phone's software") ||
+                       waimmortal_containsLiteralCI(text, @"device's software") ||
+                       waimmortal_containsLiteralCI(text, @"your software") ||
+                       waimmortal_containsLiteralCI(text, @"işletim sistemi") ||
+                       waimmortal_containsLiteralCI(text, @"yazılım") ||
+                       waimmortal_containsLiteralCI(text, @"sistema operativo") ||
+                       waimmortal_containsLiteralCI(text, @"sistema operacional") ||
+                       waimmortal_containsLiteralCI(text, @"système d'exploitation") ||
+                       waimmortal_containsLiteralCI(text, @"logiciel") ||
+                       waimmortal_containsLiteralCI(text, @"Betriebssystem") ||
+                       waimmortal_containsLiteralCI(text, @"نظام التشغيل") ||
+                       waimmortal_containsLiteralCI(text, @"операционной системы") ||
+                       waimmortal_containsLiteralCI(text, @"sistem operasi") ||
+                       waimmortal_containsLiteralCI(text, @"perangkat lunak"));
     if (mentionsOS &&
-        ([text localizedCaseInsensitiveContainsString:@"Software Update"] ||
-         [text localizedCaseInsensitiveContainsString:@"protect your account"] ||
-         [text localizedCaseInsensitiveContainsString:@"security update"] ||
-         [text localizedCaseInsensitiveContainsString:@"continue using WhatsApp"] ||
-         [text localizedCaseInsensitiveContainsString:@"newer version"] ||
-         [text localizedCaseInsensitiveContainsString:@"latest version"] ||
-         [text localizedCaseInsensitiveContainsString:@"outdated"] ||
-         [text localizedCaseInsensitiveContainsString:@"Yazılım Güncelleme"] ||
-         [text localizedCaseInsensitiveContainsString:@"hesabınızı korumak"] ||
-         [text localizedCaseInsensitiveContainsString:@"güvenlik güncellemesi"] ||
-         [text localizedCaseInsensitiveContainsString:@"kullanmaya devam etmek"] ||
-         [text localizedCaseInsensitiveContainsString:@"daha yeni bir sürüm"] ||
-         [text localizedCaseInsensitiveContainsString:@"actualización de software"] ||
-         [text localizedCaseInsensitiveContainsString:@"proteger tu cuenta"] ||
-         [text localizedCaseInsensitiveContainsString:@"versión más reciente"] ||
-         [text localizedCaseInsensitiveContainsString:@"atualização de software"] ||
-         [text localizedCaseInsensitiveContainsString:@"proteger sua conta"] ||
-         [text localizedCaseInsensitiveContainsString:@"versão mais recente"] ||
-         [text localizedCaseInsensitiveContainsString:@"mise à jour logicielle"] ||
-         [text localizedCaseInsensitiveContainsString:@"protéger votre compte"] ||
-         [text localizedCaseInsensitiveContainsString:@"version plus récente"] ||
-         [text localizedCaseInsensitiveContainsString:@"Softwareupdate"] ||
-         [text localizedCaseInsensitiveContainsString:@"Konto zu schützen"] ||
-         [text localizedCaseInsensitiveContainsString:@"neuere Version"] ||
-         [text localizedCaseInsensitiveContainsString:@"aggiornamento software"] ||
-         [text localizedCaseInsensitiveContainsString:@"proteggere il tuo account"] ||
-         [text localizedCaseInsensitiveContainsString:@"versione più recente"] ||
-         [text localizedCaseInsensitiveContainsString:@"تحديث البرنامج"] ||
-         [text localizedCaseInsensitiveContainsString:@"لحماية حسابك"] ||
-         [text localizedCaseInsensitiveContainsString:@"إصدار أحدث"] ||
-         [text localizedCaseInsensitiveContainsString:@"обновление ПО"] ||
-         [text localizedCaseInsensitiveContainsString:@"защитить ваш аккаунт"] ||
-         [text localizedCaseInsensitiveContainsString:@"более новую версию"] ||
-         [text localizedCaseInsensitiveContainsString:@"pembaruan perangkat lunak"] ||
-         [text localizedCaseInsensitiveContainsString:@"melindungi akun"] ||
-         [text localizedCaseInsensitiveContainsString:@"versi terbaru"])) {
+        (waimmortal_containsLiteralCI(text, @"Software Update") ||
+         waimmortal_containsLiteralCI(text, @"protect your account") ||
+         waimmortal_containsLiteralCI(text, @"security update") ||
+         waimmortal_containsLiteralCI(text, @"continue using WhatsApp") ||
+         waimmortal_containsLiteralCI(text, @"newer version") ||
+         waimmortal_containsLiteralCI(text, @"latest version") ||
+         waimmortal_containsLiteralCI(text, @"outdated") ||
+         waimmortal_containsLiteralCI(text, @"Yazılım Güncelleme") ||
+         waimmortal_containsLiteralCI(text, @"hesabınızı korumak") ||
+         waimmortal_containsLiteralCI(text, @"güvenlik güncellemesi") ||
+         waimmortal_containsLiteralCI(text, @"kullanmaya devam etmek") ||
+         waimmortal_containsLiteralCI(text, @"daha yeni bir sürüm") ||
+         waimmortal_containsLiteralCI(text, @"actualización de software") ||
+         waimmortal_containsLiteralCI(text, @"proteger tu cuenta") ||
+         waimmortal_containsLiteralCI(text, @"versión más reciente") ||
+         waimmortal_containsLiteralCI(text, @"atualização de software") ||
+         waimmortal_containsLiteralCI(text, @"proteger sua conta") ||
+         waimmortal_containsLiteralCI(text, @"versão mais recente") ||
+         waimmortal_containsLiteralCI(text, @"mise à jour logicielle") ||
+         waimmortal_containsLiteralCI(text, @"protéger votre compte") ||
+         waimmortal_containsLiteralCI(text, @"version plus récente") ||
+         waimmortal_containsLiteralCI(text, @"Softwareupdate") ||
+         waimmortal_containsLiteralCI(text, @"Konto zu schützen") ||
+         waimmortal_containsLiteralCI(text, @"neuere Version") ||
+         waimmortal_containsLiteralCI(text, @"aggiornamento software") ||
+         waimmortal_containsLiteralCI(text, @"proteggere il tuo account") ||
+         waimmortal_containsLiteralCI(text, @"versione più recente") ||
+         waimmortal_containsLiteralCI(text, @"تحديث البرنامج") ||
+         waimmortal_containsLiteralCI(text, @"لحماية حسابك") ||
+         waimmortal_containsLiteralCI(text, @"إصدار أحدث") ||
+         waimmortal_containsLiteralCI(text, @"обновление ПО") ||
+         waimmortal_containsLiteralCI(text, @"защитить ваш аккаунт") ||
+         waimmortal_containsLiteralCI(text, @"более новую версию") ||
+         waimmortal_containsLiteralCI(text, @"pembaruan perangkat lunak") ||
+         waimmortal_containsLiteralCI(text, @"melindungi akun") ||
+         waimmortal_containsLiteralCI(text, @"versi terbaru"))) {
         return YES;
     }
     return NO;
 }
 
+static BOOL waimmortal_textIsOSUpdateWarning(NSString *text) {
+    if (!text || waimmortal_isProxyObject(text) || ![text isKindOfClass:[NSString class]] || text.length < 10) return NO;
+    BOOL canCache = (text.length <= 512);
+    if (canCache) {
+        NSNumber *cached = [waimmortal_osWarningTextCache() objectForKey:text];
+        if (cached) return cached.boolValue;
+    }
+    BOOL matched = waimmortal_textIsOSUpdateWarningUncached(text);
+    if (canCache) {
+        [waimmortal_osWarningTextCache() setObject:@(matched) forKey:[text copy]];
+    }
+    return matched;
+}
+
 static BOOL waimmortal_urlIsOSUpdateTarget(NSString *urlStr) {
     if (!urlStr || waimmortal_isProxyObject(urlStr) || ![urlStr isKindOfClass:[NSString class]] || urlStr.length == 0) return NO;
-    if ([urlStr localizedCaseInsensitiveContainsString:@"SOFTWARE_UPDATE"] ||
-        [urlStr localizedCaseInsensitiveContainsString:@"about-supported-operating-systems"] ||
-        [urlStr localizedCaseInsensitiveContainsString:@"supported-operating-systems"]) {
+    if (waimmortal_containsLiteralCI(urlStr, @"SOFTWARE_UPDATE") ||
+        waimmortal_containsLiteralCI(urlStr, @"about-supported-operating-systems") ||
+        waimmortal_containsLiteralCI(urlStr, @"supported-operating-systems")) {
         return YES;
     }
-    if ([urlStr localizedCaseInsensitiveContainsString:@"faq.whatsapp.com"] &&
+    if (waimmortal_containsLiteralCI(urlStr, @"faq.whatsapp.com") &&
         ([urlStr containsString:@"235550611220347"] ||
          [urlStr containsString:@"525561442958906"] ||
          [urlStr containsString:@"1464212650794302"])) {

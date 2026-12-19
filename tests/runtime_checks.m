@@ -309,6 +309,11 @@
 @end
 
 @interface WAMessage : NSObject
+@property (copy) NSString *text;
+@property (copy) NSString *stanzaID;
+@property (copy) NSString *uniqueKey;
+@property (copy) NSString *chatJID;
+@property BOOL isFromMe;
 @property BOOL realViewOnce;
 @property BOOL opened;
 @property BOOL expired;
@@ -384,13 +389,31 @@
 
 @interface WAChatStorage : NSObject
 @property NSUInteger deletedViewOnceCount;
+@property NSUInteger revokedCount;
 - (void)deleteExpiredViewOnceContent:(id)arg1 completion:(id)completion;
+- (void)revokeIncomingMessage:(WAMessage *)message updatedStanzaID:(id)arg2 outOfOrder:(BOOL)arg3 revokeDate:(NSDate *)date deferAction:(id)arg5;
 @end
 @implementation WAChatStorage
 - (void)deleteExpiredViewOnceContent:(id)arg1 completion:(id)completion {
     self.deletedViewOnceCount++;
     if (completion) ((void (^)(BOOL))completion)(YES);
 }
+- (void)revokeIncomingMessage:(WAMessage *)message updatedStanzaID:(id)arg2 outOfOrder:(BOOL)arg3 revokeDate:(NSDate *)date deferAction:(id)arg5 {
+    self.revokedCount++;
+}
+@end
+
+@interface WAChatCellData : NSObject
+@property (strong) NSArray *messages;
+@end
+@implementation WAChatCellData
+@end
+
+@interface WAMessageBubbleTableViewCell : UITableViewCell
+@property (strong) WAChatCellData *cellData;
+@property (strong) UIView *containerView;
+@end
+@implementation WAMessageBubbleTableViewCell
 @end
 
 @interface WATestSwitch : NSObject
@@ -707,9 +730,22 @@ static int checkChatLock(id settings) {
     toggle.on = YES;
     changeLock(presenter, change, toggle);
     [chat viewWillAppear:NO];
-    CHECK(chat.view.subviews.count == 1);
+    CHECK(chat.view.subviews.count == 1 && chat.view.subviews.firstObject.accessibilityViewIsModal);
     settleMainQueue();
     CHECK(requests == 3 && chat.view.subviews.count == 0);
+
+    // WillResignActive must cover an unlocked chat without invalidating auth or triggering Face ID on return.
+    UIWindow *chatWindow = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 320, 480)];
+    chatWindow.rootViewController = chat;
+    [chatWindow addSubview:chat.view];
+    [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationWillResignActiveNotification object:nil];
+    settleMainQueue();
+    CHECK(chat.view.subviews.count == 1 && chat.view.subviews.firstObject.accessibilityViewIsModal);
+    [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationDidBecomeActiveNotification object:nil];
+    settleMainQueue();
+    CHECK(requests == 3 && chat.view.subviews.count == 0);
+    [chat.view removeFromSuperview];
+    chatWindow.rootViewController = nil;
 
     [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil];
     [chat viewWillAppear:NO];
@@ -810,7 +846,6 @@ static int checkCallConfirm(id settings) {
     [manager attemptOutgoingVoiceCallWithParams:params completion:completion];
     settleMainQueue();
     method_setImplementation(sharedApplication, originalApplication);
-    imp_removeBlock(fixtureApplication);
     CHECK([presenter.prompt.title isEqualToString:@"Confirm Group Video Call"]);
     CHECK(manager.starts == 0 && completions == 1);
     UIAlertAction *cancel = presenter.prompt.actions.lastObject;
@@ -846,10 +881,102 @@ static int checkCallConfirm(id settings) {
     settleMainQueue();
     CHECK(manager.starts == 0 && groupTwoArgCompletions == 1 && !groupTwoArgOk && groupTwoArgErr == nil);
 
+    // Confirming a call must allow an async queue-hopped follow-up of the same kind without double-prompting,
+    // while still prompting for a different call kind.
+    method_setImplementation(sharedApplication, fixtureApplication);
+    [manager attemptOutgoingVoiceCallWithParams:params completion:completion];
+    settleMainQueue();
+    method_setImplementation(sharedApplication, originalApplication);
+    CHECK([presenter.prompt.title isEqualToString:@"Confirm Group Video Call"]);
+    UIAlertAction *confirm = presenter.prompt.actions.firstObject;
+    void (^confirmAction)(UIAlertAction *) = [confirm valueForKey:@"handler"];
+    CHECK(confirmAction);
+    presenter.prompt = nil;
+    confirmAction(confirm);
+    CHECK(manager.starts == 1 && completions == 3 && result);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        [manager attemptOutgoingVoiceCallWithParams:params completion:completion];
+    });
+    usleep(50000);
+    settleMainQueue();
+    CHECK(manager.starts == 2 && completions == 4 && presenter.prompt == nil);
+
+    WATestCallParams *voiceParams = [WATestCallParams new];
+    voiceParams.video = NO;
+    method_setImplementation(sharedApplication, fixtureApplication);
+    [manager attemptOutgoingVoiceCallWithParams:voiceParams completion:completion];
+    settleMainQueue();
+    method_setImplementation(sharedApplication, originalApplication);
+    imp_removeBlock(fixtureApplication);
+    CHECK([presenter.prompt.title isEqualToString:@"Confirm Voice Call"]);
+    UIAlertAction *cancelVoice = presenter.prompt.actions.lastObject;
+    void (^cancelVoiceAction)(UIAlertAction *) = [cancelVoice valueForKey:@"handler"];
+    CHECK(cancelVoiceAction);
+    cancelVoiceAction(cancelVoice);
+    CHECK(manager.starts == 2 && completions == 5 && !result);
+    presenter.prompt = nil;
+
     [settings setValue:@NO forKey:@"callConfirm"];
     [manager attemptOutgoingVoiceCallWithParams:params completion:completion];
-    CHECK(manager.starts == 1 && completions == 3 && result);
-    puts("PASS Call Guard group video label and completion on cancel or missing presenter");
+    CHECK(manager.starts == 3 && completions == 6 && result);
+    puts("PASS Call Guard group video label, async grace window and completion on cancel or missing presenter");
+    return 0;
+}
+
+static int checkAntiRevoke(id settings) {
+    [settings setValue:@YES forKey:@"antiRevoke"];
+    WAChatStorage *storage = [WAChatStorage new];
+    WAMessage *incoming = [WAMessage new];
+    incoming.uniqueKey = @"chat1|stanza-incoming-1";
+    incoming.stanzaID = @"stanza-incoming-1";
+    incoming.chatJID = @"12345@s.whatsapp.net";
+    incoming.text = @"Original untouched text";
+    incoming.isFromMe = NO;
+
+    [storage revokeIncomingMessage:incoming updatedStanzaID:nil outOfOrder:NO revokeDate:[NSDate date] deferAction:nil];
+    CHECK(storage.revokedCount == 0);
+    CHECK([incoming.text isEqualToString:@"Original untouched text"]);
+
+    WAMessage *outgoing = [WAMessage new];
+    outgoing.uniqueKey = @"chat1|stanza-outgoing-1";
+    outgoing.text = @"My own message";
+    outgoing.isFromMe = YES;
+    [storage revokeIncomingMessage:outgoing updatedStanzaID:nil outOfOrder:NO revokeDate:[NSDate date] deferAction:nil];
+    CHECK(storage.revokedCount == 1);
+
+    WAMessageBubbleTableViewCell *cell = [[WAMessageBubbleTableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"msg"];
+    cell.frame = CGRectMake(0, 0, 320, 64);
+    cell.contentView.frame = cell.bounds;
+    UIView *bubble = [[UIView alloc] initWithFrame:CGRectMake(12, 6, 180, 50)];
+    cell.containerView = bubble;
+    [cell.contentView addSubview:bubble];
+
+    WAChatCellData *cellData = [WAChatCellData new];
+    cellData.messages = @[incoming];
+    cell.cellData = cellData;
+    [cell layoutSubviews];
+    UIView *badge = [cell.contentView viewWithTag:88412];
+    CHECK(badge && !badge.hidden);
+
+    [cell prepareForReuse];
+    CHECK(badge.hidden);
+
+    WAChatCellData *otherData = [WAChatCellData new];
+    otherData.messages = @[outgoing];
+    cell.cellData = otherData;
+    [cell layoutSubviews];
+    CHECK(badge.hidden);
+
+    cell.cellData = cellData;
+    [cell layoutSubviews];
+    CHECK(!badge.hidden);
+    [settings setValue:@NO forKey:@"antiRevoke"];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil];
+    settleMainQueue();
+    CHECK(badge.hidden);
+    [settings setValue:@YES forKey:@"antiRevoke"];
+
+    puts("PASS Anti-Revoke preserves original text and draws non-mutating Deleted badge on cell");
     return 0;
 }
 
@@ -928,11 +1055,28 @@ static int checkFullFeatures(void) {
     // Keep simulated preference changes in this process.
     method_setImplementation(class_getInstanceMethod(settingsClass, @selector(saveSettings)),
                              imp_implementationWithBlock(^(id object) {}));
+    // New installs (empty defaults store) default server-limited overrides to OFF.
+    {
+        Method objForKey = class_getInstanceMethod(NSUserDefaults.class, @selector(objectForKey:));
+        IMP origObjForKey = method_getImplementation(objForKey);
+        IMP emptyStore = imp_implementationWithBlock(^id(id receiver, NSString *key) {
+            return [key isEqualToString:@"_migratedFromStandardDefaults"] ? @YES : nil;
+        });
+        method_setImplementation(objForKey, emptyStore);
+        id freshSettings = [settingsClass new];
+        ((void (*)(id, SEL))objc_msgSend)(freshSettings, NSSelectorFromString(@"loadSettings"));
+        method_setImplementation(objForKey, origObjForKey);
+        imp_removeBlock(emptyStore);
+        CHECK(![[freshSettings valueForKey:@"unlimitedPinnedChats"] boolValue]);
+        CHECK(![[freshSettings valueForKey:@"bypassForwardLimit"] boolValue]);
+        CHECK([[freshSettings valueForKey:@"antiRevoke"] boolValue]);
+    }
     CHECK(checkStatusDownloader(settings) == 0);
     CHECK(checkChatLock(settings) == 0);
 
     CHECK(checkManualReceipts(settings) == 0);
     CHECK(checkCallConfirm(settings) == 0);
+    CHECK(checkAntiRevoke(settings) == 0);
 
     [settings setValue:@YES forKey:@"antiViewOnce"];
     WAMessage *voMsg = [WAMessage new];
@@ -1129,7 +1273,7 @@ int main(int argc, char **argv) {
         waimmortal_selectSpoofTarget(@"iPhone11,2", 15, 0, &sv, &sb);
         CHECK([sv isEqualToString:@"18.7.12"] && [sb isEqualToString:@"22H390"]);
         waimmortal_selectSpoofTarget(@"iPad7,5", 15, 0, &sv, &sb);
-        CHECK([sv isEqualToString:@"17.7.10"] && [sb isEqualToString:@"21H450"]);
+        CHECK([sv isEqualToString:@"17.7.11"] && [sb isEqualToString:@"21H461"]);
         waimmortal_selectSpoofTarget(@"iPhone10,6", 15, 0, &sv, &sb);
         CHECK([sv isEqualToString:@"16.7.16"] && [sb isEqualToString:@"20H392"]);
         waimmortal_selectSpoofTarget(@"iPhone9,1", 14, 0, &sv, &sb);

@@ -589,6 +589,328 @@ static void waimmortal_installRegistrationAndIntegrityHooks(const char *logTag) 
     NSLog(@"[%s] Installed registration, App Attest, Tigon User-Agent, and integrity hooks", logTag);
 }
 
+static int _new_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
+static int _new_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
+
+// -------------------------------------------------------------
+// Shared SystemVersion.plist, Dynamic Symbol & Core Runtime Hooks
+// -------------------------------------------------------------
+static NSData *gSystemVersionSnapshotData;
+static char gSystemVersionSnapshotCStr[PATH_MAX] = {0};
+
+static FILE *(*_orig_fopen)(const char *, const char *) = NULL;
+static FILE *(*_orig_fopen_darwin_extsn)(const char *, const char *) = NULL;
+static CFReadStreamRef (*_orig_CFReadStreamCreateWithFile)(CFAllocatorRef, CFURLRef) = NULL;
+
+static BOOL waimmortal_isSystemVersionPath(id pathOrURL) {
+    NSString *p = nil;
+    if ([pathOrURL isKindOfClass:[NSURL class]]) {
+        NSURL *u = (NSURL *)pathOrURL;
+        if (!u.isFileURL) return NO;
+        p = u.path;
+    } else if ([pathOrURL isKindOfClass:[NSString class]]) {
+        p = (NSString *)pathOrURL;
+    }
+    if (!p.length) return NO;
+    return [[p stringByStandardizingPath] isEqualToString:@"/System/Library/CoreServices/SystemVersion.plist"];
+}
+
+static NSDictionary *waimmortal_rewriteSystemVersionDict(NSDictionary *dict) {
+    if (![dict isKindOfClass:[NSDictionary class]]) return dict;
+    waimmortal_initSpoofConfig();
+    if (!gShouldSpoofNetwork) return dict;
+    NSMutableDictionary *mut = [dict mutableCopy];
+    mut[@"ProductBuildVersion"] = gNetworkOSBuild;
+    return [dict isKindOfClass:[NSMutableDictionary class]] ? mut : [mut copy];
+}
+
+static NSData *waimmortal_rewriteSystemVersionData(NSData *data, id pathOrURL) {
+    if (!data || !waimmortal_isSystemVersionPath(pathOrURL)) return data;
+    NSPropertyListFormat fmt = NSPropertyListXMLFormat_v1_0;
+    id parsed = [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:&fmt error:nil];
+    NSDictionary *rewritten = [parsed isKindOfClass:[NSDictionary class]] ? waimmortal_rewriteSystemVersionDict(parsed) : nil;
+    NSData *outData = (rewritten && rewritten != parsed) ? [NSPropertyListSerialization dataWithPropertyList:rewritten format:fmt options:0 error:nil] : nil;
+    if (!outData) return data;
+    return [data isKindOfClass:[NSMutableData class]] ? [outData mutableCopy] : outData;
+}
+
+static void waimmortal_prepareSystemVersionSnapshot(void) {
+    if (!gShouldSpoofNetwork) return;
+    NSData *data = [NSData dataWithContentsOfFile:@"/System/Library/CoreServices/SystemVersion.plist"];
+    if (!data) return;
+    NSPropertyListFormat fmt = NSPropertyListXMLFormat_v1_0;
+    id parsed = [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:&fmt error:nil];
+    NSDictionary *rewritten = [parsed isKindOfClass:[NSDictionary class]] ? waimmortal_rewriteSystemVersionDict(parsed) : nil;
+    if (!rewritten || rewritten == parsed) return;
+    NSData *outData = [NSPropertyListSerialization dataWithPropertyList:rewritten format:fmt options:0 error:nil];
+    if (!outData) return;
+    gSystemVersionSnapshotData = outData;
+    NSString *caches = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES) firstObject];
+    if (!caches.length) return;
+    NSString *dir = [caches stringByAppendingPathComponent:@"WAImmortal"];
+    NSString *path = [dir stringByAppendingPathComponent:@"SystemVersion.plist"];
+    if ([[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil] &&
+        [outData writeToFile:path options:NSDataWritingAtomic error:nil]) {
+        chmod(path.fileSystemRepresentation, 0644);
+        snprintf(gSystemVersionSnapshotCStr, sizeof(gSystemVersionSnapshotCStr), "%s", path.fileSystemRepresentation);
+    }
+}
+
+static FILE *waimmortal_redirectFopen(const char *path, const char *mode, FILE *(*origFn)(const char *, const char *)) {
+    FILE *(*fn)(const char *, const char *) = origFn ?: fopen;
+    if (gSystemVersionSnapshotCStr[0] != '\0' && path && mode && mode[0] == 'r' && !strchr(mode, '+')) {
+        if (strcmp(path, "/System/Library/CoreServices/SystemVersion.plist") == 0 ||
+            strcmp(path, "/System/Library/CoreServices//SystemVersion.plist") == 0) {
+            FILE *file = fn(gSystemVersionSnapshotCStr, mode);
+            if (file) return file;
+        }
+    }
+    return fn(path, mode);
+}
+
+static FILE *_new_fopen(const char *path, const char *mode) {
+    return waimmortal_redirectFopen(path, mode, _orig_fopen);
+}
+
+static FILE *_new_fopen_darwin_extsn(const char *path, const char *mode) {
+    return waimmortal_redirectFopen(path, mode, _orig_fopen_darwin_extsn ?: _orig_fopen);
+}
+
+static CFReadStreamRef _new_CFReadStreamCreateWithFile(CFAllocatorRef alloc, CFURLRef url) {
+    if (gSystemVersionSnapshotData && url && waimmortal_isSystemVersionPath((__bridge NSURL *)url)) {
+        // The immutable backing data outlives the stream.
+        CFReadStreamRef stream = CFReadStreamCreateWithBytesNoCopy(alloc, gSystemVersionSnapshotData.bytes,
+            (CFIndex)gSystemVersionSnapshotData.length, kCFAllocatorNull);
+        if (stream) return stream;
+    }
+    return (_orig_CFReadStreamCreateWithFile ?: CFReadStreamCreateWithFile)(alloc, url);
+}
+
+static NSDate * (*_orig_WADeprecatedPlatformCutOffDate)(void);
+static NSDate * (*_orig_WAAppExpirationDate)(void);
+static BOOL (*_orig_WAIsAfterDeprecatedPlatformCutoffDate)(void);
+static NSString * (*_orig_WASystemVersion)(void);
+static NSString * (*_orig_WASystemVersionFromOSVersion)(NSOperatingSystemVersion);
+static NSString * (*_orig_WABuildHTTPUserAgentString)(void);
+static BOOL (*_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded)(id);
+static BOOL (*_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion)(id, void (^)(void), id);
+
+static NSDate *_new_FarFutureDate(void) {
+    return [NSDate distantFuture];
+}
+
+static BOOL _new_ReturnNO(void) {
+    return NO;
+}
+
+static NSString *_new_WASystemVersion(void) {
+    waimmortal_initSpoofConfig();
+    if (!gShouldSpoofNetwork && _orig_WASystemVersion) {
+        return _orig_WASystemVersion();
+    }
+    return gNetworkOSVersion;
+}
+
+static NSString *_new_WASystemVersionFromOSVersion(NSOperatingSystemVersion version) {
+    waimmortal_initSpoofConfig();
+    if (gShouldSpoofNetwork && gNetworkOSVersion.length > 0) {
+        BOOL matchesReal = (version.majorVersion == gRealMajor &&
+                            version.minorVersion == gRealMinor &&
+                            version.patchVersion == gRealPatch);
+        if (matchesReal) {
+            return gNetworkOSVersion;
+        }
+    }
+    if (_orig_WASystemVersionFromOSVersion) {
+        return _orig_WASystemVersionFromOSVersion(version);
+    }
+    if (version.patchVersion > 0) {
+        return [NSString stringWithFormat:@"%ld.%ld.%ld",
+                (long)version.majorVersion, (long)version.minorVersion, (long)version.patchVersion];
+    }
+    return [NSString stringWithFormat:@"%ld.%ld",
+            (long)version.majorVersion, (long)version.minorVersion];
+}
+
+static NSString *_new_WABuildHTTPUserAgentString(void) {
+    NSString *ua = _orig_WABuildHTTPUserAgentString ? _orig_WABuildHTTPUserAgentString() : nil;
+    return waimmortal_rewriteUserAgentString(ua);
+}
+
+static BOOL _new_PresentDeviceNotSupported(id arg0) {
+    return NO;
+}
+
+static BOOL _new_PresentJailbrokenNotSupported(id arg0, void (^completion)(void), id arg2) {
+    return NO;
+}
+
+static void waimmortal_installClientPayloadHooks(const char *logTag) {
+    if (!gShouldSpoofNetwork || !gNetworkOSVersion.length || !gNetworkOSBuild.length) return;
+    Class cls = NSClassFromString(@"WAPBClientPayload_UserAgent");
+    if (!cls) return;
+
+    NSArray<NSString *> *fields = @[@"osVersion", @"osBuildNumber"];
+    NSArray<NSString *> *setters = @[@"setOsVersion:", @"setOsBuildNumber:"];
+    NSArray<NSString *> *values = @[gNetworkOSVersion, gNetworkOSBuild];
+
+    for (NSUInteger i = 0; i < fields.count; i++) {
+        NSString *field = fields[i];
+        objc_property_t prop = class_getProperty(cls, field.UTF8String);
+        const char *attrs = prop ? property_getAttributes(prop) : NULL;
+        if (!attrs || !strstr(attrs, "T@\"NSString\"")) continue;
+
+        SEL setter = NSSelectorFromString(setters[i]);
+        Method sm = waimmortal_resolveInstanceMethod(cls, setter);
+        SEL getter = NSSelectorFromString(field);
+        Method gm = waimmortal_resolveInstanceMethod(cls, getter);
+
+        if (!sm || !gm || method_getNumberOfArguments(sm) != 3 || method_getNumberOfArguments(gm) != 2) continue;
+        char sRet[16] = {0}, sArg[16] = {0}, gRet[16] = {0};
+        method_getReturnType(sm, sRet, sizeof(sRet));
+        method_getArgumentType(sm, 2, sArg, sizeof(sArg));
+        method_getReturnType(gm, gRet, sizeof(gRet));
+        if (sRet[0] != 'v' || sArg[0] != '@' || gRet[0] != '@') continue;
+
+        NSString *rep = values[i];
+        IMP origSet = method_getImplementation(sm);
+        IMP hookSet = imp_implementationWithBlock(^(id receiver, id val) {
+            ((void(*)(id, SEL, id))origSet)(receiver, setter, rep);
+        });
+        class_replaceMethod(cls, setter, hookSet, method_getTypeEncoding(sm));
+
+        IMP origGet = method_getImplementation(gm);
+        IMP hookGet = imp_implementationWithBlock(^id(id receiver) {
+            (void)((id(*)(id, SEL))origGet)(receiver, getter);
+            return rep;
+        });
+        class_replaceMethod(cls, getter, hookGet, method_getTypeEncoding(gm));
+        NSLog(@"[%s] Hooked WAPBClientPayload_UserAgent.%@", logTag, field);
+    }
+}
+
+static BOOL _new_DisableOpticCallCameraOnLegacyIOS(id receiver, SEL _cmd) {
+    return NO;
+}
+
+// WhatsApp 26.x's Swift WACameraOptic / OpticImageSourceSupport pipeline relies on iOS 17's
+// AVCaptureDeviceRotationCoordinator. On iOS 15-16 its fallback ImageSource rotation flips the
+// front camera vertically on video calls, so keep video calls on WACallOCVideoCaptureView.
+static void waimmortal_installLegacyCallCameraFix(const char *logTag) {
+    waimmortal_initSpoofConfig();
+    if (gRealMajor <= 0 || gRealMajor >= 17) return;
+
+    Class cls = NSClassFromString(@"WAABProperties");
+    if (!cls) return;
+
+    SEL sel = NSSelectorFromString(@"enable_calling_optic_camera_ios");
+    Method m = waimmortal_resolveInstanceMethod(cls, sel);
+    if (!m || method_getNumberOfArguments(m) != 2) return;
+
+    char retType[16] = {0};
+    method_getReturnType(m, retType, sizeof(retType));
+    if (retType[0] != 'B' && retType[0] != 'c') return;
+
+    class_replaceMethod(cls, sel, (IMP)&_new_DisableOpticCallCameraOnLegacyIOS, method_getTypeEncoding(m));
+    NSLog(@"[%s] Disabled broken pre-iOS 17 Optic call camera pipeline on iOS %ld", logTag, (long)gRealMajor);
+}
+
+static void waimmortal_prepareCoreRuntime(const char *logTag) {
+    waimmortal_initSpoofConfig();
+    waimmortal_prepareSystemVersionSnapshot();
+
+    NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
+    NSString *sharedModulesPath = [bundlePath stringByAppendingPathComponent:@"Frameworks/SharedModules.framework/SharedModules"];
+    if (!dlopen([sharedModulesPath UTF8String], RTLD_LAZY)) {
+        NSLog(@"[%s] SharedModules could not be loaded: %s", logTag, dlerror());
+    }
+}
+
+static void waimmortal_installCoreRuntimeHooks(const char *logTag) {
+    waimmortal_installClientPayloadHooks(logTag);
+    waimmortal_installLegacyCallCameraFix(logTag);
+    waimmortal_installRegistrationAndIntegrityHooks(logTag);
+
+    _orig_sysctlbyname = (int (*)(const char *, void *, size_t *, void *, size_t))dlsym(RTLD_NEXT, "sysctlbyname");
+    _orig_sysctl = (int (*)(int *, u_int, void *, size_t *, void *, size_t))dlsym(RTLD_NEXT, "sysctl");
+    _orig_fopen = (FILE *(*)(const char *, const char *))dlsym(RTLD_NEXT, "fopen");
+    _orig_fopen_darwin_extsn = (FILE *(*)(const char *, const char *))dlsym(RTLD_NEXT, "fopen$DARWIN_EXTSN") ?: _orig_fopen;
+    _orig_CFReadStreamCreateWithFile = (CFReadStreamRef (*)(CFAllocatorRef, CFURLRef))dlsym(RTLD_NEXT, "CFReadStreamCreateWithFile");
+    _orig_WABuildHTTPUserAgentString = (NSString *(*)(void))dlsym(RTLD_DEFAULT, "WABuildHTTPUserAgentString");
+    _orig_METAOSGetVersionString = (NSString *(*)(void))dlsym(RTLD_DEFAULT, "METAOSGetVersionString");
+
+    WAHookFnPtr inlineHook = NULL;
+#ifdef WAIMMORTAL_JAILED
+    inlineHook = (WAHookFnPtr)dlsym(RTLD_DEFAULT, "MSHookFunction");
+#else
+    inlineHook = (WAHookFnPtr)&MSHookFunction;
+#endif
+
+    if (inlineHook) {
+        struct waimmortal_rebinding cRebindings[] = {
+            {"sysctlbyname", (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname},
+            {"sysctl", (void *)&_new_sysctl, (void **)&_orig_sysctl},
+            {"fopen", (void *)&_new_fopen, (void **)&_orig_fopen},
+            {"fopen$DARWIN_EXTSN", (void *)&_new_fopen_darwin_extsn, (void **)&_orig_fopen_darwin_extsn},
+            {"CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile},
+            {"WABuildHTTPUserAgentString", (void *)&_new_WABuildHTTPUserAgentString, (void **)&_orig_WABuildHTTPUserAgentString},
+            {"METAOSGetVersionString", (void *)&_new_METAOSGetVersionString, (void **)&_orig_METAOSGetVersionString},
+            {"WADeferredCheckMethodExistsInClass", (void *)&_new_WADeferredCheckMethodExistsInClass, NULL},
+            {"WAGetIsDeviceJailbroken", (void *)&_new_ReturnNO, NULL},
+            {"WADeferredCheckMethodExistsInClassFastCheck", (void *)&_new_ReturnNO, NULL},
+            {"METADeviceAppearsJailbroken", (void *)&_new_ReturnNO, NULL},
+            {"WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, NULL},
+            {"WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, NULL},
+            {"WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL},
+            {"WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL},
+            {"WAAppExpirationDate", (void *)&_new_FarFutureDate, NULL},
+            {"WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, NULL},
+            {"WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, NULL}
+        };
+        waimmortal_rebind_symbols(cRebindings, sizeof(cRebindings) / sizeof(cRebindings[0]));
+
+        waimmortal_safelyHookSymbol("WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("METAOSGetVersionString", (void *)&_new_METAOSGetVersionString, (void **)&_orig_METAOSGetVersionString, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("WADeferredCheckMethodExistsInClassFastCheck", (void *)&_new_ReturnNO, NULL, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("METADeviceAppearsJailbroken", (void *)&_new_ReturnNO, NULL, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, (void **)&_orig_WADeprecatedPlatformCutOffDate, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, (void **)&_orig_WAIsAfterDeprecatedPlatformCutoffDate, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("WAAppExpirationDate", (void *)&_new_FarFutureDate, (void **)&_orig_WAAppExpirationDate, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, (void **)&_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, (void **)&_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion, inlineHook, logTag);
+    } else {
+        struct waimmortal_rebinding rebindings[] = {
+            {"sysctlbyname", (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname},
+            {"sysctl", (void *)&_new_sysctl, (void **)&_orig_sysctl},
+            {"fopen", (void *)&_new_fopen, (void **)&_orig_fopen},
+            {"fopen$DARWIN_EXTSN", (void *)&_new_fopen_darwin_extsn, (void **)&_orig_fopen_darwin_extsn},
+            {"CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile},
+            {"WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion},
+            {"WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion},
+            {"WABuildHTTPUserAgentString", (void *)&_new_WABuildHTTPUserAgentString, (void **)&_orig_WABuildHTTPUserAgentString},
+            {"METAOSGetVersionString", (void *)&_new_METAOSGetVersionString, (void **)&_orig_METAOSGetVersionString},
+            {"WADeferredCheckMethodExistsInClass", (void *)&_new_WADeferredCheckMethodExistsInClass, NULL},
+            {"WAGetIsDeviceJailbroken", (void *)&_new_ReturnNO, NULL},
+            {"WADeferredCheckMethodExistsInClassFastCheck", (void *)&_new_ReturnNO, NULL},
+            {"METADeviceAppearsJailbroken", (void *)&_new_ReturnNO, NULL},
+            {"WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, (void **)&_orig_WADeprecatedPlatformCutOffDate},
+            {"WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, (void **)&_orig_WAIsAfterDeprecatedPlatformCutoffDate},
+            {"WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL},
+            {"WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL},
+            {"WAAppExpirationDate", (void *)&_new_FarFutureDate, (void **)&_orig_WAAppExpirationDate},
+            {"WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, (void **)&_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded},
+            {"WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, (void **)&_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion}
+        };
+        waimmortal_rebind_symbols(rebindings, sizeof(rebindings) / sizeof(rebindings[0]));
+    }
+
+    NSLog(@"[%s] Active spoof: network=%@ (%@), runtime=%@ (%@)", logTag, gNetworkOSVersion, gNetworkOSBuild, gRealVersionStr, gDeviceMachine);
+}
+
+// Keep these pure-C sysctl wrappers at the end of this header (tests/test_sysctl.py slices from here to EOF).
 static int waimmortal_writeSysctlString(const char *str, void *oldp, size_t *oldlenp) {
     if (!oldlenp) {
         errno = EFAULT;

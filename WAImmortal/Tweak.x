@@ -24,6 +24,7 @@
 #include <errno.h>
 #include <os/lock.h>
 #include <stdatomic.h>
+#include <time.h>
 #import "Settings.h"
 #import "WAImmortalShared.h"
 #import "WABannerHelpers.h"
@@ -83,6 +84,8 @@ static NSString *waimmortal_stringFromJID(id jidObj) {
 @interface WAMessage : NSObject
 - (NSString *)text;
 - (void)setText:(NSString *)text;
+- (NSString *)stanzaID;
+- (NSString *)uniqueKey;
 - (NSString *)chatJID;
 - (BOOL)isViewOnce;
 - (BOOL)isViewOnceOpened;
@@ -210,99 +213,8 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
 @end
 
 // -------------------------------------------------------------
-// 1. Dual-Layer OS Version & Build Hooks
+// 1. Dual-Layer OS Version & Build Hooks (shared helpers in WAVersionRuntime.h)
 // -------------------------------------------------------------
-static NSData *gSystemVersionSnapshotData;
-static char gSystemVersionSnapshotCStr[PATH_MAX] = {0};
-
-static FILE *(*_orig_fopen)(const char *, const char *) = NULL;
-static FILE *(*_orig_fopen_darwin_extsn)(const char *, const char *) = NULL;
-static CFReadStreamRef (*_orig_CFReadStreamCreateWithFile)(CFAllocatorRef, CFURLRef) = NULL;
-
-static BOOL waimmortal_isSystemVersionPath(id pathOrURL) {
-    NSString *p = nil;
-    if ([pathOrURL isKindOfClass:[NSURL class]]) {
-        NSURL *u = (NSURL *)pathOrURL;
-        if (!u.isFileURL) return NO;
-        p = u.path;
-    } else if ([pathOrURL isKindOfClass:[NSString class]]) {
-        p = (NSString *)pathOrURL;
-    }
-    if (!p.length) return NO;
-    return [[p stringByStandardizingPath] isEqualToString:@"/System/Library/CoreServices/SystemVersion.plist"];
-}
-
-static NSDictionary *waimmortal_rewriteSystemVersionDict(NSDictionary *dict) {
-    if (![dict isKindOfClass:[NSDictionary class]]) return dict;
-    waimmortal_initSpoofConfig();
-    if (!gShouldSpoofNetwork) return dict;
-    NSMutableDictionary *mut = [dict mutableCopy];
-    mut[@"ProductBuildVersion"] = gNetworkOSBuild;
-    return [dict isKindOfClass:[NSMutableDictionary class]] ? mut : [mut copy];
-}
-
-static NSData *waimmortal_rewriteSystemVersionData(NSData *data, id pathOrURL) {
-    if (!data || !waimmortal_isSystemVersionPath(pathOrURL)) return data;
-    NSPropertyListFormat fmt = NSPropertyListXMLFormat_v1_0;
-    id parsed = [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:&fmt error:nil];
-    NSDictionary *rewritten = [parsed isKindOfClass:[NSDictionary class]] ? waimmortal_rewriteSystemVersionDict(parsed) : nil;
-    NSData *outData = (rewritten && rewritten != parsed) ? [NSPropertyListSerialization dataWithPropertyList:rewritten format:fmt options:0 error:nil] : nil;
-    if (!outData) return data;
-    return [data isKindOfClass:[NSMutableData class]] ? [outData mutableCopy] : outData;
-}
-
-static void waimmortal_prepareSystemVersionSnapshot(void) {
-    if (!gShouldSpoofNetwork) return;
-    NSData *data = [NSData dataWithContentsOfFile:@"/System/Library/CoreServices/SystemVersion.plist"];
-    if (!data) return;
-    NSPropertyListFormat fmt = NSPropertyListXMLFormat_v1_0;
-    id parsed = [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:&fmt error:nil];
-    NSDictionary *rewritten = [parsed isKindOfClass:[NSDictionary class]] ? waimmortal_rewriteSystemVersionDict(parsed) : nil;
-    if (!rewritten || rewritten == parsed) return;
-    NSData *outData = [NSPropertyListSerialization dataWithPropertyList:rewritten format:fmt options:0 error:nil];
-    if (!outData) return;
-    gSystemVersionSnapshotData = outData;
-    NSString *caches = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES) firstObject];
-    if (!caches.length) return;
-    NSString *dir = [caches stringByAppendingPathComponent:@"WAImmortal"];
-    NSString *path = [dir stringByAppendingPathComponent:@"SystemVersion.plist"];
-    if ([[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil] &&
-        [outData writeToFile:path options:NSDataWritingAtomic error:nil]) {
-        chmod(path.fileSystemRepresentation, 0644);
-        snprintf(gSystemVersionSnapshotCStr, sizeof(gSystemVersionSnapshotCStr), "%s", path.fileSystemRepresentation);
-    }
-}
-
-static FILE *waimmortal_redirectFopen(const char *path, const char *mode, FILE *(*origFn)(const char *, const char *)) {
-    FILE *(*fn)(const char *, const char *) = origFn ?: fopen;
-    if (gSystemVersionSnapshotCStr[0] != '\0' && path && mode && mode[0] == 'r' && !strchr(mode, '+')) {
-        if (strcmp(path, "/System/Library/CoreServices/SystemVersion.plist") == 0 ||
-            strcmp(path, "/System/Library/CoreServices//SystemVersion.plist") == 0) {
-            FILE *file = fn(gSystemVersionSnapshotCStr, mode);
-            if (file) return file;
-        }
-    }
-    return fn(path, mode);
-}
-
-static FILE *_new_fopen(const char *path, const char *mode) {
-    return waimmortal_redirectFopen(path, mode, _orig_fopen);
-}
-
-static FILE *_new_fopen_darwin_extsn(const char *path, const char *mode) {
-    return waimmortal_redirectFopen(path, mode, _orig_fopen_darwin_extsn ?: _orig_fopen);
-}
-
-static CFReadStreamRef _new_CFReadStreamCreateWithFile(CFAllocatorRef alloc, CFURLRef url) {
-    if (gSystemVersionSnapshotData && url && waimmortal_isSystemVersionPath((__bridge NSURL *)url)) {
-        // The immutable backing data outlives the stream.
-        CFReadStreamRef stream = CFReadStreamCreateWithBytesNoCopy(alloc, gSystemVersionSnapshotData.bytes,
-            (CFIndex)gSystemVersionSnapshotData.length, kCFAllocatorNull);
-        if (stream) return stream;
-    }
-    return (_orig_CFReadStreamCreateWithFile ?: CFReadStreamCreateWithFile)(alloc, url);
-}
-
 %hook NSDictionary
 
 + (NSDictionary *)dictionaryWithContentsOfFile:(NSString *)path {
@@ -922,6 +834,353 @@ static void waimmortal_handleOutgoingMessageSent(id msg, id sender) {
 // -------------------------------------------------------------
 // 5. Privacy & Stealth: Anti-Revoke (Keep Deleted Messages)
 // -------------------------------------------------------------
+// Track revoked message IDs separately and draw a non-intrusive badge on the cell instead of
+// mutating WAMessage.text, so forwarded, quoted, copied and searched text stays untouched.
+static os_unfair_lock gWAIRevokedLock = OS_UNFAIR_LOCK_INIT;
+static NSMutableOrderedSet<NSString *> *gWAIRevokedKeys = nil;
+static atomic_size_t gWAIRevokedCount = 0;
+static const NSUInteger kWAIMaxRevokedKeys = 5000;
+static const NSInteger kWAIRevokedBadgeTag = 88412;
+static NSHashTable<UIView *> *gWAITrackedMessageCells = nil;
+
+static NSString *waimmortal_revokedStorePath(void) {
+    NSString *appSupport = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) firstObject];
+    if (!appSupport.length) return nil;
+    return [[appSupport stringByAppendingPathComponent:@"WAImmortal"] stringByAppendingPathComponent:@"revoked_messages.plist"];
+}
+
+static dispatch_queue_t waimmortal_revokedPersistQueue(void) {
+    static dispatch_queue_t queue = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        queue = dispatch_queue_create("com.turkbro.waimmortal.revoked.persist", DISPATCH_QUEUE_SERIAL);
+    });
+    return queue;
+}
+
+static void waimmortal_ensureRevokedLoaded(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSMutableOrderedSet<NSString *> *loaded = [NSMutableOrderedSet orderedSet];
+        NSString *path = waimmortal_revokedStorePath();
+        if (path.length) {
+            NSArray *arr = [NSArray arrayWithContentsOfFile:path];
+            if ([arr isKindOfClass:[NSArray class]]) {
+                for (id item in arr) {
+                    if ([item isKindOfClass:[NSString class]] && ((NSString *)item).length > 0) {
+                        [loaded addObject:(NSString *)item];
+                    }
+                }
+            }
+        }
+        while (loaded.count > kWAIMaxRevokedKeys) {
+            [loaded removeObjectAtIndex:0];
+        }
+        os_unfair_lock_lock(&gWAIRevokedLock);
+        gWAIRevokedKeys = loaded;
+        atomic_store(&gWAIRevokedCount, (size_t)loaded.count);
+        os_unfair_lock_unlock(&gWAIRevokedLock);
+    });
+}
+
+static NSString *waimmortal_revokedMessageKey(id message) {
+    if (!message || waimmortal_isProxyObject(message)) return nil;
+    NSString *uniqueKey = waimmortal_safeStringProperty(message, @selector(uniqueKey));
+    if (uniqueKey.length > 0) return uniqueKey;
+    NSString *stanzaID = waimmortal_safeStringProperty(message, @selector(stanzaID));
+    if (stanzaID.length > 0) {
+        NSString *jid = waimmortal_stringFromJID(waimmortal_safeObjectProperty(message, @selector(chatJID)));
+        return jid.length > 0 ? [NSString stringWithFormat:@"%@|%@", jid, stanzaID] : stanzaID;
+    }
+    if ([message isKindOfClass:[NSManagedObject class]]) {
+        NSManagedObjectID *oid = ((NSManagedObject *)message).objectID;
+        if (oid && !oid.isTemporaryID) {
+            NSString *uri = oid.URIRepresentation.absoluteString;
+            if (uri.length > 0) return uri;
+        }
+    }
+    return nil;
+}
+
+static BOOL waimmortal_isFromMeMessage(id message) {
+    if (!message || waimmortal_isProxyObject(message)) return NO;
+    SEL sel = @selector(isFromMe);
+    Method m = class_getInstanceMethod(object_getClass(message), sel);
+    if (m && method_getNumberOfArguments(m) == 2) {
+        char ret[16] = {0};
+        method_getReturnType(m, ret, sizeof(ret));
+        if (waimmortal_isBoolEncoding(ret[0])) {
+            return ((BOOL (*)(id, SEL))objc_msgSend)(message, sel);
+        }
+    }
+    @try {
+        if ([message respondsToSelector:sel]) {
+            return [[message valueForKey:@"isFromMe"] boolValue];
+        }
+    } @catch (NSException *e) {}
+    return NO;
+}
+
+static BOOL waimmortal_isMessageRevoked(id message) {
+    waimmortal_ensureRevokedLoaded();
+    if (atomic_load(&gWAIRevokedCount) == 0) return NO;
+    NSString *key = waimmortal_revokedMessageKey(message);
+    if (!key.length) return NO;
+    os_unfair_lock_lock(&gWAIRevokedLock);
+    BOOL found = [gWAIRevokedKeys containsObject:key];
+    os_unfair_lock_unlock(&gWAIRevokedLock);
+    return found;
+}
+
+static void waimmortal_refreshTrackedMessageCells(void);
+
+static void waimmortal_markMessageRevoked(id message) {
+    NSString *key = waimmortal_revokedMessageKey(message);
+    if (!key.length) return;
+    waimmortal_ensureRevokedLoaded();
+    NSArray<NSString *> *snapshot = nil;
+    os_unfair_lock_lock(&gWAIRevokedLock);
+    if (!gWAIRevokedKeys) gWAIRevokedKeys = [NSMutableOrderedSet orderedSet];
+    if (![gWAIRevokedKeys containsObject:key]) {
+        [gWAIRevokedKeys addObject:key];
+        while (gWAIRevokedKeys.count > kWAIMaxRevokedKeys) {
+            [gWAIRevokedKeys removeObjectAtIndex:0];
+        }
+        atomic_store(&gWAIRevokedCount, (size_t)gWAIRevokedKeys.count);
+        snapshot = [gWAIRevokedKeys.array copy];
+    }
+    os_unfair_lock_unlock(&gWAIRevokedLock);
+
+    if (snapshot) {
+        NSString *path = waimmortal_revokedStorePath();
+        if (path.length) {
+            dispatch_async(waimmortal_revokedPersistQueue(), ^{
+                NSString *dir = [path stringByDeletingLastPathComponent];
+                [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+                [snapshot writeToFile:path atomically:YES];
+            });
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            waimmortal_refreshTrackedMessageCells();
+        });
+    }
+}
+
+static NSHashTable<UIView *> *waimmortal_trackedMessageCells(void) {
+    if (!gWAITrackedMessageCells) gWAITrackedMessageCells = [NSHashTable weakObjectsHashTable];
+    return gWAITrackedMessageCells;
+}
+
+static BOOL waimmortal_cellHasRevokedMessage(UIView *target) {
+    waimmortal_ensureRevokedLoaded();
+    if (atomic_load(&gWAIRevokedCount) == 0 || !target) return NO;
+    id cellData = waimmortal_safeObjectProperty(target, @selector(cellData));
+    if (cellData) {
+        id messages = waimmortal_safeObjectProperty(cellData, @selector(messages));
+        if ([messages isKindOfClass:[NSArray class]]) {
+            for (id msg in (NSArray *)messages) {
+                if (waimmortal_isMessageRevoked(msg)) return YES;
+            }
+        }
+        id single = waimmortal_safeObjectProperty(cellData, @selector(message));
+        if (single && waimmortal_isMessageRevoked(single)) return YES;
+    }
+    id focused = waimmortal_safeObjectProperty(target, @selector(focusedMessage));
+    if (focused && waimmortal_isMessageRevoked(focused)) return YES;
+    return NO;
+}
+
+static UIView *waimmortal_resolveRevokedBadgeTarget(UIView *view) {
+    if (!view) return nil;
+    if ([view isKindOfClass:[UITableViewCell class]]) return view;
+    id parentCell = waimmortal_safeObjectProperty(view, @selector(parentTableViewCell));
+    if ([parentCell isKindOfClass:[UITableViewCell class]]) return (UIView *)parentCell;
+    UIView *sup = view.superview;
+    while (sup) {
+        if ([sup isKindOfClass:[UITableViewCell class]]) return sup;
+        sup = sup.superview;
+    }
+    return view;
+}
+
+static UIView *waimmortal_badgeHostForTarget(UIView *target) {
+    if ([target isKindOfClass:[UITableViewCell class]]) {
+        return ((UITableViewCell *)target).contentView ?: target;
+    }
+    return target;
+}
+
+static void waimmortal_hideRevokedBadgeOnView(UIView *view) {
+    if (!view || ![NSThread isMainThread]) return;
+    UIView *target = waimmortal_resolveRevokedBadgeTarget(view);
+    UIView *host = waimmortal_badgeHostForTarget(target);
+    UIView *badge = [host viewWithTag:kWAIRevokedBadgeTag];
+    if (badge) badge.hidden = YES;
+}
+
+static UIView *waimmortal_createRevokedBadgeView(void) {
+    UIView *pill = [[UIView alloc] initWithFrame:CGRectZero];
+    pill.tag = kWAIRevokedBadgeTag;
+    pill.userInteractionEnabled = NO;
+    pill.isAccessibilityElement = NO;
+    pill.backgroundColor = [UIColor colorWithRed:0.78 green:0.16 blue:0.18 alpha:0.90];
+    pill.layer.cornerRadius = 9.0;
+    pill.layer.masksToBounds = YES;
+
+    CGFloat x = 6.0;
+    if (@available(iOS 13.0, *)) {
+        UIImage *img = [UIImage systemImageNamed:@"trash.fill"];
+        if (img) {
+            UIImageView *iv = [[UIImageView alloc] initWithImage:img];
+            iv.tintColor = [UIColor whiteColor];
+            iv.contentMode = UIViewContentModeScaleAspectFit;
+            iv.frame = CGRectMake(x, 4.0, 10.0, 10.0);
+            [pill addSubview:iv];
+            x += 13.0;
+        }
+    }
+
+    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    lbl.text = @"Deleted";
+    lbl.font = [UIFont systemFontOfSize:10.0 weight:UIFontWeightSemibold];
+    lbl.textColor = [UIColor whiteColor];
+    [lbl sizeToFit];
+    CGFloat lblW = ceil(lbl.bounds.size.width);
+    CGFloat lblH = ceil(lbl.bounds.size.height);
+    lbl.frame = CGRectMake(x, floor((18.0 - lblH) / 2.0), lblW, lblH);
+    [pill addSubview:lbl];
+
+    pill.frame = CGRectMake(0.0, 0.0, x + lblW + 6.0, 18.0);
+    return pill;
+}
+
+static void waimmortal_updateRevokedBadgeForView(UIView *view) {
+    if (!view || ![NSThread isMainThread]) return;
+    UIView *target = waimmortal_resolveRevokedBadgeTarget(view);
+    if (!target) return;
+    [waimmortal_trackedMessageCells() addObject:target];
+
+    UIView *host = waimmortal_badgeHostForTarget(target);
+    if (!host) return;
+    BOOL shouldShow = [WAImmortalSettings sharedSettings].antiRevoke && waimmortal_cellHasRevokedMessage(target);
+    UIView *badge = [host viewWithTag:kWAIRevokedBadgeTag];
+    if (!shouldShow) {
+        if (badge) badge.hidden = YES;
+        return;
+    }
+    if (!badge) {
+        badge = waimmortal_createRevokedBadgeView();
+        [host addSubview:badge];
+    }
+    badge.hidden = NO;
+
+    CGRect hostBounds = host.bounds;
+    if (CGRectIsEmpty(hostBounds)) return;
+
+    UIView *bubbleRef = nil;
+    id container = [target isKindOfClass:[UITableViewCell class]]
+        ? waimmortal_safeObjectProperty(target, @selector(containerView))
+        : target;
+    if ([container isKindOfClass:[UIView class]]) {
+        id bg = waimmortal_safeObjectProperty(container, @selector(backgroundBubbleView));
+        if ([bg isKindOfClass:[UIView class]] && !CGRectIsEmpty(((UIView *)bg).bounds)) {
+            bubbleRef = (UIView *)bg;
+        } else if (!CGRectIsEmpty(((UIView *)container).bounds)) {
+            bubbleRef = (UIView *)container;
+        }
+    }
+
+    CGRect bubbleRect = bubbleRef ? [bubbleRef convertRect:bubbleRef.bounds toView:host] : hostBounds;
+    if (CGRectIsEmpty(bubbleRect)) bubbleRect = hostBounds;
+
+    CGFloat bw = badge.bounds.size.width;
+    CGFloat bh = badge.bounds.size.height;
+    BOOL isRTL = ([UIView userInterfaceLayoutDirectionForSemanticContentAttribute:host.semanticContentAttribute] == UIUserInterfaceLayoutDirectionRightToLeft);
+
+    CGFloat bx, by;
+    if (!isRTL) {
+        if (CGRectGetMaxX(bubbleRect) + 6.0 + bw <= CGRectGetWidth(hostBounds) - 8.0) {
+            bx = CGRectGetMaxX(bubbleRect) + 6.0;
+            by = MAX(2.0, MIN(CGRectGetHeight(hostBounds) - bh - 2.0, CGRectGetMaxY(bubbleRect) - bh - 2.0));
+        } else {
+            bx = MAX(4.0, CGRectGetMaxX(bubbleRect) - bw - 6.0);
+            by = MAX(2.0, CGRectGetMinY(bubbleRect) + 4.0);
+        }
+    } else {
+        if (CGRectGetMinX(bubbleRect) - 6.0 - bw >= 8.0) {
+            bx = CGRectGetMinX(bubbleRect) - 6.0 - bw;
+            by = MAX(2.0, MIN(CGRectGetHeight(hostBounds) - bh - 2.0, CGRectGetMaxY(bubbleRect) - bh - 2.0));
+        } else {
+            bx = MIN(CGRectGetWidth(hostBounds) - bw - 4.0, CGRectGetMinX(bubbleRect) + 6.0);
+            by = MAX(2.0, CGRectGetMinY(bubbleRect) + 4.0);
+        }
+    }
+
+    badge.frame = CGRectMake(floor(bx), floor(by), bw, bh);
+    [host bringSubviewToFront:badge];
+}
+
+static void waimmortal_refreshTrackedMessageCells(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ waimmortal_refreshTrackedMessageCells(); });
+        return;
+    }
+    for (UIView *cell in waimmortal_trackedMessageCells().allObjects) {
+        waimmortal_updateRevokedBadgeForView(cell);
+    }
+}
+
+@interface WAMessageBubbleTableViewCell : UITableViewCell
+@end
+
+@interface WAMessageContainerView : UIView
+@end
+
+%hook WAMessageBubbleTableViewCell
+
+- (void)layoutSubviews {
+    %orig;
+    waimmortal_updateRevokedBadgeForView(self);
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window) {
+        waimmortal_updateRevokedBadgeForView(self);
+    }
+}
+
+- (void)prepareForReuse {
+    waimmortal_hideRevokedBadgeOnView(self);
+    %orig;
+}
+
+%end
+
+%hook WAMessageContainerView
+
+- (void)setCellData:(id)cellData bindingProps:(id)props alwaysHighlighted:(BOOL)highlighted highlightedWords:(id)words {
+    %orig(cellData, props, highlighted, words);
+    waimmortal_updateRevokedBadgeForView(self);
+}
+
+- (void)updateContainerViewWithCellData:(id)cellData bindingProps:(id)props {
+    %orig(cellData, props);
+    waimmortal_updateRevokedBadgeForView(self);
+}
+
+- (void)layoutSubviews {
+    %orig;
+    waimmortal_updateRevokedBadgeForView(self);
+}
+
+- (void)prepareForReuse {
+    waimmortal_hideRevokedBadgeOnView(self);
+    %orig;
+}
+
+%end
+
 %hook WAChatStorage
 
 - (void)revokeIncomingMessage:(WAMessage *)message updatedStanzaID:(id)arg2 outOfOrder:(BOOL)arg3 revokeDate:(NSDate *)date deferAction:(id)arg5 {
@@ -930,20 +1189,11 @@ static void waimmortal_handleOutgoingMessageSent(id msg, id sender) {
         return;
     }
     @try {
-        if (message && [message respondsToSelector:@selector(isFromMe)] && [[message valueForKey:@"isFromMe"] boolValue]) {
+        if (waimmortal_isFromMeMessage(message)) {
             %orig(message, arg2, arg3, date, arg5);
             return;
         }
-        if (message && [message respondsToSelector:@selector(setText:)]) {
-            NSString *current = [message respondsToSelector:@selector(text)] ? [message text] : @"";
-            if ([current isKindOfClass:[NSString class]] && current.length > 0) {
-                if (![current containsString:@"🗑️ [Revoked]"]) {
-                    [message setText:[NSString stringWithFormat:@"🗑️ [Revoked] %@", current]];
-                }
-            } else {
-                [message setText:@"🗑️ [Revoked]"];
-            }
-        }
+        waimmortal_markMessageRevoked(message);
     } @catch (NSException *e) {}
     return; // Prevent deletion from chat database
 }
@@ -1069,19 +1319,10 @@ static void waimmortal_invokeDeleteExpiredCompletion(id completion) {
                                      pollAddOptionRevoke:(id)pollAddOptionRevoke {
     if ([WAImmortalSettings sharedSettings].antiRevoke && messageToRevoke) {
         @try {
-            if ([messageToRevoke respondsToSelector:@selector(isFromMe)] && [[messageToRevoke valueForKey:@"isFromMe"] boolValue]) {
+            if (waimmortal_isFromMeMessage(messageToRevoke)) {
                 return %orig;
             }
-            if ([messageToRevoke respondsToSelector:@selector(setText:)]) {
-                NSString *current = [messageToRevoke respondsToSelector:@selector(text)] ? [messageToRevoke text] : @"";
-                if (current && current.length > 0) {
-                    if (![current containsString:@"🗑️ [Revoked]"]) {
-                        [messageToRevoke setText:[NSString stringWithFormat:@"🗑️ [Revoked] %@", current]];
-                    }
-                } else {
-                    [messageToRevoke setText:@"🗑️ [Revoked]"];
-                }
-            }
+            waimmortal_markMessageRevoked(messageToRevoke);
         } @catch (NSException *e) {}
         return YES;
     }
@@ -3665,15 +3906,17 @@ static void waimmortal_setChatAccessoryHidden(UIViewController *vc, BOOL hidden)
     }
 }
 
-static void waimmortal_showChatLockOverlay(UIViewController *vc) {
+static void waimmortal_showChatLockOverlayWithMode(UIViewController *vc, BOOL transientCover) {
     UIView *root = vc.viewIfLoaded;
     if (!root) return;
-    // Close the keyboard so typed drafts aren't visible while locked
-    UIResponder *fr = waimmortal_currentFirstResponder();
-    if (fr && fr != vc && [fr conformsToProtocol:@protocol(UITextInput)]) {
-        [fr resignFirstResponder];
+    if (!transientCover) {
+        // Close the keyboard so typed drafts aren't visible while locked
+        UIResponder *fr = waimmortal_currentFirstResponder();
+        if (fr && fr != vc && [fr conformsToProtocol:@protocol(UITextInput)]) {
+            [fr resignFirstResponder];
+        }
+        waimmortal_setChatAccessoryHidden(vc, YES);
     }
-    waimmortal_setChatAccessoryHidden(vc, YES);
 
     UIView *existing = [root viewWithTag:kWAIChatLockOverlayTag];
     if (existing) {
@@ -3682,10 +3925,18 @@ static void waimmortal_showChatLockOverlay(UIViewController *vc) {
         return;
     }
 
+    // Use a near-opaque dark backing beneath the blur so app-switcher snapshots never leak chat content
+    // even when iOS skips rendering backdrop blur passes during snapshotting.
+    UIView *overlay = [[UIView alloc] initWithFrame:root.bounds];
+    overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    overlay.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.95];
+    overlay.accessibilityViewIsModal = YES;
+    overlay.tag = kWAIChatLockOverlayTag;
+
     UIVisualEffectView *blurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]];
-    blurView.frame = root.bounds;
+    blurView.frame = overlay.bounds;
     blurView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    blurView.tag = kWAIChatLockOverlayTag;
+    [overlay addSubview:blurView];
 
     UIImageView *lockIcon = [[UIImageView alloc] initWithFrame:CGRectMake((blurView.bounds.size.width - 64) / 2, blurView.bounds.size.height / 2 - 60, 64, 64)];
     lockIcon.image = [UIImage systemImageNamed:@"lock.shield.fill"];
@@ -3705,10 +3956,14 @@ static void waimmortal_showChatLockOverlay(UIViewController *vc) {
 
     WAImmortalChatLockTapTarget *target = [[WAImmortalChatLockTapTarget alloc] init];
     target.chatVC = vc;
-    objc_setAssociatedObject(blurView, &kWAChatLockTapTargetKey, target, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [blurView addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:target action:@selector(handleTap:)]];
+    objc_setAssociatedObject(overlay, &kWAChatLockTapTargetKey, target, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [overlay addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:target action:@selector(handleTap:)]];
 
-    [root addSubview:blurView];
+    [root addSubview:overlay];
+}
+
+static void waimmortal_showChatLockOverlay(UIViewController *vc) {
+    waimmortal_showChatLockOverlayWithMode(vc, NO);
 }
 
 static void waimmortal_removeChatLockOverlay(UIViewController *vc, BOOL animated) {
@@ -3880,12 +4135,26 @@ static void waimmortal_chatLockDidEnterBackground(UIScene *scene) {
     }
 }
 
+static void waimmortal_chatLockWillResignActive(UIScene *scene) {
+    if (![WAImmortalSettings sharedSettings].lockAllChats) return;
+    for (UIViewController *vc in waimmortal_visibleChatVCs().allObjects) {
+        UIWindow *window = vc.viewIfLoaded.window;
+        if (window && (!scene || window.windowScene == scene)) {
+            // Cover visually for app-switcher previews without invalidating auth (Face ID also resigns active).
+            waimmortal_showChatLockOverlayWithMode(vc, YES);
+        }
+    }
+}
+
 static void waimmortal_chatLockDidBecomeActive(UIScene *scene) {
     if (![WAImmortalSettings sharedSettings].lockAllChats) return;
     for (UIViewController *vc in waimmortal_visibleChatVCs().allObjects) {
         UIWindow *window = vc.viewIfLoaded.window;
-        if (window && (!scene || window.windowScene == scene) && waimmortal_chatNeedsUnlock(vc)) {
+        if (!window || (scene && window.windowScene != scene)) continue;
+        if (waimmortal_chatNeedsUnlock(vc)) {
             waimmortal_authenticateChat(vc);
+        } else {
+            waimmortal_removeChatLockOverlay(vc, NO);
         }
     }
 }
@@ -3911,15 +4180,48 @@ static void waimmortal_chatLockSettingsChanged(void) {
 // -------------------------------------------------------------
 // 10b. Call Confirm / Call Guard
 // -------------------------------------------------------------
-// WhatsApp has several outgoing-call entry points that can call each other. After the user confirms,
-// synchronous nested entry points pass straight through instead of asking again.
+// WhatsApp has several outgoing-call entry points that can call each other, sometimes across queues.
+// After the user confirms, both synchronous nested calls and async queue-hopped follow-ups of the same
+// call kind pass straight through for a brief grace window instead of asking twice.
 static __thread int tWAICallBypassDepth = 0;
+static os_unfair_lock gWAICallBypassLock = OS_UNFAIR_LOCK_INIT;
+static uint64_t gWAICallBypassUntilNs = 0;
+static uint32_t gWAICallBypassKind = 0;
+static const uint64_t kWAICallBypassGraceNs = 1500000000ULL;
 static __weak UIAlertController *gWAICallPrompt;
 static atomic_bool gWAIAppIsActive;
+
+static uint32_t waimmortal_callBypassKind(BOOL isVideo, BOOL isGroup) {
+    return (isVideo ? 1U : 0U) | (isGroup ? 2U : 0U);
+}
+
+static void waimmortal_armCallBypassWindow(BOOL isVideo, BOOL isGroup) {
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    os_unfair_lock_lock(&gWAICallBypassLock);
+    gWAICallBypassUntilNs = now + kWAICallBypassGraceNs;
+    gWAICallBypassKind = waimmortal_callBypassKind(isVideo, isGroup);
+    os_unfair_lock_unlock(&gWAICallBypassLock);
+}
+
+static void waimmortal_clearCallBypassWindow(void) {
+    os_unfair_lock_lock(&gWAICallBypassLock);
+    gWAICallBypassUntilNs = 0;
+    os_unfair_lock_unlock(&gWAICallBypassLock);
+}
+
+static BOOL waimmortal_isInsideCallBypassWindow(BOOL isVideo, BOOL isGroup) {
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    uint32_t kind = waimmortal_callBypassKind(isVideo, isGroup);
+    os_unfair_lock_lock(&gWAICallBypassLock);
+    BOOL active = (gWAICallBypassUntilNs != 0 && now < gWAICallBypassUntilNs && gWAICallBypassKind == kind);
+    os_unfair_lock_unlock(&gWAICallBypassLock);
+    return active;
+}
 
 static BOOL waimmortal_interceptOutgoingCall(BOOL isVideo, BOOL isGroup, void (^proceed)(void), void (^cancel)(void)) {
     if (![WAImmortalSettings sharedSettings].callConfirm) return NO;
     if (tWAICallBypassDepth > 0) return NO;
+    if (waimmortal_isInsideCallBypassWindow(isVideo, isGroup)) return NO;
     // Calls started from CallKit / Siri / Recents while WhatsApp isn't in front were already chosen deliberately
     if (!atomic_load(&gWAIAppIsActive)) return NO;
 
@@ -3937,12 +4239,14 @@ static BOOL waimmortal_interceptOutgoingCall(BOOL isVideo, BOOL isGroup, void (^
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"Call" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
             gWAICallPrompt = nil;
+            waimmortal_armCallBypassWindow(isVideo, isGroup);
             tWAICallBypassDepth++;
             @try { proceedCopy(); }
             @finally { tWAICallBypassDepth--; }
         }]];
         [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
             gWAICallPrompt = nil;
+            waimmortal_clearCallBypassWindow();
             if (cancel) cancel();
         }]];
         gWAICallPrompt = alert;
@@ -4069,140 +4373,8 @@ static void (^waimmortal_makeCallCancelBlock(id completion))(void) {
 %end
 
 // -------------------------------------------------------------
-// 11. Dynamic Symbol Hooks for SharedModules / Global Scope
+// 11. View-Once Count Type-Safe Hooks & Constructor (core runtime in WAVersionRuntime.h)
 // -------------------------------------------------------------
-static NSDate * (*_orig_WADeprecatedPlatformCutOffDate)(void);
-static NSDate * (*_orig_WAAppExpirationDate)(void);
-static BOOL (*_orig_WAIsAfterDeprecatedPlatformCutoffDate)(void);
-static NSString * (*_orig_WASystemVersion)(void);
-static NSString * (*_orig_WASystemVersionFromOSVersion)(NSOperatingSystemVersion);
-static NSString * (*_orig_WABuildHTTPUserAgentString)(void);
-static BOOL (*_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded)(id);
-static BOOL (*_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion)(id, void (^)(void), id);
-static NSDate *_new_FarFutureDate(void) {
-    return [NSDate distantFuture];
-}
-
-static BOOL _new_ReturnNO(void) {
-    return NO;
-}
-
-static NSString *_new_WASystemVersion(void) {
-    waimmortal_initSpoofConfig();
-    if (!gShouldSpoofNetwork && _orig_WASystemVersion) {
-        return _orig_WASystemVersion();
-    }
-    return gNetworkOSVersion;
-}
-
-static NSString *_new_WASystemVersionFromOSVersion(NSOperatingSystemVersion version) {
-    waimmortal_initSpoofConfig();
-    if (gShouldSpoofNetwork && gNetworkOSVersion.length > 0) {
-        BOOL matchesReal = (version.majorVersion == gRealMajor &&
-                            version.minorVersion == gRealMinor &&
-                            version.patchVersion == gRealPatch);
-        if (matchesReal) {
-            return gNetworkOSVersion;
-        }
-    }
-    if (_orig_WASystemVersionFromOSVersion) {
-        return _orig_WASystemVersionFromOSVersion(version);
-    }
-    if (version.patchVersion > 0) {
-        return [NSString stringWithFormat:@"%ld.%ld.%ld",
-                (long)version.majorVersion, (long)version.minorVersion, (long)version.patchVersion];
-    }
-    return [NSString stringWithFormat:@"%ld.%ld",
-            (long)version.majorVersion, (long)version.minorVersion];
-}
-
-static NSString *_new_WABuildHTTPUserAgentString(void) {
-    NSString *ua = _orig_WABuildHTTPUserAgentString ? _orig_WABuildHTTPUserAgentString() : nil;
-    return waimmortal_rewriteUserAgentString(ua);
-}
-
-static BOOL _new_PresentDeviceNotSupported(id arg0) {
-    return NO;
-}
-
-static BOOL _new_PresentJailbrokenNotSupported(id arg0, void (^completion)(void), id arg2) {
-    return NO;
-}
-
-static void waimmortal_installClientPayloadHooks(void) {
-    if (!gShouldSpoofNetwork || !gNetworkOSVersion.length || !gNetworkOSBuild.length) return;
-    Class cls = NSClassFromString(@"WAPBClientPayload_UserAgent");
-    if (!cls) return;
-
-    NSArray<NSString *> *fields = @[@"osVersion", @"osBuildNumber"];
-    NSArray<NSString *> *setters = @[@"setOsVersion:", @"setOsBuildNumber:"];
-    NSArray<NSString *> *values = @[gNetworkOSVersion, gNetworkOSBuild];
-
-    for (NSUInteger i = 0; i < fields.count; i++) {
-        NSString *field = fields[i];
-        objc_property_t prop = class_getProperty(cls, field.UTF8String);
-        const char *attrs = prop ? property_getAttributes(prop) : NULL;
-        if (!attrs || !strstr(attrs, "T@\"NSString\"")) continue;
-
-        SEL setter = NSSelectorFromString(setters[i]);
-        Method sm = waimmortal_resolveInstanceMethod(cls, setter);
-        SEL getter = NSSelectorFromString(field);
-        Method gm = waimmortal_resolveInstanceMethod(cls, getter);
-
-        if (!sm || !gm || method_getNumberOfArguments(sm) != 3 || method_getNumberOfArguments(gm) != 2) continue;
-        char sRet[16] = {0}, sArg[16] = {0}, gRet[16] = {0};
-        method_getReturnType(sm, sRet, sizeof(sRet));
-        method_getArgumentType(sm, 2, sArg, sizeof(sArg));
-        method_getReturnType(gm, gRet, sizeof(gRet));
-        if (sRet[0] != 'v' || sArg[0] != '@' || gRet[0] != '@') continue;
-
-        NSString *rep = values[i];
-        IMP origSet = method_getImplementation(sm);
-        IMP hookSet = imp_implementationWithBlock(^(id receiver, id val) {
-            ((void(*)(id, SEL, id))origSet)(receiver, setter, rep);
-        });
-        class_replaceMethod(cls, setter, hookSet, method_getTypeEncoding(sm));
-
-        IMP origGet = method_getImplementation(gm);
-        IMP hookGet = imp_implementationWithBlock(^id(id receiver) {
-            (void)((id(*)(id, SEL))origGet)(receiver, getter);
-            return rep;
-        });
-        class_replaceMethod(cls, getter, hookGet, method_getTypeEncoding(gm));
-        NSLog(@"[WAImmortal] Hooked WAPBClientPayload_UserAgent.%@", field);
-    }
-}
-
-static BOOL _new_DisableOpticCallCameraOnLegacyIOS(id receiver, SEL _cmd) {
-    return NO;
-}
-
-// WhatsApp 26.x's Swift WACameraOptic / OpticImageSourceSupport pipeline relies on iOS 17's
-// AVCaptureDeviceRotationCoordinator. On iOS 15-16 its fallback ImageSource rotation flips the
-// front camera vertically on video calls, so keep video calls on WACallOCVideoCaptureView.
-static void waimmortal_installLegacyCallCameraFix(void) {
-    waimmortal_initSpoofConfig();
-    if (gRealMajor <= 0 || gRealMajor >= 17) return;
-
-    Class cls = NSClassFromString(@"WAABProperties");
-    if (!cls) return;
-
-    SEL sel = NSSelectorFromString(@"enable_calling_optic_camera_ios");
-    Method m = waimmortal_resolveInstanceMethod(cls, sel);
-    if (!m || method_getNumberOfArguments(m) != 2) return;
-
-    char retType[16] = {0};
-    method_getReturnType(m, retType, sizeof(retType));
-    if (retType[0] != 'B' && retType[0] != 'c') return;
-
-    class_replaceMethod(cls, sel, (IMP)&_new_DisableOpticCallCameraOnLegacyIOS, method_getTypeEncoding(m));
-    NSLog(@"[WAImmortal] Disabled broken pre-iOS 17 Optic call camera pipeline on iOS %ld", (long)gRealMajor);
-}
-
-static void safelyHookSymbolOnce(const char *name, void *replacement, void **orig, WAHookFnPtr hookFn) {
-    waimmortal_safelyHookSymbol(name, replacement, orig, hookFn, "WAImmortal");
-}
-
 static IMP _orig_WAMessage_viewOnceCount_obj = NULL;
 static id _new_WAMessage_viewOnceCount_obj(id receiver, SEL _cmd) {
     id orig = _orig_WAMessage_viewOnceCount_obj ? ((id (*)(id, SEL))_orig_WAMessage_viewOnceCount_obj)(receiver, _cmd) : nil;
@@ -4303,131 +4475,10 @@ static void waimmortal_installViewOnceCountHooks(void) {
         }
         NSLog(@"[WAImmortal] Initializing v%s suite with dual-layer spoofing...", WAIMMORTAL_VERSION);
 
-        // Load settings & initialize real/spoofed OS config before hooking sysctl/plist
-        waimmortal_initSpoofConfig();
-        waimmortal_prepareSystemVersionSnapshot();
-
-        // Preload SharedModules if available
-        NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
-        NSString *sharedModulesPath = [bundlePath stringByAppendingPathComponent:@"Frameworks/SharedModules.framework/SharedModules"];
-        if (!dlopen([sharedModulesPath UTF8String], RTLD_LAZY)) {
-            NSLog(@"[WAImmortal] SharedModules could not be loaded: %s", dlerror());
-        }
-
+        waimmortal_prepareCoreRuntime("WAImmortal");
         %init;
-        waimmortal_installClientPayloadHooks();
-        waimmortal_installLegacyCallCameraFix();
-        waimmortal_installRegistrationAndIntegrityHooks("WAImmortal");
+        waimmortal_installCoreRuntimeHooks("WAImmortal");
         waimmortal_installViewOnceCountHooks();
-
-        _orig_sysctlbyname = (int (*)(const char *, void *, size_t *, void *, size_t))dlsym(RTLD_NEXT, "sysctlbyname");
-        _orig_sysctl = (int (*)(int *, u_int, void *, size_t *, void *, size_t))dlsym(RTLD_NEXT, "sysctl");
-        _orig_fopen = (FILE *(*)(const char *, const char *))dlsym(RTLD_NEXT, "fopen");
-        _orig_fopen_darwin_extsn = (FILE *(*)(const char *, const char *))dlsym(RTLD_NEXT, "fopen$DARWIN_EXTSN") ?: _orig_fopen;
-        _orig_CFReadStreamCreateWithFile = (CFReadStreamRef (*)(CFAllocatorRef, CFURLRef))dlsym(RTLD_NEXT, "CFReadStreamCreateWithFile");
-        _orig_WABuildHTTPUserAgentString = (NSString *(*)(void))dlsym(RTLD_DEFAULT, "WABuildHTTPUserAgentString");
-        _orig_METAOSGetVersionString = (NSString *(*)(void))dlsym(RTLD_DEFAULT, "METAOSGetVersionString");
-
-#ifdef WAIMMORTAL_JAILED
-        WAHookFnPtr dynMSHook = (WAHookFnPtr)dlsym(RTLD_DEFAULT, "MSHookFunction");
-        if (dynMSHook) {
-            struct waimmortal_rebinding cRebindings[] = {
-                {"sysctlbyname", (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname},
-                {"sysctl", (void *)&_new_sysctl, (void **)&_orig_sysctl},
-                {"fopen", (void *)&_new_fopen, (void **)&_orig_fopen},
-                {"fopen$DARWIN_EXTSN", (void *)&_new_fopen_darwin_extsn, (void **)&_orig_fopen_darwin_extsn},
-                {"CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile},
-                {"WABuildHTTPUserAgentString", (void *)&_new_WABuildHTTPUserAgentString, (void **)&_orig_WABuildHTTPUserAgentString},
-                {"METAOSGetVersionString", (void *)&_new_METAOSGetVersionString, (void **)&_orig_METAOSGetVersionString},
-                {"WADeferredCheckMethodExistsInClass", (void *)&_new_WADeferredCheckMethodExistsInClass, NULL},
-                {"WAGetIsDeviceJailbroken", (void *)&_new_ReturnNO, NULL},
-                {"WADeferredCheckMethodExistsInClassFastCheck", (void *)&_new_ReturnNO, NULL},
-                {"METADeviceAppearsJailbroken", (void *)&_new_ReturnNO, NULL},
-                {"WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, NULL},
-                {"WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, NULL},
-                {"WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL},
-                {"WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL},
-                {"WAAppExpirationDate", (void *)&_new_FarFutureDate, NULL},
-                {"WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, NULL},
-                {"WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, NULL}
-            };
-            waimmortal_rebind_symbols(cRebindings, sizeof(cRebindings) / sizeof(cRebindings[0]));
-            safelyHookSymbolOnce("WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion, dynMSHook);
-            safelyHookSymbolOnce("WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion, dynMSHook);
-            safelyHookSymbolOnce("METAOSGetVersionString", (void *)&_new_METAOSGetVersionString, (void **)&_orig_METAOSGetVersionString, dynMSHook);
-            safelyHookSymbolOnce("WADeferredCheckMethodExistsInClassFastCheck", (void *)&_new_ReturnNO, NULL, dynMSHook);
-            safelyHookSymbolOnce("METADeviceAppearsJailbroken", (void *)&_new_ReturnNO, NULL, dynMSHook);
-            safelyHookSymbolOnce("WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, (void **)&_orig_WADeprecatedPlatformCutOffDate, dynMSHook);
-            safelyHookSymbolOnce("WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, (void **)&_orig_WAIsAfterDeprecatedPlatformCutoffDate, dynMSHook);
-            safelyHookSymbolOnce("WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL, dynMSHook);
-            safelyHookSymbolOnce("WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL, dynMSHook);
-            safelyHookSymbolOnce("WAAppExpirationDate", (void *)&_new_FarFutureDate, (void **)&_orig_WAAppExpirationDate, dynMSHook);
-            safelyHookSymbolOnce("WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, (void **)&_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded, dynMSHook);
-            safelyHookSymbolOnce("WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, (void **)&_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion, dynMSHook);
-        } else {
-            struct waimmortal_rebinding rebindings[] = {
-                {"sysctlbyname", (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname},
-                {"sysctl", (void *)&_new_sysctl, (void **)&_orig_sysctl},
-                {"fopen", (void *)&_new_fopen, (void **)&_orig_fopen},
-                {"fopen$DARWIN_EXTSN", (void *)&_new_fopen_darwin_extsn, (void **)&_orig_fopen_darwin_extsn},
-                {"CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile},
-                {"WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion},
-                {"WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion},
-                {"WABuildHTTPUserAgentString", (void *)&_new_WABuildHTTPUserAgentString, (void **)&_orig_WABuildHTTPUserAgentString},
-                {"METAOSGetVersionString", (void *)&_new_METAOSGetVersionString, (void **)&_orig_METAOSGetVersionString},
-                {"WADeferredCheckMethodExistsInClass", (void *)&_new_WADeferredCheckMethodExistsInClass, NULL},
-                {"WAGetIsDeviceJailbroken", (void *)&_new_ReturnNO, NULL},
-                {"WADeferredCheckMethodExistsInClassFastCheck", (void *)&_new_ReturnNO, NULL},
-                {"METADeviceAppearsJailbroken", (void *)&_new_ReturnNO, NULL},
-                {"WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, (void **)&_orig_WADeprecatedPlatformCutOffDate},
-                {"WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, (void **)&_orig_WAIsAfterDeprecatedPlatformCutoffDate},
-                {"WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL},
-                {"WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL},
-                {"WAAppExpirationDate", (void *)&_new_FarFutureDate, (void **)&_orig_WAAppExpirationDate},
-                {"WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, (void **)&_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded},
-                {"WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, (void **)&_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion}
-            };
-            waimmortal_rebind_symbols(rebindings, sizeof(rebindings) / sizeof(rebindings[0]));
-        }
-#else
-        WAHookFnPtr rootlessHook = (WAHookFnPtr)&MSHookFunction;
-        struct waimmortal_rebinding cRebindings[] = {
-            {"sysctlbyname", (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname},
-            {"sysctl", (void *)&_new_sysctl, (void **)&_orig_sysctl},
-            {"fopen", (void *)&_new_fopen, (void **)&_orig_fopen},
-            {"fopen$DARWIN_EXTSN", (void *)&_new_fopen_darwin_extsn, (void **)&_orig_fopen_darwin_extsn},
-            {"CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile},
-            {"WABuildHTTPUserAgentString", (void *)&_new_WABuildHTTPUserAgentString, (void **)&_orig_WABuildHTTPUserAgentString},
-            {"METAOSGetVersionString", (void *)&_new_METAOSGetVersionString, (void **)&_orig_METAOSGetVersionString},
-            {"WADeferredCheckMethodExistsInClass", (void *)&_new_WADeferredCheckMethodExistsInClass, NULL},
-            {"WAGetIsDeviceJailbroken", (void *)&_new_ReturnNO, NULL},
-            {"WADeferredCheckMethodExistsInClassFastCheck", (void *)&_new_ReturnNO, NULL},
-            {"METADeviceAppearsJailbroken", (void *)&_new_ReturnNO, NULL},
-            {"WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, NULL},
-            {"WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, NULL},
-            {"WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL},
-            {"WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL},
-            {"WAAppExpirationDate", (void *)&_new_FarFutureDate, NULL},
-            {"WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, NULL},
-            {"WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, NULL}
-        };
-        waimmortal_rebind_symbols(cRebindings, sizeof(cRebindings) / sizeof(cRebindings[0]));
-
-        safelyHookSymbolOnce("WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion, rootlessHook);
-        safelyHookSymbolOnce("WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion, rootlessHook);
-        safelyHookSymbolOnce("METAOSGetVersionString", (void *)&_new_METAOSGetVersionString, (void **)&_orig_METAOSGetVersionString, rootlessHook);
-        safelyHookSymbolOnce("WADeferredCheckMethodExistsInClassFastCheck", (void *)&_new_ReturnNO, NULL, rootlessHook);
-        safelyHookSymbolOnce("METADeviceAppearsJailbroken", (void *)&_new_ReturnNO, NULL, rootlessHook);
-        safelyHookSymbolOnce("WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, (void **)&_orig_WADeprecatedPlatformCutOffDate, rootlessHook);
-        safelyHookSymbolOnce("WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, (void **)&_orig_WAIsAfterDeprecatedPlatformCutoffDate, rootlessHook);
-        safelyHookSymbolOnce("WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL, rootlessHook);
-        safelyHookSymbolOnce("WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL, rootlessHook);
-        safelyHookSymbolOnce("WAAppExpirationDate", (void *)&_new_FarFutureDate, (void **)&_orig_WAAppExpirationDate, rootlessHook);
-        safelyHookSymbolOnce("WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, (void **)&_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded, rootlessHook);
-        safelyHookSymbolOnce("WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, (void **)&_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion, rootlessHook);
-#endif
-
-        NSLog(@"[WAImmortal] Active spoof: network=%@ (%@), runtime=%@ (%@)", gNetworkOSVersion, gNetworkOSBuild, gRealVersionStr, gDeviceMachine);
 
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
         NSOperationQueue *mainQueue = [NSOperationQueue mainQueue];
@@ -4437,6 +4488,7 @@ static void waimmortal_installViewOnceCountHooks(void) {
                 waimmortal_updateTabsForController(gActiveTabBarController);
             }
             waimmortal_chatLockSettingsChanged();
+            waimmortal_refreshTrackedMessageCells();
         }];
         [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:mainQueue usingBlock:^(NSNotification * _Nonnull note) {
             atomic_store(&gWAIAppIsActive, NO);
@@ -4444,10 +4496,14 @@ static void waimmortal_installViewOnceCountHooks(void) {
         }];
         [nc addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:mainQueue usingBlock:^(NSNotification * _Nonnull note) {
             atomic_store(&gWAIAppIsActive, NO);
+            waimmortal_chatLockWillResignActive(nil);
         }];
         [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:mainQueue usingBlock:^(NSNotification * _Nonnull note) {
             atomic_store(&gWAIAppIsActive, YES);
             waimmortal_chatLockDidBecomeActive(nil);
+        }];
+        [nc addObserverForName:UISceneWillDeactivateNotification object:nil queue:mainQueue usingBlock:^(NSNotification *note) {
+            waimmortal_chatLockWillResignActive(note.object);
         }];
         [nc addObserverForName:UISceneDidEnterBackgroundNotification object:nil queue:mainQueue usingBlock:^(NSNotification *note) {
             waimmortal_chatLockDidEnterBackground(note.object);

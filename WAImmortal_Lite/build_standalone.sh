@@ -24,6 +24,8 @@ COMMON_FLAGS=(
     -shared
     -fobjc-arc
     -O2
+    -Wall
+    -fvisibility=hidden
     -DWAIMMORTAL_JAILED=1
     -I"$FULL_DIR/jailed_include"
     -I"$FULL_DIR"

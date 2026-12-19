@@ -23,6 +23,8 @@ COMMON_FLAGS=(
     -shared
     -fobjc-arc
     -O2
+    -Wall
+    -fvisibility=hidden
     -DWAIMMORTAL_JAILED=1
     -I"$SCRIPT_DIR/jailed_include"
     -I"$SCRIPT_DIR"

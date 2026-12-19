@@ -1,6 +1,7 @@
 #import "Settings.h"
 #import "WAImmortalShared.h"
 #import <LocalAuthentication/LocalAuthentication.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 // Settings live in their own preferences domain inside WhatsApp's container
@@ -73,8 +74,8 @@ static void waimmortal_migrateLegacySettings(void) {
     self.sendHaptics = [self boolForKey:@"sendHaptics" defaults:defaults defaultVal:YES];
     self.statusDownloader = [self boolForKey:@"statusDownloader" defaults:defaults defaultVal:YES];
     self.callConfirm = [self boolForKey:@"callConfirm" defaults:defaults defaultVal:YES];
-    self.unlimitedPinnedChats = [self boolForKey:@"unlimitedPinnedChats" defaults:defaults defaultVal:YES];
-    self.bypassForwardLimit = [self boolForKey:@"bypassForwardLimit" defaults:defaults defaultVal:YES];
+    self.unlimitedPinnedChats = [self boolForKey:@"unlimitedPinnedChats" defaults:defaults defaultVal:NO];
+    self.bypassForwardLimit = [self boolForKey:@"bypassForwardLimit" defaults:defaults defaultVal:NO];
     self.voiceNoteExporter = [self boolForKey:@"voiceNoteExporter" defaults:defaults defaultVal:YES];
     self.lockAllChats = [self boolForKey:@"lockAllChats" defaults:defaults defaultVal:NO];
     self.archivedChatsPosition = [self integerForKey:@"archivedChatsPosition" defaults:defaults defaultVal:0];
@@ -259,7 +260,7 @@ NSString *waimmortal_biometryName(void) {
                 break;
             case 4:
                 cell.textLabel.text = @"Message Anti-Revoke";
-                cell.detailTextLabel.text = @"Keep messages deleted by sender (marked with 🗑️)";
+                cell.detailTextLabel.text = @"Keep messages deleted by sender (shows Deleted badge)";
                 cell.accessoryView = [self makeToggleWithTag:104 isOn:s.antiRevoke];
                 break;
             case 5:
@@ -283,12 +284,12 @@ NSString *waimmortal_biometryName(void) {
                 break;
             case 1:
                 cell.textLabel.text = @"Unlimited Pinned Chats";
-                cell.detailTextLabel.text = @"Bypass WhatsApp's 3-chat pin limit";
+                cell.detailTextLabel.text = @"Bypass local 3-chat pin limit (server limits may still apply)";
                 cell.accessoryView = [self makeToggleWithTag:401 isOn:s.unlimitedPinnedChats];
                 break;
             case 2:
                 cell.textLabel.text = @"Bypass Forward Limit";
-                cell.detailTextLabel.text = @"Forward messages to more than 5 chats simultaneously";
+                cell.detailTextLabel.text = @"Bypass local 5-chat forward limit (server limits may still apply)";
                 cell.accessoryView = [self makeToggleWithTag:402 isOn:s.bypassForwardLimit];
                 break;
             case 3:
@@ -452,6 +453,16 @@ NSString *waimmortal_biometryName(void) {
     s.spoofProfile = sender.selectedSegmentIndex;
     [s saveSettings];
     [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil];
+
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Restart Required"
+                                                                   message:@"Spoof Profile changes apply after WhatsApp restarts. Restart WhatsApp now?"
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Later" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Restart Now" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        [s saveSettings];
+        exit(0);
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)archivedPositionChanged:(UISegmentedControl *)sender {

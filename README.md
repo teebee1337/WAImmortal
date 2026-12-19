@@ -30,7 +30,7 @@ Only what WhatsApp reports to its servers (`WASystemVersion`, `WASystemVersionFr
 
 - iPhone 6s / 7 / SE 1 / iPod touch 7 (`iPhone8,*`, `iPhone9,*`, `iPod9,*`, `iPad5,*`) -> `iOS 15.8.8` (`19H422`)
 - iPhone 8 / X / iPad 5 / iPad Pro 1st gen (`iPhone10,*`, `iPad6,*`) -> `iOS 16.7.16` (`20H392`)
-- iPad 6 / iPad Pro 2nd gen (`iPad7,1` to `iPad7,6`) -> `iPadOS 17.7.10` (`21H450`)
+- iPad 6 / iPad Pro 2nd gen (`iPad7,1` to `iPad7,6`) -> `iPadOS 17.7.11` (`21H461`)
 - iPhone XS / XR / iPad 7 (`iPhone11,*`, `iPad7,11`, `iPad7,12`) -> `iOS 18.7.12` (`22H390`)
 - iPad 8 / iPad Air 3 / iPad mini 5 / iPad Pro 2018 (`iPad8,1` to `iPad8,8`, `iPad11,*`) -> `iPadOS 26.7.4` (`23H226`)
 - iPhone 11 / 12 / 13 / 14 / 15+ series & 2020+ iPads (`iPhone12,*`+, `iPad8,9` to `iPad8,12`, `iPad12,*`+) -> `iOS 27.3` (`24C69`)
@@ -65,15 +65,17 @@ make package FINALPACKAGE=1
 # Rootful (iOS 14+, set Architecture: iphoneos-arm in control):
 make package FINALPACKAGE=1 ROOTFUL=1
 
-# Standalone TrollStore / jailed universal dylib:
+# Standalone TrollStore / jailed dylibs (outputs build/WAImmortal.dylib universal + build/WAImmortal_arm64.dylib thin arm64):
 ./build_standalone.sh
 ```
+
+On the [Releases](https://github.com/teebee1337/WAImmortal/releases) page, the universal `build/WAImmortal.dylib` and `build/WAImmortalLite.dylib` outputs are published as `WAImmortal_TrollStore.dylib` and `WAImmortalLite_TrollStore.dylib`.
 
 ### Building your own TrollStore IPA
 
 If you already have WhatsApp installed from the App Store on a TrollStore device, the easiest route is injecting `WAImmortal_TrollStore.dylib` (Full) or `WAImmortalLite_TrollStore.dylib` (Lite) directly with **TrollFools**.
 
-To pack a standalone `.ipa` yourself, start with your own decrypted WhatsApp (or WhatsApp Business) `.ipa` and a `*_TrollStore.dylib` from [Releases](https://github.com/teebee1337/WAImmortal/releases) (or built via `./build_standalone.sh`), then inject it with `cyan`:
+To pack a standalone `.ipa` yourself, start with your own decrypted WhatsApp (or WhatsApp Business) `.ipa` and a `*_TrollStore.dylib` from [Releases](https://github.com/teebee1337/WAImmortal/releases) (or `build/WAImmortal.dylib` / `build/WAImmortalLite.dylib` from `./build_standalone.sh`), then inject it with `cyan`:
 
 ```bash
 cyan -i WhatsApp.ipa -o WhatsApp_WAImmortal.ipa -f WAImmortal_TrollStore.dylib
