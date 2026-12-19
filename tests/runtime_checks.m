@@ -1248,7 +1248,13 @@ static int checkFullFeatures(void) {
     warnBanner.config = warnCfg;
     [win addSubview:warnBanner];
     CHECK(warnBanner.hidden);
-    puts("PASS banner scan survives NSProxy and scalar -config getters while hiding OS update banners");
+    WATestBannerConfig *nfdCfg = [WATestBannerConfig new];
+    nfdCfg.title = [@"iOS güncellemesi gerekli" decomposedStringWithCanonicalMapping];
+    WATestBannerView *nfdBanner = [[WATestBannerView alloc] initWithFrame:CGRectMake(0, 0, 320, 60)];
+    nfdBanner.config = nfdCfg;
+    [win addSubview:nfdBanner];
+    CHECK(nfdBanner.hidden);
+    puts("PASS banner scan survives NSProxy and scalar -config getters while hiding composed and decomposed OS update banners");
     return 0;
 }
 

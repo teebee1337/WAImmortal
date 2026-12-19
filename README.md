@@ -16,7 +16,7 @@ Grab the prebuilt `.deb` (`*_iphoneos-arm64.deb` for rootless iOS 15+, `*_iphone
 - **WAImmortal** (`com.turkbro.waimmortal`): everything in Lite plus in-app settings (`WhatsApp Settings -> WAImmortal Settings`, or shake to open):
   - Anti-View-Once (with direct photo/video/audio save and screenshot support), Ghost Status, Freeze Last Seen, Hide Typing, No Blue Mic on voice notes
   - Manual Blue Ticks (sends read receipts only when you reply) and Anti-Revoke
-  - Call Confirm, Unlimited Pinned Chats, Forward Limit Bypass
+  - Call Confirm, Unlimited Pinned Chats (off by default), Forward Limit Bypass (off by default)
   - Status Downloader (saves original media files), Voice Note Exporter, Biometric Chat Lock (Face ID / Touch ID)
   - Hide Meta AI floating button, hide Updates (Status & Channels) or Communities tabs, move or hide Archived chats, optional Shake to Open settings
 

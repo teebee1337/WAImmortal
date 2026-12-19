@@ -841,6 +841,7 @@ static NSMutableOrderedSet<NSString *> *gWAIRevokedKeys = nil;
 static atomic_size_t gWAIRevokedCount = 0;
 static const NSUInteger kWAIMaxRevokedKeys = 5000;
 static const NSInteger kWAIRevokedBadgeTag = 88412;
+static char kWAIRevokedBadgeKey;
 static NSHashTable<UIView *> *gWAITrackedMessageCells = nil;
 
 static NSString *waimmortal_revokedStorePath(void) {
@@ -1010,11 +1011,16 @@ static UIView *waimmortal_badgeHostForTarget(UIView *target) {
     return target;
 }
 
+static UIView *waimmortal_cachedRevokedBadge(UIView *host) {
+    if (!host) return nil;
+    return objc_getAssociatedObject(host, &kWAIRevokedBadgeKey);
+}
+
 static void waimmortal_hideRevokedBadgeOnView(UIView *view) {
     if (!view || ![NSThread isMainThread]) return;
     UIView *target = waimmortal_resolveRevokedBadgeTarget(view);
     UIView *host = waimmortal_badgeHostForTarget(target);
-    UIView *badge = [host viewWithTag:kWAIRevokedBadgeTag];
+    UIView *badge = waimmortal_cachedRevokedBadge(host);
     if (badge) badge.hidden = YES;
 }
 
@@ -1058,18 +1064,35 @@ static void waimmortal_updateRevokedBadgeForView(UIView *view) {
     if (!view || ![NSThread isMainThread]) return;
     UIView *target = waimmortal_resolveRevokedBadgeTarget(view);
     if (!target) return;
-    [waimmortal_trackedMessageCells() addObject:target];
 
     UIView *host = waimmortal_badgeHostForTarget(target);
     if (!host) return;
-    BOOL shouldShow = [WAImmortalSettings sharedSettings].antiRevoke && waimmortal_cellHasRevokedMessage(target);
-    UIView *badge = [host viewWithTag:kWAIRevokedBadgeTag];
-    if (!shouldShow) {
+    UIView *badge = waimmortal_cachedRevokedBadge(host);
+
+    BOOL antiRevokeOn = [WAImmortalSettings sharedSettings].antiRevoke;
+    if (!antiRevokeOn) {
+        if (badge) badge.hidden = YES;
+        return;
+    }
+
+    waimmortal_ensureRevokedLoaded();
+    if (atomic_load(&gWAIRevokedCount) == 0) {
+        if (badge) badge.hidden = YES;
+        if (target == view) {
+            [waimmortal_trackedMessageCells() addObject:target];
+        }
+        return;
+    }
+
+    [waimmortal_trackedMessageCells() addObject:target];
+
+    if (!waimmortal_cellHasRevokedMessage(target)) {
         if (badge) badge.hidden = YES;
         return;
     }
     if (!badge) {
         badge = waimmortal_createRevokedBadgeView();
+        objc_setAssociatedObject(host, &kWAIRevokedBadgeKey, badge, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [host addSubview:badge];
     }
     badge.hidden = NO;
@@ -1171,7 +1194,9 @@ static void waimmortal_refreshTrackedMessageCells(void) {
 
 - (void)layoutSubviews {
     %orig;
-    waimmortal_updateRevokedBadgeForView(self);
+    if (waimmortal_resolveRevokedBadgeTarget(self) == self) {
+        waimmortal_updateRevokedBadgeForView(self);
+    }
 }
 
 - (void)prepareForReuse {

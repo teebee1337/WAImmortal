@@ -40,7 +40,8 @@ static NSCache<NSString *, NSNumber *> *waimmortal_osWarningTextCache(void) {
     return cache;
 }
 
-static BOOL waimmortal_textIsOSUpdateWarningUncached(NSString *text) {
+static BOOL waimmortal_textIsOSUpdateWarningUncached(NSString *rawText) {
+    NSString *text = rawText.precomposedStringWithCanonicalMapping ?: rawText;
     if (waimmortal_containsLiteralCI(text, @"iOS update required") ||
         waimmortal_containsLiteralCI(text, @"Update your software to protect your account") ||
         waimmortal_containsLiteralCI(text, @"software to log back in") ||

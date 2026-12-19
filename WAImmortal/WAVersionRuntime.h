@@ -1,6 +1,16 @@
 #pragma once
+#import <UIKit/UIKit.h>
+#import <Foundation/Foundation.h>
+#import <CoreFoundation/CoreFoundation.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 #if __has_feature(ptrauth_calls)
 #include <ptrauth.h>
@@ -138,8 +148,8 @@ static void waimmortal_safelyHookSymbol(const char *name, void *replacement, voi
             return;
         }
     }
-    NSLog(@"[%s] Successfully hooked symbol %s", logTag, name);
     hookFn(sym, replacement, orig);
+    NSLog(@"[%s] Successfully hooked symbol %s", logTag, name);
 }
 
 static Method waimmortal_resolveInstanceMethod(Class cls, SEL sel) {
