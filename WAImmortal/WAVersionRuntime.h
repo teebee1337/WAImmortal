@@ -253,6 +253,18 @@ static void waimmortal_hookUserAgentMethod1(Class targetClass, SEL sel) {
     class_replaceMethod(targetClass, sel, hook, method_getTypeEncoding(m));
 }
 
+static IMP _orig_WASafeModeLogUploaderDependencies_init = NULL;
+
+static id __attribute__((ns_returns_retained)) _new_WASafeModeLogUploaderDependencies_init(
+    __attribute__((ns_consumed)) id receiver, SEL _cmd, id prefs, id curPrefs, id nc, id url,
+    BOOL primary, BOOL multi, BOOL jb) {
+    typedef id __attribute__((ns_returns_retained)) (*WAInitDepsFn)(
+        __attribute__((ns_consumed)) id, SEL, id, id, id, id, BOOL, BOOL, BOOL);
+    WAInitDepsFn orig = (WAInitDepsFn)_orig_WASafeModeLogUploaderDependencies_init;
+    if (!orig) return nil;
+    return orig(receiver, _cmd, prefs, curPrefs, nc, url, primary, multi, NO);
+}
+
 // Closes pre-login registration and Tigon leaks:
 // 1. Suppresses Apple DCAppAttestService registration/session payloads (whose Apple-signed X.509
 //    certificate embeds the real SEP/kernel iOS version on App Store installs) and clears cached keys.
@@ -542,13 +554,9 @@ static void waimmortal_installRegistrationAndIntegrityHooks(const char *logTag) 
                 if (!waimmortal_isBoolEncoding(at[0])) argsValid = NO;
             }
             if (argsValid) {
-                IMP orig = method_getImplementation(ijm);
-                IMP hook = imp_implementationWithBlock(^id(id receiver, id prefs, id curPrefs, id nc, id url,
-                                                           BOOL primary, BOOL multi, BOOL jb) {
-                    return ((id (*)(id, SEL, id, id, id, id, BOOL, BOOL, BOOL))orig)(
-                        receiver, initJbSel, prefs, curPrefs, nc, url, primary, multi, NO);
-                });
-                class_replaceMethod(safeLogCls, initJbSel, hook, method_getTypeEncoding(ijm));
+                _orig_WASafeModeLogUploaderDependencies_init = method_getImplementation(ijm);
+                class_replaceMethod(safeLogCls, initJbSel, (IMP)&_new_WASafeModeLogUploaderDependencies_init,
+                                    method_getTypeEncoding(ijm));
             }
         }
     }
@@ -636,6 +644,9 @@ static NSDictionary *waimmortal_rewriteSystemVersionDict(NSDictionary *dict) {
 
 static NSData *waimmortal_rewriteSystemVersionData(NSData *data, id pathOrURL) {
     if (!data || !waimmortal_isSystemVersionPath(pathOrURL)) return data;
+    if (gSystemVersionSnapshotData) {
+        return [data isKindOfClass:[NSMutableData class]] ? [gSystemVersionSnapshotData mutableCopy] : gSystemVersionSnapshotData;
+    }
     NSPropertyListFormat fmt = NSPropertyListXMLFormat_v1_0;
     id parsed = [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:&fmt error:nil];
     NSDictionary *rewritten = [parsed isKindOfClass:[NSDictionary class]] ? waimmortal_rewriteSystemVersionDict(parsed) : nil;
@@ -676,9 +687,8 @@ static BOOL waimmortal_isSystemVersionCPath(const char *path) {
     while (*p && *t) {
         if (*p == '/') {
             if (*t != '/') return NO;
-            while (*p == '/') {
-                p++;
-                if (p[0] == '.' && p[1] == '/') p += 2;
+            while (*p == '/' || (p[0] == '.' && p[1] == '/')) {
+                p += (*p == '/') ? 1 : 2;
             }
             t++;
             continue;
@@ -879,31 +889,31 @@ static void waimmortal_installCoreRuntimeHooks(const char *logTag) {
     inlineHook = (WAHookFnPtr)&MSHookFunction;
 #endif
 
-    if (inlineHook) {
-        struct waimmortal_rebinding cRebindings[] = {
-            {"sysctlbyname", (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname},
-            {"sysctl", (void *)&_new_sysctl, (void **)&_orig_sysctl},
-            {"fopen", (void *)&_new_fopen, (void **)&_orig_fopen},
-            {"fopen$DARWIN_EXTSN", (void *)&_new_fopen_darwin_extsn, (void **)&_orig_fopen_darwin_extsn},
-            {"CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile},
-            {"WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion},
-            {"WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion},
-            {"WABuildHTTPUserAgentString", (void *)&_new_WABuildHTTPUserAgentString, (void **)&_orig_WABuildHTTPUserAgentString},
-            {"METAOSGetVersionString", (void *)&_new_METAOSGetVersionString, (void **)&_orig_METAOSGetVersionString},
-            {"WADeferredCheckMethodExistsInClass", (void *)&_new_WADeferredCheckMethodExistsInClass, NULL},
-            {"WAGetIsDeviceJailbroken", (void *)&_new_ReturnNO, NULL},
-            {"WADeferredCheckMethodExistsInClassFastCheck", (void *)&_new_ReturnNO, NULL},
-            {"METADeviceAppearsJailbroken", (void *)&_new_ReturnNO, NULL},
-            {"WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, NULL},
-            {"WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, NULL},
-            {"WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL},
-            {"WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL},
-            {"WAAppExpirationDate", (void *)&_new_FarFutureDate, NULL},
-            {"WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, NULL},
-            {"WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, NULL}
-        };
-        waimmortal_rebind_symbols(cRebindings, sizeof(cRebindings) / sizeof(cRebindings[0]));
+    struct waimmortal_rebinding rebindings[] = {
+        {"sysctlbyname", (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname},
+        {"sysctl", (void *)&_new_sysctl, (void **)&_orig_sysctl},
+        {"fopen", (void *)&_new_fopen, (void **)&_orig_fopen},
+        {"fopen$DARWIN_EXTSN", (void *)&_new_fopen_darwin_extsn, (void **)&_orig_fopen_darwin_extsn},
+        {"CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile},
+        {"WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion},
+        {"WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion},
+        {"WABuildHTTPUserAgentString", (void *)&_new_WABuildHTTPUserAgentString, (void **)&_orig_WABuildHTTPUserAgentString},
+        {"METAOSGetVersionString", (void *)&_new_METAOSGetVersionString, (void **)&_orig_METAOSGetVersionString},
+        {"WADeferredCheckMethodExistsInClass", (void *)&_new_WADeferredCheckMethodExistsInClass, NULL},
+        {"WAGetIsDeviceJailbroken", (void *)&_new_ReturnNO, NULL},
+        {"WADeferredCheckMethodExistsInClassFastCheck", (void *)&_new_ReturnNO, NULL},
+        {"METADeviceAppearsJailbroken", (void *)&_new_ReturnNO, NULL},
+        {"WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, inlineHook ? NULL : (void **)&_orig_WADeprecatedPlatformCutOffDate},
+        {"WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, inlineHook ? NULL : (void **)&_orig_WAIsAfterDeprecatedPlatformCutoffDate},
+        {"WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL},
+        {"WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL},
+        {"WAAppExpirationDate", (void *)&_new_FarFutureDate, inlineHook ? NULL : (void **)&_orig_WAAppExpirationDate},
+        {"WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, inlineHook ? NULL : (void **)&_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded},
+        {"WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, inlineHook ? NULL : (void **)&_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion}
+    };
+    waimmortal_rebind_symbols(rebindings, sizeof(rebindings) / sizeof(rebindings[0]));
 
+    if (inlineHook) {
         waimmortal_safelyHookSymbol("WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion, inlineHook, logTag);
         waimmortal_safelyHookSymbol("WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion, inlineHook, logTag);
         waimmortal_safelyHookSymbol("METAOSGetVersionString", (void *)&_new_METAOSGetVersionString, (void **)&_orig_METAOSGetVersionString, inlineHook, logTag);
@@ -916,30 +926,6 @@ static void waimmortal_installCoreRuntimeHooks(const char *logTag) {
         waimmortal_safelyHookSymbol("WAAppExpirationDate", (void *)&_new_FarFutureDate, (void **)&_orig_WAAppExpirationDate, inlineHook, logTag);
         waimmortal_safelyHookSymbol("WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, (void **)&_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded, inlineHook, logTag);
         waimmortal_safelyHookSymbol("WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, (void **)&_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion, inlineHook, logTag);
-    } else {
-        struct waimmortal_rebinding rebindings[] = {
-            {"sysctlbyname", (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname},
-            {"sysctl", (void *)&_new_sysctl, (void **)&_orig_sysctl},
-            {"fopen", (void *)&_new_fopen, (void **)&_orig_fopen},
-            {"fopen$DARWIN_EXTSN", (void *)&_new_fopen_darwin_extsn, (void **)&_orig_fopen_darwin_extsn},
-            {"CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile},
-            {"WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion},
-            {"WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion},
-            {"WABuildHTTPUserAgentString", (void *)&_new_WABuildHTTPUserAgentString, (void **)&_orig_WABuildHTTPUserAgentString},
-            {"METAOSGetVersionString", (void *)&_new_METAOSGetVersionString, (void **)&_orig_METAOSGetVersionString},
-            {"WADeferredCheckMethodExistsInClass", (void *)&_new_WADeferredCheckMethodExistsInClass, NULL},
-            {"WAGetIsDeviceJailbroken", (void *)&_new_ReturnNO, NULL},
-            {"WADeferredCheckMethodExistsInClassFastCheck", (void *)&_new_ReturnNO, NULL},
-            {"METADeviceAppearsJailbroken", (void *)&_new_ReturnNO, NULL},
-            {"WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, (void **)&_orig_WADeprecatedPlatformCutOffDate},
-            {"WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, (void **)&_orig_WAIsAfterDeprecatedPlatformCutoffDate},
-            {"WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL},
-            {"WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL},
-            {"WAAppExpirationDate", (void *)&_new_FarFutureDate, (void **)&_orig_WAAppExpirationDate},
-            {"WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, (void **)&_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded},
-            {"WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, (void **)&_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion}
-        };
-        waimmortal_rebind_symbols(rebindings, sizeof(rebindings) / sizeof(rebindings[0]));
     }
 
     NSLog(@"[%s] Active spoof: network=%@ (%@), runtime=%@ (%@)", logTag, gNetworkOSVersion, gNetworkOSBuild, gRealVersionStr, gDeviceMachine);

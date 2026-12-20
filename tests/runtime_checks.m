@@ -986,7 +986,22 @@ static int checkAntiRevoke(id settings) {
     [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil];
     settleMainQueue();
     CHECK(badge.hidden);
+
+    // A cell first laid out while antiRevoke is OFF must still be tracked so toggling ON badges it immediately.
+    WAMessageBubbleTableViewCell *lateCell = [[WAMessageBubbleTableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"msg2"];
+    lateCell.frame = CGRectMake(0, 0, 320, 64);
+    lateCell.contentView.frame = lateCell.bounds;
+    UIView *lateBubble = [[UIView alloc] initWithFrame:CGRectMake(12, 6, 180, 50)];
+    lateCell.containerView = lateBubble;
+    [lateCell.contentView addSubview:lateBubble];
+    lateCell.cellData = cellData;
+    [lateCell layoutSubviews];
+    CHECK([lateCell.contentView viewWithTag:88412] == nil);
     [settings setValue:@YES forKey:@"antiRevoke"];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil];
+    settleMainQueue();
+    UIView *lateBadge = [lateCell.contentView viewWithTag:88412];
+    CHECK(lateBadge && !lateBadge.hidden);
 
     puts("PASS Anti-Revoke preserves original text and draws non-mutating Deleted badge on cell");
     return 0;
@@ -1063,8 +1078,22 @@ static int checkManualReceipts(id settings) {
 
 @interface WAChatListViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
 @property (nonatomic, strong) UITableView *tableView;
+- (BOOL)shouldShowArchivedChatsRow;
+@end
+@interface WATestCallInfoViewController : UIViewController
+@end
+@implementation WATestCallInfoViewController
+@end
+@interface WATabBarController : UITabBarController
+@end
+@implementation WATabBarController
+@end
+@interface WAStatusUpdatesViewController : UIViewController
+@end
+@implementation WAStatusUpdatesViewController
 @end
 @implementation WAChatListViewController
+- (BOOL)shouldShowArchivedChatsRow { return YES; }
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.tableView = [[UITableView alloc] initWithFrame:CGRectMake(0, 0, 320, 480) style:UITableViewStylePlain];
@@ -1354,16 +1383,43 @@ static int checkFullFeatures(void) {
     [settings setValue:@1 forKey:@"archivedChatsPosition"];
     WAChatListViewController *chatList = [WAChatListViewController new];
     [chatList loadViewIfNeeded];
+    UIView *origFooter = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 32)];
+    origFooter.tag = 55555;
+    chatList.tableView.tableFooterView = origFooter;
     [chatList.tableView reloadData];
     [chatList.tableView layoutIfNeeded];
+    ((void (*)(id, SEL))objc_msgSend)(chatList, NSSelectorFromString(@"waimmortal_updateArchivedFooter"));
     CHECK([chatList tableView:chatList.tableView heightForHeaderInSection:18] == 24.0f);
     CHECK([chatList tableView:chatList.tableView heightForHeaderInSection:19] == 0.0001f);
     CHECK([chatList tableView:chatList.tableView estimatedHeightForHeaderInSection:18] == 24.0f);
     CHECK([chatList tableView:chatList.tableView estimatedHeightForHeaderInSection:22] == 0.0001f);
     CHECK([chatList tableView:chatList.tableView viewForHeaderInSection:18].tag == 77);
     CHECK([chatList tableView:chatList.tableView viewForHeaderInSection:19].tag == 0);
+    // Bottom mode replaces footer with Archived footer (tag 998877); Hidden/Top must restore origFooter.
+    CHECK(chatList.tableView.tableFooterView.tag == 998877);
+    [settings setValue:@2 forKey:@"archivedChatsPosition"];
+    CHECK([chatList tableView:chatList.tableView heightForHeaderInSection:18] == 24.0f);
+    CHECK([chatList tableView:chatList.tableView heightForHeaderInSection:19] == 0.0001f);
+    CHECK([chatList tableView:chatList.tableView estimatedHeightForHeaderInSection:22] == 0.0001f);
+    CHECK([chatList tableView:chatList.tableView viewForHeaderInSection:19].tag == 0);
+    ((void (*)(id, SEL))objc_msgSend)(chatList, NSSelectorFromString(@"waimmortal_updateArchivedFooter"));
+    CHECK(chatList.tableView.tableFooterView == origFooter);
     [settings setValue:@0 forKey:@"archivedChatsPosition"];
-    puts("PASS Archived trailing empty section header suppression works without UITableView recursion");
+    puts("PASS Archived trailing empty section header suppression and footer restore work without UITableView recursion");
+
+    // Pushing a *Call* VC inside the Chats navigation stack must not misclassify Chats as the Calls tab.
+    [settings setValue:@YES forKey:@"hideChannelsTab"];
+    WAChatListViewController *rootChat = [WAChatListViewController new];
+    UINavigationController *chatsNav = [[UINavigationController alloc] initWithRootViewController:rootChat];
+    chatsNav.tabBarItem.title = @"Main";
+    [chatsNav pushViewController:[WATestCallInfoViewController new] animated:NO];
+    WAStatusUpdatesViewController *updatesRoot = [WAStatusUpdatesViewController new];
+    UINavigationController *updatesNav = [[UINavigationController alloc] initWithRootViewController:updatesRoot];
+    WATabBarController *tabs = [WATabBarController new];
+    tabs.viewControllers = @[chatsNav, updatesNav];
+    CHECK(tabs.viewControllers.count == 1 && tabs.viewControllers.firstObject == chatsNav);
+    [settings setValue:@NO forKey:@"hideChannelsTab"];
+    puts("PASS Tab classification uses root VC so pushed Call VCs do not hide or break Chats tab");
     return 0;
 }
 
@@ -1491,6 +1547,21 @@ int main(int argc, char **argv) {
         NSString *cache = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"WAImmortal/SystemVersion.plist"];
         CHECK([cache hasPrefix:[home stringByAppendingString:@"/"]]);
         CHECK([files fileExistsAtPath:cache] == !disabled);
+        // Repeated /./ segments must still redirect to the snapshot when spoofing is active.
+        FILE *dotFp = fopen("/System/././Library/CoreServices/SystemVersion.plist", "rb");
+        CHECK(dotFp);
+        NSMutableData *dotData = [NSMutableData data];
+        UInt8 chunk[512];
+        size_t nRead = 0;
+        while ((nRead = fread(chunk, 1, sizeof(chunk), dotFp)) > 0) [dotData appendBytes:chunk length:nRead];
+        fclose(dotFp);
+        NSDictionary *dotPlist = [NSPropertyListSerialization propertyListWithData:dotData options:NSPropertyListImmutable format:nil error:nil];
+        CHECK([dotPlist isKindOfClass:[NSDictionary class]]);
+        if (shouldSpoofHere) {
+            CHECK(![dotPlist[@"ProductBuildVersion"] isEqual:system[@"ProductBuildVersion"]]);
+        } else if (disabled) {
+            CHECK([dotPlist[@"ProductBuildVersion"] isEqual:system[@"ProductBuildVersion"]]);
+        }
         if (!disabled) CHECK([files removeItemAtPath:cache error:nil]);
         FILE *fp = fopen(systemPath.fileSystemRepresentation, "rb");
         CHECK(fp && fgetc(fp) != EOF);

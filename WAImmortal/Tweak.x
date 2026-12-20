@@ -420,7 +420,7 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
     nav.modalPresentationStyle = UIModalPresentationPageSheet;
     
     UIViewController *presenter = self;
-    while (presenter.presentedViewController) {
+    while (presenter.presentedViewController && !presenter.presentedViewController.isBeingDismissed) {
         presenter = presenter.presentedViewController;
     }
     [presenter presentViewController:nav animated:YES completion:nil];
@@ -963,21 +963,48 @@ static BOOL waimmortal_isMessageRevoked(id message) {
 static void waimmortal_refreshTrackedMessageCells(void);
 
 static void waimmortal_flushRevokedStoreIfNeeded(void) {
-    dispatch_async(waimmortal_revokedPersistQueue(), ^{
-        NSArray<NSString *> *snapshot = nil;
-        os_unfair_lock_lock(&gWAIRevokedLock);
-        gWAIRevokedSaveScheduled = NO;
-        if (gWAIRevokedDirty && gWAIRevokedKeys) {
-            gWAIRevokedDirty = NO;
-            snapshot = [gWAIRevokedKeys.array copy];
+    void (^endBGTask)(void) = nil;
+    if ([NSThread isMainThread]) {
+        UIApplication *app = [UIApplication sharedApplication];
+        if (app.applicationState != UIApplicationStateActive) {
+            __block BOOL ended = NO;
+            __block UIBackgroundTaskIdentifier taskID = UIBackgroundTaskInvalid;
+            void (^finish)(void) = ^{
+                if (ended || taskID == UIBackgroundTaskInvalid) return;
+                ended = YES;
+                UIBackgroundTaskIdentifier idToEnd = taskID;
+                taskID = UIBackgroundTaskInvalid;
+                [app endBackgroundTask:idToEnd];
+            };
+            taskID = [app beginBackgroundTaskWithName:@"WAImmortalRevokedFlush" expirationHandler:finish];
+            if (taskID != UIBackgroundTaskInvalid) {
+                endBGTask = finish;
+            }
         }
-        os_unfair_lock_unlock(&gWAIRevokedLock);
-        if (!snapshot) return;
-        NSString *path = waimmortal_revokedStorePath();
-        if (!path.length) return;
-        NSString *dir = [path stringByDeletingLastPathComponent];
-        [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-        [snapshot writeToFile:path atomically:YES];
+    }
+    dispatch_async(waimmortal_revokedPersistQueue(), ^{
+        @try {
+            NSArray<NSString *> *snapshot = nil;
+            os_unfair_lock_lock(&gWAIRevokedLock);
+            gWAIRevokedSaveScheduled = NO;
+            if (gWAIRevokedDirty && gWAIRevokedKeys) {
+                gWAIRevokedDirty = NO;
+                snapshot = [gWAIRevokedKeys.array copy];
+            }
+            os_unfair_lock_unlock(&gWAIRevokedLock);
+            if (snapshot) {
+                NSString *path = waimmortal_revokedStorePath();
+                if (path.length) {
+                    NSString *dir = [path stringByDeletingLastPathComponent];
+                    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+                    [snapshot writeToFile:path atomically:YES];
+                }
+            }
+        } @finally {
+            if (endBGTask) {
+                dispatch_async(dispatch_get_main_queue(), endBGTask);
+            }
+        }
     });
 }
 
@@ -1121,6 +1148,9 @@ static void waimmortal_updateRevokedBadgeForView(UIView *view) {
     BOOL antiRevokeOn = [WAImmortalSettings sharedSettings].antiRevoke;
     if (!antiRevokeOn) {
         if (badge) badge.hidden = YES;
+        if (target == view) {
+            [waimmortal_trackedMessageCells() addObject:target];
+        }
         return;
     }
 
@@ -2003,10 +2033,10 @@ static BOOL waimmortal_isCommunityTab(UIViewController *vc) {
     }
     
     if ([vc isKindOfClass:[UINavigationController class]]) {
-        UINavigationController *nav = (UINavigationController *)vc;
-        for (UIViewController *child in nav.viewControllers) {
-            NSString *childClass = NSStringFromClass([child class]);
-            NSString *childTitle = child.title ?: (child.navigationItem.title ?: @"");
+        UIViewController *root = ((UINavigationController *)vc).viewControllers.firstObject;
+        if (root) {
+            NSString *childClass = NSStringFromClass([root class]);
+            NSString *childTitle = root.title ?: (root.navigationItem.title ?: @"");
             if ([childClass containsString:@"ParentGroup"] || [childClass containsString:@"Community"]) return YES;
             if ([childTitle localizedCaseInsensitiveContainsString:@"Community"] ||
                 [childTitle localizedCaseInsensitiveContainsString:@"Topluluk"]) return YES;
@@ -2037,10 +2067,10 @@ static BOOL waimmortal_isChannelsTab(UIViewController *vc) {
     }
     
     if ([vc isKindOfClass:[UINavigationController class]]) {
-        UINavigationController *nav = (UINavigationController *)vc;
-        for (UIViewController *child in nav.viewControllers) {
-            NSString *childClass = NSStringFromClass([child class]);
-            NSString *childTitle = child.title ?: (child.navigationItem.title ?: @"");
+        UIViewController *root = ((UINavigationController *)vc).viewControllers.firstObject;
+        if (root) {
+            NSString *childClass = NSStringFromClass([root class]);
+            NSString *childTitle = root.title ?: (root.navigationItem.title ?: @"");
             if (([childClass containsString:@"Newsletter"] || [childClass containsString:@"Status"]) &&
                 ![childClass containsString:@"Chat"] && ![childClass containsString:@"Message"]) return YES;
             if ([childTitle localizedCaseInsensitiveContainsString:@"Updates"] ||
@@ -2061,11 +2091,8 @@ static BOOL waimmortal_isCallsTab(UIViewController *vc) {
     if ([title localizedCaseInsensitiveContainsString:@"Calls"] || [title localizedCaseInsensitiveContainsString:@"Arama"]) return YES;
     
     if ([vc isKindOfClass:[UINavigationController class]]) {
-        UINavigationController *nav = (UINavigationController *)vc;
-        for (UIViewController *child in nav.viewControllers) {
-            NSString *childClass = NSStringFromClass([child class]);
-            if ([childClass containsString:@"Call"]) return YES;
-        }
+        UIViewController *root = ((UINavigationController *)vc).viewControllers.firstObject;
+        if (root && [NSStringFromClass([root class]) containsString:@"Call"]) return YES;
     }
     return NO;
 }
@@ -2089,11 +2116,8 @@ static BOOL waimmortal_isChatsTab(UIViewController *vc) {
     }
     
     if ([vc isKindOfClass:[UINavigationController class]]) {
-        UINavigationController *nav = (UINavigationController *)vc;
-        for (UIViewController *child in nav.viewControllers) {
-            NSString *childClass = NSStringFromClass([child class]);
-            if ([childClass containsString:@"ChatList"]) return YES;
-        }
+        UIViewController *root = ((UINavigationController *)vc).viewControllers.firstObject;
+        if (root && [NSStringFromClass([root class]) containsString:@"ChatList"]) return YES;
     }
     
     NSString *cName = NSStringFromClass([vc class]);
@@ -2252,7 +2276,7 @@ static BOOL waimmortal_hasHiddenTabs(void) {
         %orig(selectedIndex);
         return;
     }
-    if (selectedIndex >= self.viewControllers.count && selectedIndex != NSNotFound) {
+    if (self.viewControllers.count > 0 && selectedIndex >= self.viewControllers.count && selectedIndex != NSNotFound) {
         // WhatsApp requested an index from the unfiltered layout (a tab was hidden)
         %orig(waimmortal_chatsTabIndex(self));
         return;
@@ -2425,6 +2449,7 @@ static UITableView *waimmortal_findTableView(UIView *view) {
 
 static BOOL gUserHasArchivedChats = NO;
 static BOOL gArchivedChatsChecked = NO;
+static char kWAIOrigChatListFooterKey;
 
 static BOOL waimmortal_isMainChatListVC(UIViewController *vc) {
     return vc && [NSStringFromClass([vc class]) isEqualToString:@"WAChatListViewController"];
@@ -2514,7 +2539,7 @@ static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger 
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
-    if (waimmortal_isMainChatListVC(self) && [WAImmortalSettings sharedSettings].archivedChatsPosition == 1 &&
+    if (waimmortal_isMainChatListVC(self) && [WAImmortalSettings sharedSettings].archivedChatsPosition > 0 &&
         waimmortal_isTrailingEmptySection(tableView, section)) {
         return 0.0001f;
     }
@@ -2522,7 +2547,7 @@ static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger 
 }
 
 - (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section {
-    if (waimmortal_isMainChatListVC(self) && [WAImmortalSettings sharedSettings].archivedChatsPosition == 1 &&
+    if (waimmortal_isMainChatListVC(self) && [WAImmortalSettings sharedSettings].archivedChatsPosition > 0 &&
         waimmortal_isTrailingEmptySection(tableView, section)) {
         return [[UIView alloc] initWithFrame:CGRectZero];
     }
@@ -2530,7 +2555,7 @@ static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger 
 }
 
 - (CGFloat)tableView:(UITableView *)tableView estimatedHeightForHeaderInSection:(NSInteger)section {
-    if (waimmortal_isMainChatListVC(self) && [WAImmortalSettings sharedSettings].archivedChatsPosition == 1 &&
+    if (waimmortal_isMainChatListVC(self) && [WAImmortalSettings sharedSettings].archivedChatsPosition > 0 &&
         waimmortal_isTrailingEmptySection(tableView, section)) {
         return 0.0001f;
     }
@@ -2569,6 +2594,10 @@ static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger 
 
     if (s.archivedChatsPosition == 1 && gUserHasArchivedChats) {
         if (!tv.tableFooterView || tv.tableFooterView.tag != 998877) {
+            UIView *existingFooter = tv.tableFooterView;
+            if (existingFooter && objc_getAssociatedObject(tv, &kWAIOrigChatListFooterKey) == nil) {
+                objc_setAssociatedObject(tv, &kWAIOrigChatListFooterKey, existingFooter, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
             WAImmortalArchivedFooterView *footer = [[WAImmortalArchivedFooterView alloc] initWithFrame:CGRectMake(0, 0, tv.bounds.size.width, 54.0f)];
             __weak typeof(self) weakSelf = self;
             footer.tapHandler = ^{
@@ -2589,7 +2618,9 @@ static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger 
         }
     } else {
         if (tv.tableFooterView && tv.tableFooterView.tag == 998877) {
-            tv.tableFooterView = [[UIView alloc] initWithFrame:CGRectZero];
+            UIView *origFooter = objc_getAssociatedObject(tv, &kWAIOrigChatListFooterKey);
+            objc_setAssociatedObject(tv, &kWAIOrigChatListFooterKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            tv.tableFooterView = origFooter ?: [[UIView alloc] initWithFrame:CGRectZero];
         }
     }
 }
@@ -2678,7 +2709,7 @@ static UIResponder *waimmortal_currentFirstResponder(void) {
         root = waimmortal_getTopViewController();
     }
     if (!root) return;
-    while (root.presentedViewController) {
+    while (root.presentedViewController && !root.presentedViewController.isBeingDismissed) {
         root = root.presentedViewController;
     }
     if ([root isKindOfClass:[UIAlertController class]] || root.isBeingPresented || root.isBeingDismissed) return;
@@ -3319,8 +3350,11 @@ static void waimmortal_saveViewOnceFromController(UIViewController *vc, id rawMs
                     presenter = presenter.presentedViewController;
                 }
                 if (avc.popoverPresentationController) {
-                    avc.popoverPresentationController.sourceView = presenter.view;
-                    avc.popoverPresentationController.sourceRect = CGRectMake(MAX(0, presenter.view.bounds.size.width - 44.0), 64.0, 24.0, 24.0);
+                    UIView *anchorView = presenter.viewIfLoaded ?: waimmortal_activeKeyWindow();
+                    if (anchorView) {
+                        avc.popoverPresentationController.sourceView = anchorView;
+                        avc.popoverPresentationController.sourceRect = CGRectMake(MAX(0, anchorView.bounds.size.width - 44.0), 64.0, 24.0, 24.0);
+                    }
                 }
                 [presenter presentViewController:avc animated:YES completion:nil];
                 return;
@@ -4625,7 +4659,11 @@ static void waimmortal_logMissingHooks(void) {
         {"XMPPPresenceControllerMain", "sendPresenceWithNickname:"},
         {"WAMessageSender", "sendMessage:"},
         {"WAMessage", "isViewOnce"},
+        {"WAMessage", "saveMediaToCameraRoll"},
         {"WAMessage", "isEligibleForPlayedReceipts"},
+        {"WAViewOnceMessageViewController", "initWithMessage:dependencies:userContext:protectedViewController:"},
+        {"WAMediaBrowserViewController", "updateOverflowMenuItemsForMedia:"},
+        {"WABlockScreenshotViewProvider", "isProtected"},
         {"WAStatusViewerViewController", "markCurrentStatusAsViewed"},
         {"WAStatusViewerSectionView", "headerViewMenuForMoreOptions:"},
         {"WACallManager", "attemptOutgoingVoiceCallWithParams:completion:"},
@@ -4645,6 +4683,18 @@ static void waimmortal_logMissingHooks(void) {
     if (missing.count > 0) {
         NSLog(@"[WAImmortal] Missing hooks (%lu): %@", (unsigned long)missing.count, [missing componentsJoinedByString:@", "]);
     }
+}
+
+static BOOL waimmortal_anyOtherSceneActive(UIScene *excludedScene) {
+    UIApplication *app = [UIApplication sharedApplication];
+    for (UIScene *scene in app.connectedScenes) {
+        if (scene == excludedScene) continue;
+        if ([scene isKindOfClass:[UIWindowScene class]] &&
+            scene.activationState == UISceneActivationStateForegroundActive) {
+            return YES;
+        }
+    }
+    return NO;
 }
 
 %ctor {
@@ -4684,15 +4734,21 @@ static void waimmortal_logMissingHooks(void) {
         }];
         [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:mainQueue usingBlock:^(NSNotification * _Nonnull note) {
             atomic_store(&gWAIAppIsActive, YES);
+            gWAICachedBiometryName = nil;
             waimmortal_chatLockDidBecomeActive(nil);
         }];
         [nc addObserverForName:UISceneWillDeactivateNotification object:nil queue:mainQueue usingBlock:^(NSNotification *note) {
+            if (!waimmortal_anyOtherSceneActive(note.object)) atomic_store(&gWAIAppIsActive, NO);
             waimmortal_chatLockWillResignActive(note.object);
         }];
         [nc addObserverForName:UISceneDidEnterBackgroundNotification object:nil queue:mainQueue usingBlock:^(NSNotification *note) {
+            if (!waimmortal_anyOtherSceneActive(note.object)) atomic_store(&gWAIAppIsActive, NO);
             waimmortal_chatLockDidEnterBackground(note.object);
+            waimmortal_flushRevokedStoreIfNeeded();
         }];
         [nc addObserverForName:UISceneDidActivateNotification object:nil queue:mainQueue usingBlock:^(NSNotification *note) {
+            atomic_store(&gWAIAppIsActive, YES);
+            gWAICachedBiometryName = nil;
             waimmortal_chatLockDidBecomeActive(note.object);
         }];
         dispatch_async(dispatch_get_main_queue(), ^{
