@@ -804,6 +804,18 @@ static int checkChatLock(id settings) {
     settleMainQueue();
     CHECK(pendingChat.view.subviews.count == 0);
 
+    // Clearing chatSession to nil while visible must not raise a lock overlay or prompt Face ID.
+    NSObject *activeSession = [NSObject new];
+    pendingChat.chatSession = activeSession;
+    [pendingChat viewWillAppear:NO];
+    settleMainQueue();
+    if (pendingUnlock) { pendingUnlock(YES, nil); pendingUnlock = nil; }
+    settleMainQueue();
+    NSUInteger reqBeforeNil = requests;
+    pendingChat.chatSession = nil;
+    settleMainQueue();
+    CHECK(requests == reqBeforeNil && pendingChat.view.subviews.count == 0);
+
     // Turning off Chat Lock must still work if the device passcode was later removed.
     available = NO;
     policyError = [NSError errorWithDomain:LAErrorDomain code:LAErrorPasscodeNotSet userInfo:nil];
@@ -1084,6 +1096,29 @@ static int checkFullFeatures(void) {
     // Keep simulated preference changes in this process.
     method_setImplementation(class_getInstanceMethod(settingsClass, @selector(saveSettings)),
                              imp_implementationWithBlock(^(id object) {}));
+    // Verify loadSettings clamps out-of-range persisted indices.
+    {
+        Method intForKey = class_getInstanceMethod(NSUserDefaults.class, @selector(integerForKey:));
+        IMP origIntForKey = method_getImplementation(intForKey);
+        Method objForKey = class_getInstanceMethod(NSUserDefaults.class, @selector(objectForKey:));
+        IMP origObjForKey = method_getImplementation(objForKey);
+        IMP nonNilStore = imp_implementationWithBlock(^id(id receiver, NSString *key) {
+            return @YES;
+        });
+        IMP badIntStore = imp_implementationWithBlock(^NSInteger(id receiver, NSString *key) {
+            return 99;
+        });
+        method_setImplementation(objForKey, nonNilStore);
+        method_setImplementation(intForKey, badIntStore);
+        id clampedSettings = [settingsClass new];
+        ((void (*)(id, SEL))objc_msgSend)(clampedSettings, NSSelectorFromString(@"loadSettings"));
+        method_setImplementation(objForKey, origObjForKey);
+        method_setImplementation(intForKey, origIntForKey);
+        imp_removeBlock(nonNilStore);
+        imp_removeBlock(badIntStore);
+        CHECK([[clampedSettings valueForKey:@"archivedChatsPosition"] integerValue] == 0);
+        CHECK([[clampedSettings valueForKey:@"spoofProfile"] integerValue] == 0);
+    }
     // New installs (empty defaults store) default server-limited overrides to OFF.
     {
         Method objForKey = class_getInstanceMethod(NSUserDefaults.class, @selector(objectForKey:));
@@ -1273,6 +1308,15 @@ static int checkFullFeatures(void) {
     CHECK([channelsCell.detailTextLabel.text isEqualToString:@"Removes Updates tab (Status & Channels) from bottom bar"]);
     NSString *section1Footer = [settingsVC tableView:settingsVC.tableView titleForFooterInSection:1];
     CHECK([section1Footer containsString:@"chat-list previews"]);
+    NSString *section0Footer = [settingsVC tableView:settingsVC.tableView titleForFooterInSection:0];
+    CHECK([section0Footer containsString:@"force-quit"]);
+    UITableViewCell *spoofCell = [settingsVC tableView:settingsVC.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:4]];
+    CHECK(spoofCell.accessoryType == UITableViewCellAccessoryCheckmark);
+
+    UISegmentedControl *badSeg = [[UISegmentedControl alloc] initWithItems:@[@"A", @"B", @"C"]];
+    badSeg.selectedSegmentIndex = UISegmentedControlNoSegment;
+    ((void (*)(id, SEL, id))objc_msgSend)(settingsVC, NSSelectorFromString(@"archivedPositionChanged:"), badSeg);
+    CHECK([[settings valueForKey:@"archivedChatsPosition"] integerValue] == 0);
 
     [settings setValue:@NO forKey:@"antiViewOnce"];
     CHECK([voMsg isViewOnceOpened] && [voMsg isViewOnceExpired] && [voMsg shouldExpireViewOnceContent]);

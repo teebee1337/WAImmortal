@@ -35,6 +35,8 @@ Only what WhatsApp reports to its servers (`WASystemVersion`, `WASystemVersionFr
 - iPad 8 / iPad Air 3 / iPad mini 5 / iPad Pro 2018 (`iPad8,1` to `iPad8,8`, `iPad11,*`) -> `iPadOS 26.7.4` (`23H226`)
 - iPhone 11 / 12 / 13 / 14 / 15+ series & 2020+ iPads (`iPhone12,*`+, `iPad8,9` to `iPad8,12`, `iPad12,*`+) -> `iOS 27.3` (`24C69`)
 
+Switching **Spoof Profile** to **Safe** reports the latest patched build on your real major OS branch instead (for example `17.7.2` / `21H221` on iOS 17, except iPadOS 17-capped models which use `17.7.11` / `21H461`). Pending **Manual Blue Ticks** stay in memory and clear if WhatsApp is force-quit, and **Lock All Chats** protects opened conversations only (chat-list previews and search results remain visible).
+
 <p align="center">
   <img src="screenshots/firmware-spoofing.jpg" alt="WAImmortal Firmware Spoofing Settings" width="320">
 </p>

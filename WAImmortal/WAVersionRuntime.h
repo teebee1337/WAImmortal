@@ -662,15 +662,38 @@ static void waimmortal_prepareSystemVersionSnapshot(void) {
     if ([[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil] &&
         [outData writeToFile:path options:NSDataWritingAtomic error:nil]) {
         chmod(path.fileSystemRepresentation, 0644);
+        NSURL *snapshotURL = [NSURL fileURLWithPath:path];
+        [snapshotURL setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
         snprintf(gSystemVersionSnapshotCStr, sizeof(gSystemVersionSnapshotCStr), "%s", path.fileSystemRepresentation);
     }
+}
+
+static BOOL waimmortal_isSystemVersionCPath(const char *path) {
+    if (!path) return NO;
+    static const char kTarget[] = "/System/Library/CoreServices/SystemVersion.plist";
+    const char *p = path;
+    const char *t = kTarget;
+    while (*p && *t) {
+        if (*p == '/') {
+            if (*t != '/') return NO;
+            while (*p == '/') {
+                p++;
+                if (p[0] == '.' && p[1] == '/') p += 2;
+            }
+            t++;
+            continue;
+        }
+        if (*p != *t) return NO;
+        p++;
+        t++;
+    }
+    return *p == '\0' && *t == '\0';
 }
 
 static FILE *waimmortal_redirectFopen(const char *path, const char *mode, FILE *(*origFn)(const char *, const char *)) {
     FILE *(*fn)(const char *, const char *) = origFn ?: fopen;
     if (gSystemVersionSnapshotCStr[0] != '\0' && path && mode && mode[0] == 'r' && !strchr(mode, '+')) {
-        if (strcmp(path, "/System/Library/CoreServices/SystemVersion.plist") == 0 ||
-            strcmp(path, "/System/Library/CoreServices//SystemVersion.plist") == 0) {
+        if (waimmortal_isSystemVersionCPath(path)) {
             FILE *file = fn(gSystemVersionSnapshotCStr, mode);
             if (file) return file;
         }
@@ -863,6 +886,8 @@ static void waimmortal_installCoreRuntimeHooks(const char *logTag) {
             {"fopen", (void *)&_new_fopen, (void **)&_orig_fopen},
             {"fopen$DARWIN_EXTSN", (void *)&_new_fopen_darwin_extsn, (void **)&_orig_fopen_darwin_extsn},
             {"CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile},
+            {"WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion},
+            {"WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion},
             {"WABuildHTTPUserAgentString", (void *)&_new_WABuildHTTPUserAgentString, (void **)&_orig_WABuildHTTPUserAgentString},
             {"METAOSGetVersionString", (void *)&_new_METAOSGetVersionString, (void **)&_orig_METAOSGetVersionString},
             {"WADeferredCheckMethodExistsInClass", (void *)&_new_WADeferredCheckMethodExistsInClass, NULL},

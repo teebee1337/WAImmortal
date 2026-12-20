@@ -27,6 +27,7 @@
 + (instancetype)sharedSettings;
 - (void)loadSettings;
 - (void)saveSettings;
+- (void)synchronizeSettings;
 
 @end
 
@@ -34,6 +35,7 @@ extern NSString *waimmortal_activeNetworkOSVersion(void);
 extern NSString *waimmortal_activeNetworkOSBuild(void);
 extern NSString *waimmortal_activeRuntimeOSVersion(void);
 extern NSString *waimmortal_deviceMachineIdentifier(void);
+extern BOOL waimmortal_isNetworkSpoofActive(void);
 extern NSString *waimmortal_biometryName(void);
 
 @interface WAImmortalSettingsViewController : UITableViewController

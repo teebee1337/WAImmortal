@@ -92,7 +92,9 @@ static void perform_rebinding_with_section(struct rebindings_entry *rebindings,
             continue;
         }
         const char *symbol_name = strtab + strtab_offset;
-        if (symbol_name[0] == '\0' || symbol_name[1] == '\0') {
+        size_t max_name_len = (size_t)(strsize - strtab_offset);
+        if (symbol_name[0] == '\0' || symbol_name[1] == '\0' ||
+            memchr(&symbol_name[1], '\0', max_name_len - 1) == NULL) {
             continue;
         }
 

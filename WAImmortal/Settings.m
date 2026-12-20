@@ -78,11 +78,12 @@ static void waimmortal_migrateLegacySettings(void) {
     self.bypassForwardLimit = [self boolForKey:@"bypassForwardLimit" defaults:defaults defaultVal:NO];
     self.voiceNoteExporter = [self boolForKey:@"voiceNoteExporter" defaults:defaults defaultVal:YES];
     self.lockAllChats = [self boolForKey:@"lockAllChats" defaults:defaults defaultVal:NO];
-    self.archivedChatsPosition = [self integerForKey:@"archivedChatsPosition" defaults:defaults defaultVal:0];
+    NSInteger archivedPos = [self integerForKey:@"archivedChatsPosition" defaults:defaults defaultVal:0];
+    self.archivedChatsPosition = (archivedPos >= 0 && archivedPos <= 2) ? archivedPos : 0;
     self.freezeLastSeen = [self boolForKey:@"freezeLastSeen" defaults:defaults defaultVal:NO];
     self.stealthVoiceNotes = [self boolForKey:@"stealthVoiceNotes" defaults:defaults defaultVal:YES];
     self.hideOSUpdateBanner = [self boolForKey:@"hideOSUpdateBanner" defaults:defaults defaultVal:YES];
-    self.spoofProfile = [self integerForKey:@"spoofProfile" defaults:defaults defaultVal:0];
+    self.spoofProfile = ([self integerForKey:@"spoofProfile" defaults:defaults defaultVal:0] == 1) ? 1 : 0;
     self.shakeToOpen = [self boolForKey:@"shakeToOpen" defaults:defaults defaultVal:YES];
 }
 
@@ -123,6 +124,11 @@ static void waimmortal_migrateLegacySettings(void) {
     [defaults setBool:self.hideOSUpdateBanner forKey:@"hideOSUpdateBanner"];
     [defaults setInteger:self.spoofProfile forKey:@"spoofProfile"];
     [defaults setBool:self.shakeToOpen forKey:@"shakeToOpen"];
+}
+
+- (void)synchronizeSettings {
+    [self saveSettings];
+    [waimmortal_store() synchronize];
 }
 
 @end
@@ -173,7 +179,7 @@ static void waimmortal_migrateLegacySettings(void) {
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     switch (section) {
-        case 0: return @"Manual Blue Ticks only dispatches read receipts once you actually send a reply in that chat. Freeze Last Seen can also stop WhatsApp from showing you other people's online status.";
+        case 0: return @"Manual Blue Ticks only dispatches read receipts once you actually send a reply in that chat (pending receipts are kept in memory and clear if WhatsApp is force-quit). Freeze Last Seen can also stop WhatsApp from showing you other people's online status.";
         case 1: return @"Call Confirm prevents accidental calls. Unlimited Pins & Forward Bypass remove arbitrary client caps. Lock All Chats protects opened conversations only; chat-list previews and search results remain visible.";
         case 2: return @"Hiding the Meta AI button leaves the regular Meta AI chat entry in your chats list intact. With Shake to Open off, use the shield button in WhatsApp Settings.";
         case 3: return @"Voice Note Exporter enables native Save / Share on voice memos to export them directly to Files.";
@@ -363,15 +369,21 @@ NSString *waimmortal_biometryName(void) {
     } else if (indexPath.section == 4) {
         // Firmware Spoofing
         switch (indexPath.row) {
-            case 0:
+            case 0: {
+                BOOL spoofActive = waimmortal_isNetworkSpoofActive();
                 cell.textLabel.text = @"Spoofed System Version";
-                cell.detailTextLabel.text = [NSString stringWithFormat:@"Reported: iOS %@ (%@)\nRuntime: %@ (%@)",
-                    waimmortal_activeNetworkOSVersion(),
-                    waimmortal_activeNetworkOSBuild(),
-                    waimmortal_activeRuntimeOSVersion(),
-                    waimmortal_deviceMachineIdentifier()];
-                cell.accessoryType = UITableViewCellAccessoryCheckmark;
+                cell.detailTextLabel.text = spoofActive
+                    ? [NSString stringWithFormat:@"Reported: iOS %@ (%@)\nRuntime: %@ (%@)",
+                        waimmortal_activeNetworkOSVersion(),
+                        waimmortal_activeNetworkOSBuild(),
+                        waimmortal_activeRuntimeOSVersion(),
+                        waimmortal_deviceMachineIdentifier()]
+                    : [NSString stringWithFormat:@"Inactive (using real OS)\nRuntime: %@ (%@)",
+                        waimmortal_activeRuntimeOSVersion(),
+                        waimmortal_deviceMachineIdentifier()];
+                cell.accessoryType = spoofActive ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
                 break;
+            }
             case 1:
                 cell.textLabel.text = @"Spoof Profile";
                 cell.detailTextLabel.text = @"Auto (device-matched) or Safe (same-major). Applies after relaunch.";
@@ -462,7 +474,7 @@ NSString *waimmortal_biometryName(void) {
 
 - (void)spoofProfileChanged:(UISegmentedControl *)sender {
     WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
-    s.spoofProfile = sender.selectedSegmentIndex;
+    s.spoofProfile = (sender.selectedSegmentIndex == 1) ? 1 : 0;
     [s saveSettings];
     [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil];
 
@@ -471,7 +483,7 @@ NSString *waimmortal_biometryName(void) {
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Later" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Restart Now" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-        [s saveSettings];
+        [s synchronizeSettings];
         exit(0);
     }]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -479,7 +491,8 @@ NSString *waimmortal_biometryName(void) {
 
 - (void)archivedPositionChanged:(UISegmentedControl *)sender {
     WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
-    s.archivedChatsPosition = sender.selectedSegmentIndex;
+    NSInteger idx = sender.selectedSegmentIndex;
+    s.archivedChatsPosition = (idx >= 0 && idx <= 2) ? idx : 0;
     [s saveSettings];
     [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil];
 }
