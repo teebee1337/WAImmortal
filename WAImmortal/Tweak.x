@@ -66,18 +66,14 @@ NSString *waimmortal_deviceMachineIdentifier(void) {
 @end
 
 static NSString *waimmortal_stringFromJID(id jidObj) {
-    if (!jidObj) return @"";
+    if (!jidObj || waimmortal_isProxyObject(jidObj)) return @"";
     if ([jidObj isKindOfClass:[NSString class]]) {
         return (NSString *)jidObj;
     }
-    if ([jidObj respondsToSelector:@selector(stringValue)]) {
-        id str = [jidObj performSelector:@selector(stringValue)];
-        if ([str isKindOfClass:[NSString class]] && ((NSString *)str).length > 0) return (NSString *)str;
-    }
-    if ([jidObj respondsToSelector:@selector(rawString)]) {
-        id str = [jidObj performSelector:@selector(rawString)];
-        if ([str isKindOfClass:[NSString class]] && ((NSString *)str).length > 0) return (NSString *)str;
-    }
+    NSString *str = waimmortal_safeStringProperty(jidObj, @selector(stringValue));
+    if (str.length > 0) return str;
+    str = waimmortal_safeStringProperty(jidObj, @selector(rawString));
+    if (str.length > 0) return str;
     return [NSString stringWithFormat:@"%@", jidObj];
 }
 
@@ -1206,23 +1202,6 @@ static void waimmortal_refreshTrackedMessageCells(void) {
 
 %end
 
-%hook WAChatStorage
-
-- (void)revokeIncomingMessage:(WAMessage *)message updatedStanzaID:(id)arg2 outOfOrder:(BOOL)arg3 revokeDate:(NSDate *)date deferAction:(id)arg5 {
-    if (![WAImmortalSettings sharedSettings].antiRevoke) {
-        %orig(message, arg2, arg3, date, arg5);
-        return;
-    }
-    @try {
-        if (waimmortal_isFromMeMessage(message)) {
-            %orig(message, arg2, arg3, date, arg5);
-            return;
-        }
-        waimmortal_markMessageRevoked(message);
-    } @catch (NSException *e) {}
-    return; // Prevent deletion from chat database
-}
-
 struct WAIBlockDescriptor1 {
     unsigned long int reserved;
     unsigned long int size;
@@ -1254,6 +1233,11 @@ static char waimmortal_stripObjCTypeQualifiers(const char *type) {
     return *type;
 }
 
+static BOOL waimmortal_isBoolBlockArg(char t)  { return t == 'B' || t == 'c' || t == 'C'; }
+static BOOL waimmortal_isInt32BlockArg(char t) { return t == 'i' || t == 'I' || t == 's' || t == 'S'; }
+static BOOL waimmortal_isInt64BlockArg(char t) { return t == 'q' || t == 'Q' || t == 'l' || t == 'L'; }
+static BOOL waimmortal_isObjBlockArg(char t)   { return t == '@'; }
+
 static void waimmortal_invokeCompletionBlock(id completion, BOOL defaultBool) {
     if (!completion) return;
     Class blkCls = NSClassFromString(@"NSBlock");
@@ -1263,56 +1247,84 @@ static void waimmortal_invokeCompletionBlock(id completion, BOOL defaultBool) {
         struct WAIBlockLiteral *blk = (struct WAIBlockLiteral *)(__bridge void *)completion;
         const int kBlockHasCopyDispose = (1 << 25);
         const int kBlockHasSignature = (1 << 30);
-        if (blk && blk->descriptor && (blk->flags & kBlockHasSignature)) {
-            const uint8_t *descPtr = (const uint8_t *)blk->descriptor + sizeof(struct WAIBlockDescriptor1);
-            if (blk->flags & kBlockHasCopyDispose) descPtr += sizeof(struct WAIBlockDescriptor2);
-            const char *sig = ((const struct WAIBlockDescriptor3 *)descPtr)->signature;
-            if (sig && sig[0]) {
-                NSMethodSignature *ms = [NSMethodSignature signatureWithObjCTypes:sig];
-                if (ms) {
-                    if (ms.methodReturnLength > 16) return;
-                    NSUInteger argc = ms.numberOfArguments;
-                    if (argc <= 1) {
-                        ((void (^)(void))completion)();
-                        return;
-                    }
-                    char t1 = waimmortal_stripObjCTypeQualifiers([ms getArgumentTypeAtIndex:1]);
-                    BOOL t1IsBool = (t1 == 'B' || t1 == 'c' || t1 == 'C');
-                    BOOL t1IsInt32 = (t1 == 'i' || t1 == 'I' || t1 == 's' || t1 == 'S');
-                    BOOL t1IsInt64 = (t1 == 'q' || t1 == 'Q' || t1 == 'l' || t1 == 'L');
-                    if (argc == 2) {
-                        if (t1IsBool)       ((void (^)(BOOL))completion)(defaultBool);
-                        else if (t1IsInt32) ((void (^)(int))completion)(defaultBool ? 1 : 0);
-                        else if (t1IsInt64) ((void (^)(long))completion)(defaultBool ? 1L : 0L);
-                        else if (t1 == 'd') ((void (^)(double))completion)(0.0);
-                        else if (t1 == 'f') ((void (^)(float))completion)(0.0f);
-                        else                ((void (^)(id))completion)(nil);
-                        return;
-                    }
-                    char t2 = waimmortal_stripObjCTypeQualifiers([ms getArgumentTypeAtIndex:2]);
-                    BOOL t2IsBool = (t2 == 'B' || t2 == 'c' || t2 == 'C');
-                    if (argc == 3) {
-                        if (t1IsBool && t2IsBool) ((void (^)(BOOL, BOOL))completion)(defaultBool, NO);
-                        else if (t1IsBool)        ((void (^)(BOOL, id))completion)(defaultBool, nil);
-                        else if (t1IsInt32)       ((void (^)(int, id))completion)(defaultBool ? 1 : 0, nil);
-                        else if (t1IsInt64)       ((void (^)(long, id))completion)(defaultBool ? 1L : 0L, nil);
-                        else if (t2IsBool)        ((void (^)(id, BOOL))completion)(nil, defaultBool);
-                        else                      ((void (^)(id, id))completion)(nil, nil);
-                        return;
-                    }
-                    if (t1IsBool)       ((void (^)(BOOL, id, id))completion)(defaultBool, nil, nil);
-                    else if (t1IsInt32) ((void (^)(int, id, id))completion)(defaultBool ? 1 : 0, nil, nil);
-                    else                ((void (^)(id, id, id))completion)(nil, nil, nil);
-                    return;
-                }
-            }
+        if (!blk || !blk->invoke || !blk->descriptor || !(blk->flags & kBlockHasSignature)) return;
+
+        const uint8_t *descPtr = (const uint8_t *)blk->descriptor + sizeof(struct WAIBlockDescriptor1);
+        if (blk->flags & kBlockHasCopyDispose) descPtr += sizeof(struct WAIBlockDescriptor2);
+        const char *sig = ((const struct WAIBlockDescriptor3 *)descPtr)->signature;
+        if (!sig || !sig[0]) return;
+
+        NSMethodSignature *ms = [NSMethodSignature signatureWithObjCTypes:sig];
+        if (!ms) return;
+        char retType = waimmortal_stripObjCTypeQualifiers([ms methodReturnType]);
+        if (retType == '{' || retType == '(' || ms.methodReturnLength > 16) return;
+
+        NSUInteger argc = ms.numberOfArguments;
+        if (argc <= 1) {
+            ((void (^)(void))completion)();
+            return;
         }
-        ((void (^)(BOOL))completion)(defaultBool);
+        if (argc == 2) {
+            char t1 = waimmortal_stripObjCTypeQualifiers([ms getArgumentTypeAtIndex:1]);
+            if (waimmortal_isBoolBlockArg(t1))       ((void (^)(BOOL))completion)(defaultBool);
+            else if (waimmortal_isInt32BlockArg(t1)) ((void (^)(int))completion)(defaultBool ? 1 : 0);
+            else if (waimmortal_isInt64BlockArg(t1)) ((void (^)(long))completion)(defaultBool ? 1L : 0L);
+            else if (t1 == 'd')                      ((void (^)(double))completion)(0.0);
+            else if (t1 == 'f')                      ((void (^)(float))completion)(0.0f);
+            else if (waimmortal_isObjBlockArg(t1))   ((void (^)(id))completion)(nil);
+            return;
+        }
+        if (argc == 3) {
+            char t1 = waimmortal_stripObjCTypeQualifiers([ms getArgumentTypeAtIndex:1]);
+            char t2 = waimmortal_stripObjCTypeQualifiers([ms getArgumentTypeAtIndex:2]);
+            BOOL t1Bool = waimmortal_isBoolBlockArg(t1);
+            BOOL t2Bool = waimmortal_isBoolBlockArg(t2);
+            BOOL t1Int32 = waimmortal_isInt32BlockArg(t1);
+            BOOL t1Int64 = waimmortal_isInt64BlockArg(t1);
+            BOOL t1Obj = waimmortal_isObjBlockArg(t1);
+            BOOL t2Obj = waimmortal_isObjBlockArg(t2);
+            if (t1Bool && t2Bool)      ((void (^)(BOOL, BOOL))completion)(defaultBool, NO);
+            else if (t1Bool && t2Obj)  ((void (^)(BOOL, id))completion)(defaultBool, nil);
+            else if (t1Int32 && t2Obj) ((void (^)(int, id))completion)(defaultBool ? 1 : 0, nil);
+            else if (t1Int64 && t2Obj) ((void (^)(long, id))completion)(defaultBool ? 1L : 0L, nil);
+            else if (t1Obj && t2Bool)  ((void (^)(id, BOOL))completion)(nil, defaultBool);
+            else if (t1Obj && t2Obj)   ((void (^)(id, id))completion)(nil, nil);
+            return;
+        }
+        if (argc == 4) {
+            char t1 = waimmortal_stripObjCTypeQualifiers([ms getArgumentTypeAtIndex:1]);
+            char t2 = waimmortal_stripObjCTypeQualifiers([ms getArgumentTypeAtIndex:2]);
+            char t3 = waimmortal_stripObjCTypeQualifiers([ms getArgumentTypeAtIndex:3]);
+            if (waimmortal_isObjBlockArg(t2) && waimmortal_isObjBlockArg(t3)) {
+                if (waimmortal_isBoolBlockArg(t1))       ((void (^)(BOOL, id, id))completion)(defaultBool, nil, nil);
+                else if (waimmortal_isInt32BlockArg(t1)) ((void (^)(int, id, id))completion)(defaultBool ? 1 : 0, nil, nil);
+                else if (waimmortal_isInt64BlockArg(t1)) ((void (^)(long, id, id))completion)(defaultBool ? 1L : 0L, nil, nil);
+                else if (waimmortal_isObjBlockArg(t1))   ((void (^)(id, id, id))completion)(nil, nil, nil);
+            }
+            return;
+        }
     } @catch (NSException *e) {}
 }
 
 static void waimmortal_invokeDeleteExpiredCompletion(id completion) {
     waimmortal_invokeCompletionBlock(completion, YES);
+}
+
+%hook WAChatStorage
+
+- (void)revokeIncomingMessage:(WAMessage *)message updatedStanzaID:(id)arg2 outOfOrder:(BOOL)arg3 revokeDate:(NSDate *)date deferAction:(id)arg5 {
+    if (![WAImmortalSettings sharedSettings].antiRevoke) {
+        %orig(message, arg2, arg3, date, arg5);
+        return;
+    }
+    @try {
+        if (waimmortal_isFromMeMessage(message)) {
+            %orig(message, arg2, arg3, date, arg5);
+            return;
+        }
+        waimmortal_markMessageRevoked(message);
+    } @catch (NSException *e) {}
+    return; // Prevent deletion from chat database
 }
 
 - (void)deleteExpiredViewOnceContent:(id)arg1 completion:(id)completion {
@@ -1683,19 +1695,6 @@ static void scanAndHideMetaAI(UIView *v, int depth) {
     }
 }
 
-static void waimmortal_collapseBannerView(UIView *v) {
-    if (!v.hidden || v.alpha > 0.01f || v.userInteractionEnabled) {
-        v.hidden = YES;
-        v.alpha = 0.0;
-        v.userInteractionEnabled = NO;
-    }
-    CGRect f = v.frame;
-    if (f.size.height > 0.5f) {
-        f.size.height = 0.0;
-        v.frame = f;
-    }
-}
-
 static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
     if (!v || depth > 8) return;
     if ([v isKindOfClass:[UITabBar class]] ||
@@ -1704,10 +1703,7 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
     }
     if ([v isKindOfClass:[UITableView class]]) {
         UITableView *tv = (UITableView *)v;
-        if (tv.tableHeaderView && !tv.tableHeaderView.hidden &&
-            waimmortal_bannerViewContainsOSUpdateWarning(tv.tableHeaderView, 0, YES)) {
-            waimmortal_collapseBannerView(tv.tableHeaderView);
-        }
+        waimmortal_collapseOSUpdateTableHeader(tv);
         // Walk existing subviews without touching tv.visibleCells (which forces UITableView layout mid-layout).
         for (UIView *sub in tv.subviews) {
             waimmortal_scanAndHideOSUpdateBanner(sub, depth + 1);
@@ -1717,13 +1713,13 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
     if ([v isKindOfClass:[UITableViewCell class]]) {
         if (!v.hidden &&
             (waimmortal_classFlags([v class]) & kWAIClassFlagBanner) &&
-            waimmortal_bannerViewContainsOSUpdateWarning(v, 0, YES)) {
+            waimmortal_bannerViewContainsOSUpdateWarning(v, 0)) {
             waimmortal_collapseBannerView(v);
         }
         return;
     }
     if (waimmortal_classFlags([v class]) & kWAIClassFlagBanner) {
-        if (!v.hidden && waimmortal_bannerViewContainsOSUpdateWarning(v, 0, YES)) {
+        if (!v.hidden && waimmortal_bannerViewContainsOSUpdateWarning(v, 0)) {
             waimmortal_collapseBannerView(v);
             return;
         }
@@ -1744,7 +1740,7 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
     if (!(flags & (kWAIClassFlagBanner | kWAIClassFlagMetaAI))) return;
 
     if (s.hideOSUpdateBanner && (flags & kWAIClassFlagBanner)) {
-        if (!self.hidden && waimmortal_bannerViewContainsOSUpdateWarning(self, 0, YES)) {
+        if (!self.hidden && waimmortal_bannerViewContainsOSUpdateWarning(self, 0)) {
             waimmortal_collapseBannerView(self);
         }
     }
@@ -1834,7 +1830,7 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
     if (cell && [WAImmortalSettings sharedSettings].hideOSUpdateBanner &&
         !waimmortal_isProxyObject(cell) &&
         [cell isKindOfClass:[UIView class]] &&
-        waimmortal_bannerViewContainsOSUpdateWarning((UIView *)cell, 0, YES)) {
+        waimmortal_bannerViewContainsOSUpdateWarning((UIView *)cell, 0)) {
         return nil;
     }
     return cell;
@@ -1845,7 +1841,7 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
     if (cell && [WAImmortalSettings sharedSettings].hideOSUpdateBanner &&
         !waimmortal_isProxyObject(cell) &&
         [cell isKindOfClass:[UIView class]] &&
-        waimmortal_bannerViewContainsOSUpdateWarning((UIView *)cell, 0, YES)) {
+        waimmortal_bannerViewContainsOSUpdateWarning((UIView *)cell, 0)) {
         return nil;
     }
     return cell;
@@ -1862,7 +1858,7 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
     %orig;
     if ([WAImmortalSettings sharedSettings].hideOSUpdateBanner &&
         !self.hidden &&
-        waimmortal_bannerViewContainsOSUpdateWarning(self, 0, YES)) {
+        waimmortal_bannerViewContainsOSUpdateWarning(self, 0)) {
         waimmortal_collapseBannerView(self);
     }
 }
@@ -2374,6 +2370,44 @@ static BOOL waimmortal_isMainChatListVC(UIViewController *vc) {
     return vc && [NSStringFromClass([vc class]) isEqualToString:@"WAChatListViewController"];
 }
 
+// Query the dataSource directly (with a reentrancy guard) instead of calling UITableView row-count
+// getters inside header delegate callbacks, which can recurse while UITableViewRowData is built.
+static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger section) {
+    if (!tableView || section < 0) return NO;
+    static __thread BOOL inCheck = NO;
+    if (inCheck) return NO;
+    id<UITableViewDataSource> dataSource = tableView.dataSource;
+    if (!dataSource || ![dataSource respondsToSelector:@selector(tableView:numberOfRowsInSection:)]) return NO;
+    inCheck = YES;
+    BOOL isTrailingEmpty = NO;
+    @try {
+        NSInteger total = [dataSource respondsToSelector:@selector(numberOfSectionsInTableView:)]
+            ? [dataSource numberOfSectionsInTableView:tableView]
+            : 1;
+        if (section < total && total <= 200) {
+            BOOL anyAtOrAfter = NO;
+            for (NSInteger s = section; s < total; s++) {
+                if ([dataSource tableView:tableView numberOfRowsInSection:s] > 0) {
+                    anyAtOrAfter = YES;
+                    break;
+                }
+            }
+            if (!anyAtOrAfter) {
+                for (NSInteger s = section - 1; s >= 0; s--) {
+                    if ([dataSource tableView:tableView numberOfRowsInSection:s] > 0) {
+                        isTrailingEmpty = YES;
+                        break;
+                    }
+                }
+            }
+        }
+    } @catch (NSException *e) {
+        isTrailingEmpty = NO;
+    }
+    inCheck = NO;
+    return isTrailingEmpty;
+}
+
 %hook WAChatListViewController
 
 - (void)viewDidLoad {
@@ -2420,21 +2454,24 @@ static BOOL waimmortal_isMainChatListVC(UIViewController *vc) {
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
-    if (waimmortal_isMainChatListVC(self) && [WAImmortalSettings sharedSettings].archivedChatsPosition == 1 && section >= 19) {
+    if (waimmortal_isMainChatListVC(self) && [WAImmortalSettings sharedSettings].archivedChatsPosition == 1 &&
+        waimmortal_isTrailingEmptySection(tableView, section)) {
         return 0.0001f;
     }
     return %orig;
 }
 
 - (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section {
-    if (waimmortal_isMainChatListVC(self) && [WAImmortalSettings sharedSettings].archivedChatsPosition == 1 && section >= 19) {
+    if (waimmortal_isMainChatListVC(self) && [WAImmortalSettings sharedSettings].archivedChatsPosition == 1 &&
+        waimmortal_isTrailingEmptySection(tableView, section)) {
         return [[UIView alloc] initWithFrame:CGRectZero];
     }
     return %orig;
 }
 
 - (CGFloat)tableView:(UITableView *)tableView estimatedHeightForHeaderInSection:(NSInteger)section {
-    if (waimmortal_isMainChatListVC(self) && [WAImmortalSettings sharedSettings].archivedChatsPosition == 1 && section >= 19) {
+    if (waimmortal_isMainChatListVC(self) && [WAImmortalSettings sharedSettings].archivedChatsPosition == 1 &&
+        waimmortal_isTrailingEmptySection(tableView, section)) {
         return 0.0001f;
     }
     return %orig;
@@ -2461,9 +2498,16 @@ static BOOL waimmortal_isMainChatListVC(UIViewController *vc) {
     }
     if (!tv || tv.bounds.size.width <= 0.0f) return;
 
-    if (s.archivedChatsPosition == 1 && !gArchivedChatsChecked &&
-        [self respondsToSelector:@selector(shouldShowArchivedChatsRow)]) {
-        (void)[self performSelector:@selector(shouldShowArchivedChatsRow)];
+    if (s.archivedChatsPosition == 1 && !gArchivedChatsChecked) {
+        SEL rowSel = @selector(shouldShowArchivedChatsRow);
+        Method rowMethod = class_getInstanceMethod([self class], rowSel);
+        if (rowMethod && method_getNumberOfArguments(rowMethod) == 2) {
+            char ret[16] = {0};
+            method_getReturnType(rowMethod, ret, sizeof(ret));
+            if (waimmortal_isBoolEncoding(ret[0])) {
+                (void)((BOOL (*)(id, SEL))objc_msgSend)(self, rowSel);
+            }
+        }
     }
 
     if (s.archivedChatsPosition == 1 && gUserHasArchivedChats) {
@@ -2477,11 +2521,13 @@ static BOOL waimmortal_isMainChatListVC(UIViewController *vc) {
             };
             tv.tableFooterView = footer;
         } else {
-            CGRect f = tv.tableFooterView.frame;
+            UIView *footer = tv.tableFooterView;
+            CGRect f = footer.frame;
             if (fabs(f.size.width - tv.bounds.size.width) > 0.5f || fabs(f.size.height - 54.0f) > 0.5f) {
                 f.size.width = tv.bounds.size.width;
                 f.size.height = 54.0f;
-                tv.tableFooterView.frame = f;
+                footer.frame = f;
+                tv.tableFooterView = footer;
             }
         }
     } else {

@@ -76,6 +76,7 @@ static void perform_rebinding_with_section(struct rebindings_entry *rebindings,
     size_t count = section->size / sizeof(void *);
     size_t max_count = (size_t)(nindirectsyms - section->reserved1);
     if (count > max_count) count = max_count;
+    vm_address_t last_rw_page = 0;
     for (size_t i = 0; i < count; i++) {
         uint32_t symtab_index = indirect_symbol_indices[i];
         if (symtab_index == INDIRECT_SYMBOL_ABS ||
@@ -105,24 +106,32 @@ static void perform_rebinding_with_section(struct rebindings_entry *rebindings,
                         *(cur->rebindings[j].replaced) = indirect_symbol_bindings[i];
                     }
                     vm_address_t page = trunc_page((vm_address_t)&indirect_symbol_bindings[i]);
-                    kern_return_t kr = vm_protect(mach_task_self(), page, vm_page_size, FALSE,
-                                                  VM_PROT_READ | VM_PROT_WRITE);
-                    if (kr != KERN_SUCCESS) {
-                        kr = vm_protect(mach_task_self(), page, vm_page_size, FALSE,
-                                        VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
-                    }
-                    if (kr == KERN_SUCCESS) {
-                        indirect_symbol_bindings[i] = cur->rebindings[j].replacement;
-                        if (is_data_const) {
-                            vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ);
+                    if (page != last_rw_page) {
+                        if (is_data_const && last_rw_page != 0) {
+                            vm_protect(mach_task_self(), last_rw_page, vm_page_size, FALSE, VM_PROT_READ);
                         }
+                        kern_return_t kr = vm_protect(mach_task_self(), page, vm_page_size, FALSE,
+                                                      VM_PROT_READ | VM_PROT_WRITE);
+                        if (kr != KERN_SUCCESS) {
+                            kr = vm_protect(mach_task_self(), page, vm_page_size, FALSE,
+                                            VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+                        }
+                        if (kr != KERN_SUCCESS) {
+                            last_rw_page = 0;
+                            goto symbol_loop;
+                        }
+                        last_rw_page = page;
                     }
+                    indirect_symbol_bindings[i] = cur->rebindings[j].replacement;
                     goto symbol_loop;
                 }
             }
             cur = cur->next;
         }
     symbol_loop:;
+    }
+    if (is_data_const && last_rw_page != 0) {
+        vm_protect(mach_task_self(), last_rw_page, vm_page_size, FALSE, VM_PROT_READ);
     }
 }
 
@@ -139,26 +148,53 @@ static void rebind_symbols_for_image(struct rebindings_entry *rebindings,
         return;
     }
 
+    if (header->magic != MH_MAGIC_64) {
+        return;
+    }
+
     const struct segment_command_64 *cur_seg_cmd;
     const struct segment_command_64 *linkedit_segment = NULL;
     const struct symtab_command *symtab_cmd = NULL;
     const struct dysymtab_command *dysymtab_cmd = NULL;
 
-    uintptr_t cur = (uintptr_t)header + sizeof(struct mach_header_64);
-    for (uint32_t i = 0; i < header->ncmds; i++, cur += cur_seg_cmd->cmdsize) {
+    uintptr_t cmds_start = (uintptr_t)header + sizeof(struct mach_header_64);
+    uintptr_t cmds_end = cmds_start + header->sizeofcmds;
+    if (cmds_end < cmds_start) {
+        return;
+    }
+
+    uintptr_t cur = cmds_start;
+    for (uint32_t i = 0; i < header->ncmds; i++) {
+        if (cur + sizeof(struct load_command) > cmds_end) {
+            return;
+        }
         cur_seg_cmd = (const struct segment_command_64 *)cur;
-        if (cur_seg_cmd->cmd == LC_SEGMENT_64) {
+        if (cur_seg_cmd->cmdsize < sizeof(struct load_command) || cur_seg_cmd->cmdsize > cmds_end - cur) {
+            return;
+        }
+        if (cur_seg_cmd->cmd == LC_SEGMENT_64 && cur_seg_cmd->cmdsize >= sizeof(struct segment_command_64)) {
             if (strcmp(cur_seg_cmd->segname, SEG_LINKEDIT) == 0) {
                 linkedit_segment = cur_seg_cmd;
             }
-        } else if (cur_seg_cmd->cmd == LC_SYMTAB) {
+        } else if (cur_seg_cmd->cmd == LC_SYMTAB && cur_seg_cmd->cmdsize >= sizeof(struct symtab_command)) {
             symtab_cmd = (const struct symtab_command *)cur_seg_cmd;
-        } else if (cur_seg_cmd->cmd == LC_DYSYMTAB) {
+        } else if (cur_seg_cmd->cmd == LC_DYSYMTAB && cur_seg_cmd->cmdsize >= sizeof(struct dysymtab_command)) {
             dysymtab_cmd = (const struct dysymtab_command *)cur_seg_cmd;
         }
+        cur += cur_seg_cmd->cmdsize;
     }
 
     if (!symtab_cmd || !dysymtab_cmd || !linkedit_segment || !dysymtab_cmd->nindirectsyms) {
+        return;
+    }
+    uint64_t linkedit_end = linkedit_segment->fileoff + linkedit_segment->filesize;
+    if (linkedit_end < linkedit_segment->fileoff ||
+        symtab_cmd->symoff < linkedit_segment->fileoff ||
+        symtab_cmd->stroff < linkedit_segment->fileoff ||
+        dysymtab_cmd->indirectsymoff < linkedit_segment->fileoff ||
+        (uint64_t)symtab_cmd->symoff + (uint64_t)symtab_cmd->nsyms * sizeof(struct nlist_64) > linkedit_end ||
+        (uint64_t)symtab_cmd->stroff + (uint64_t)symtab_cmd->strsize > linkedit_end ||
+        (uint64_t)dysymtab_cmd->indirectsymoff + (uint64_t)dysymtab_cmd->nindirectsyms * sizeof(uint32_t) > linkedit_end) {
         return;
     }
 
@@ -167,12 +203,16 @@ static void rebind_symbols_for_image(struct rebindings_entry *rebindings,
     const char *strtab = (const char *)(linkedit_base + symtab_cmd->stroff);
     const uint32_t *indirect_symtab = (const uint32_t *)(linkedit_base + dysymtab_cmd->indirectsymoff);
 
-    cur = (uintptr_t)header + sizeof(struct mach_header_64);
+    cur = cmds_start;
     for (uint32_t i = 0; i < header->ncmds; i++, cur += cur_seg_cmd->cmdsize) {
         cur_seg_cmd = (const struct segment_command_64 *)cur;
-        if (cur_seg_cmd->cmd == LC_SEGMENT_64) {
+        if (cur_seg_cmd->cmd == LC_SEGMENT_64 && cur_seg_cmd->cmdsize >= sizeof(struct segment_command_64)) {
             int is_data_const = (strcmp(cur_seg_cmd->segname, "__DATA_CONST") == 0);
             if (strcmp(cur_seg_cmd->segname, SEG_DATA) != 0 && !is_data_const) {
+                continue;
+            }
+            size_t sects_space = cur_seg_cmd->cmdsize - sizeof(struct segment_command_64);
+            if ((size_t)cur_seg_cmd->nsects > sects_space / sizeof(struct section_64)) {
                 continue;
             }
             for (uint32_t j = 0; j < cur_seg_cmd->nsects; j++) {

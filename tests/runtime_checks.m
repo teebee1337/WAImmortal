@@ -1049,6 +1049,35 @@ static int checkManualReceipts(id settings) {
     return 0;
 }
 
+@interface WAChatListViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
+@property (nonatomic, strong) UITableView *tableView;
+@end
+@implementation WAChatListViewController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.tableView = [[UITableView alloc] initWithFrame:CGRectMake(0, 0, 320, 480) style:UITableViewStylePlain];
+    self.tableView.dataSource = self;
+    self.tableView.delegate = self;
+    [self.view addSubview:self.tableView];
+}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 23; }
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (section == 3) return 1;
+    if (section == 18) return 5;
+    return 0;
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    return [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"c"];
+}
+- (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section { return 24.0f; }
+- (CGFloat)tableView:(UITableView *)tableView estimatedHeightForHeaderInSection:(NSInteger)section { return 24.0f; }
+- (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section {
+    UIView *v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 24)];
+    v.tag = 77;
+    return v;
+}
+@end
+
 static int checkFullFeatures(void) {
     Class settingsClass = NSClassFromString(@"WAImmortalSettings");
     id settings = [(Class<WATestSettings>)settingsClass sharedSettings];
@@ -1216,12 +1245,34 @@ static int checkFullFeatures(void) {
     CHECK(dispatch_semaphore_wait(boolObjSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC))) == 0);
     CHECK(boolObjOk && boolObjErr == nil && storage.deletedViewOnceCount == 0);
 
+    dispatch_semaphore_t structSem = dispatch_semaphore_create(0);
+    __block BOOL structCalled = NO;
+    [storage deleteExpiredViewOnceContent:voMsg completion:^(CGRect rect) {
+        (void)rect;
+        structCalled = YES;
+        dispatch_semaphore_signal(structSem);
+    }];
+    CHECK(dispatch_semaphore_wait(structSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(100 * NSEC_PER_MSEC))) != 0);
+    CHECK(!structCalled && storage.deletedViewOnceCount == 0);
+
+    dispatch_semaphore_t fourArgSem = dispatch_semaphore_create(0);
+    __block BOOL fourArgCalled = NO;
+    [storage deleteExpiredViewOnceContent:voMsg completion:^(id a, id b, id c, id d) {
+        (void)a; (void)b; (void)c; (void)d;
+        fourArgCalled = YES;
+        dispatch_semaphore_signal(fourArgSem);
+    }];
+    CHECK(dispatch_semaphore_wait(fourArgSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(100 * NSEC_PER_MSEC))) != 0);
+    CHECK(!fourArgCalled && storage.deletedViewOnceCount == 0);
+
     Class settingsVCClass = NSClassFromString(@"WAImmortalSettingsViewController");
     CHECK(settingsVCClass != Nil);
     UITableViewController *settingsVC = [settingsVCClass new];
     [settingsVC loadViewIfNeeded];
     UITableViewCell *channelsCell = [settingsVC tableView:settingsVC.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:1 inSection:2]];
     CHECK([channelsCell.detailTextLabel.text isEqualToString:@"Removes Updates tab (Status & Channels) from bottom bar"]);
+    NSString *section1Footer = [settingsVC tableView:settingsVC.tableView titleForFooterInSection:1];
+    CHECK([section1Footer containsString:@"chat-list previews"]);
 
     [settings setValue:@NO forKey:@"antiViewOnce"];
     CHECK([voMsg isViewOnceOpened] && [voMsg isViewOnceExpired] && [voMsg shouldExpireViewOnceContent]);
@@ -1255,6 +1306,20 @@ static int checkFullFeatures(void) {
     [win addSubview:nfdBanner];
     CHECK(nfdBanner.hidden);
     puts("PASS banner scan survives NSProxy and scalar -config getters while hiding composed and decomposed OS update banners");
+
+    [settings setValue:@1 forKey:@"archivedChatsPosition"];
+    WAChatListViewController *chatList = [WAChatListViewController new];
+    [chatList loadViewIfNeeded];
+    [chatList.tableView reloadData];
+    [chatList.tableView layoutIfNeeded];
+    CHECK([chatList tableView:chatList.tableView heightForHeaderInSection:18] == 24.0f);
+    CHECK([chatList tableView:chatList.tableView heightForHeaderInSection:19] == 0.0001f);
+    CHECK([chatList tableView:chatList.tableView estimatedHeightForHeaderInSection:18] == 24.0f);
+    CHECK([chatList tableView:chatList.tableView estimatedHeightForHeaderInSection:22] == 0.0001f);
+    CHECK([chatList tableView:chatList.tableView viewForHeaderInSection:18].tag == 77);
+    CHECK([chatList tableView:chatList.tableView viewForHeaderInSection:19].tag == 0);
+    [settings setValue:@0 forKey:@"archivedChatsPosition"];
+    puts("PASS Archived trailing empty section header suppression works without UITableView recursion");
     return 0;
 }
 
@@ -1379,7 +1444,7 @@ int main(int argc, char **argv) {
         } else if (disabled) {
             CHECK([termData.osVersion isEqualToString:version]);
         }
-        NSString *cache = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"WAImmortal/SystemVersion.plist"];
+        NSString *cache = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"WAImmortal/SystemVersion.plist"];
         CHECK([cache hasPrefix:[home stringByAppendingString:@"/"]]);
         CHECK([files fileExistsAtPath:cache] == !disabled);
         if (!disabled) CHECK([files removeItemAtPath:cache error:nil]);

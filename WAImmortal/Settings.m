@@ -130,7 +130,9 @@ static void waimmortal_migrateLegacySettings(void) {
 // -------------------------------------------------------------
 // In-App Settings Table View Controller
 // -------------------------------------------------------------
-@implementation WAImmortalSettingsViewController
+@implementation WAImmortalSettingsViewController {
+    NSString *_cachedBiometryName;
+}
 
 - (instancetype)init {
     return [super initWithStyle:UITableViewStyleInsetGrouped];
@@ -143,6 +145,11 @@ static void waimmortal_migrateLegacySettings(void) {
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 64.0;
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(dismissSelf)];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    _cachedBiometryName = waimmortal_biometryName();
 }
 
 - (void)dismissSelf {
@@ -167,7 +174,7 @@ static void waimmortal_migrateLegacySettings(void) {
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     switch (section) {
         case 0: return @"Manual Blue Ticks only dispatches read receipts once you actually send a reply in that chat. Freeze Last Seen can also stop WhatsApp from showing you other people's online status.";
-        case 1: return @"Call Confirm prevents accidental calls. Unlimited Pins & Forward Bypass remove arbitrary client caps.";
+        case 1: return @"Call Confirm prevents accidental calls. Unlimited Pins & Forward Bypass remove arbitrary client caps. Lock All Chats protects opened conversations only; chat-list previews and search results remain visible.";
         case 2: return @"Hiding the Meta AI button leaves the regular Meta AI chat entry in your chats list intact. With Shake to Open off, use the shield button in WhatsApp Settings.";
         case 3: return @"Voice Note Exporter enables native Save / Share on voice memos to export them directly to Files.";
         case 4: return [NSString stringWithFormat:@"Auto matches your hardware to the latest Apple-patched iOS & build for WhatsApp's servers while keeping runtime checks on your installed iOS version. Restart WhatsApp after changing Spoof Profile.\n\nWAImmortal %s", WAIMMORTAL_VERSION];
@@ -198,7 +205,10 @@ NSString *waimmortal_biometryName(void) {
 }
 
 - (NSString *)biometryName {
-    return waimmortal_biometryName();
+    if (!_cachedBiometryName) {
+        _cachedBiometryName = waimmortal_biometryName();
+    }
+    return _cachedBiometryName;
 }
 
 - (UISwitch *)makeToggleWithTag:(NSInteger)tag isOn:(BOOL)isOn {
@@ -292,11 +302,13 @@ NSString *waimmortal_biometryName(void) {
                 cell.detailTextLabel.text = @"Bypass local 5-chat forward limit (server limits may still apply)";
                 cell.accessoryView = [self makeToggleWithTag:402 isOn:s.bypassForwardLimit];
                 break;
-            case 3:
-                cell.textLabel.text = [NSString stringWithFormat:@"Lock All Chats (%@)", [self biometryName]];
-                cell.detailTextLabel.text = [NSString stringWithFormat:@"Require %@ when opening any conversation", [self biometryName]];
+            case 3: {
+                NSString *bio = [self biometryName];
+                cell.textLabel.text = [NSString stringWithFormat:@"Lock All Chats (%@)", bio];
+                cell.detailTextLabel.text = [NSString stringWithFormat:@"Require %@ when opening any conversation", bio];
                 cell.accessoryView = [self makeToggleWithTag:404 isOn:s.lockAllChats];
                 break;
+            }
         }
     } else if (indexPath.section == 2) {
         // Interface & Declutter

@@ -152,19 +152,6 @@ static BOOL waimmortal_isBannerLikeClass(Class cls) {
     return banner;
 }
 
-static void waimmortal_collapseBannerView(UIView *v) {
-    if (!v.hidden || v.alpha > 0.01f || v.userInteractionEnabled) {
-        v.hidden = YES;
-        v.alpha = 0.0;
-        v.userInteractionEnabled = NO;
-    }
-    CGRect f = v.frame;
-    if (f.size.height > 0.5f) {
-        f.size.height = 0.0;
-        v.frame = f;
-    }
-}
-
 static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
     if (!v || depth > 8) return;
     if ([v isKindOfClass:[UITabBar class]] ||
@@ -173,10 +160,7 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
     }
     if ([v isKindOfClass:[UITableView class]]) {
         UITableView *tv = (UITableView *)v;
-        if (tv.tableHeaderView && !tv.tableHeaderView.hidden &&
-            waimmortal_bannerViewContainsOSUpdateWarning(tv.tableHeaderView, 0, YES)) {
-            waimmortal_collapseBannerView(tv.tableHeaderView);
-        }
+        waimmortal_collapseOSUpdateTableHeader(tv);
         // Walk existing subviews without touching tv.visibleCells (which forces UITableView layout mid-layout).
         for (UIView *sub in tv.subviews) {
             waimmortal_scanAndHideOSUpdateBanner(sub, depth + 1);
@@ -186,13 +170,13 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
     if ([v isKindOfClass:[UITableViewCell class]]) {
         if (!v.hidden &&
             waimmortal_isBannerLikeClass([v class]) &&
-            waimmortal_bannerViewContainsOSUpdateWarning(v, 0, YES)) {
+            waimmortal_bannerViewContainsOSUpdateWarning(v, 0)) {
             waimmortal_collapseBannerView(v);
         }
         return;
     }
     if (waimmortal_isBannerLikeClass([v class])) {
-        if (!v.hidden && waimmortal_bannerViewContainsOSUpdateWarning(v, 0, YES)) {
+        if (!v.hidden && waimmortal_bannerViewContainsOSUpdateWarning(v, 0)) {
             waimmortal_collapseBannerView(v);
             return;
         }
@@ -208,7 +192,7 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
     %orig;
     if (!self.window) return;
     if (waimmortal_isBannerLikeClass([self class])) {
-        if (!self.hidden && waimmortal_bannerViewContainsOSUpdateWarning(self, 0, YES)) {
+        if (!self.hidden && waimmortal_bannerViewContainsOSUpdateWarning(self, 0)) {
             waimmortal_collapseBannerView(self);
         }
     }
@@ -268,7 +252,7 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
     id cell = %orig;
     if (cell && !waimmortal_isProxyObject(cell) &&
         [cell isKindOfClass:[UIView class]] &&
-        waimmortal_bannerViewContainsOSUpdateWarning((UIView *)cell, 0, YES)) {
+        waimmortal_bannerViewContainsOSUpdateWarning((UIView *)cell, 0)) {
         return nil;
     }
     return cell;
@@ -278,7 +262,7 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
     id cell = %orig;
     if (cell && !waimmortal_isProxyObject(cell) &&
         [cell isKindOfClass:[UIView class]] &&
-        waimmortal_bannerViewContainsOSUpdateWarning((UIView *)cell, 0, YES)) {
+        waimmortal_bannerViewContainsOSUpdateWarning((UIView *)cell, 0)) {
         return nil;
     }
     return cell;
@@ -293,7 +277,7 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
 
 - (void)layoutSubviews {
     %orig;
-    if (!self.hidden && waimmortal_bannerViewContainsOSUpdateWarning(self, 0, YES)) {
+    if (!self.hidden && waimmortal_bannerViewContainsOSUpdateWarning(self, 0)) {
         waimmortal_collapseBannerView(self);
     }
 }

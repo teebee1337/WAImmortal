@@ -281,12 +281,9 @@ static NSArray *waimmortal_filterOSUpdatePromotions(NSArray *promotions) {
     return filtered ? [filtered copy] : promotions;
 }
 
-static BOOL waimmortal_bannerViewContainsOSUpdateWarning(UIView *v, int depth, BOOL allowTableCells) {
+static BOOL waimmortal_bannerViewContainsOSUpdateWarning(UIView *v, int depth) {
     if (!v || depth > 10 || waimmortal_isProxyObject(v)) return NO;
     if ([v isKindOfClass:[UITabBar class]] || [v isKindOfClass:[UINavigationBar class]]) {
-        return NO;
-    }
-    if (!allowTableCells && ([v isKindOfClass:[UITableView class]] || [v isKindOfClass:[UITableViewCell class]])) {
         return NO;
     }
 
@@ -332,9 +329,32 @@ static BOOL waimmortal_bannerViewContainsOSUpdateWarning(UIView *v, int depth, B
     } @catch (NSException *e) {}
 
     for (UIView *sub in v.subviews) {
-        if (waimmortal_bannerViewContainsOSUpdateWarning(sub, depth + 1, allowTableCells)) {
+        if (waimmortal_bannerViewContainsOSUpdateWarning(sub, depth + 1)) {
             return YES;
         }
     }
     return NO;
+}
+
+static void waimmortal_collapseBannerView(UIView *v) {
+    if (!v.hidden || v.alpha > 0.01f || v.userInteractionEnabled) {
+        v.hidden = YES;
+        v.alpha = 0.0;
+        v.userInteractionEnabled = NO;
+    }
+    CGRect f = v.frame;
+    if (f.size.height > 0.5f) {
+        f.size.height = 0.0;
+        v.frame = f;
+    }
+}
+
+static void waimmortal_collapseOSUpdateTableHeader(UITableView *tv) {
+    UIView *header = tv.tableHeaderView;
+    if (!header || header.hidden) return;
+    if (waimmortal_bannerViewContainsOSUpdateWarning(header, 0)) {
+        waimmortal_collapseBannerView(header);
+        // Reassign so UITableView recalculates reserved header height instead of leaving a blank gap.
+        tv.tableHeaderView = header;
+    }
 }

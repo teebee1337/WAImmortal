@@ -655,9 +655,9 @@ static void waimmortal_prepareSystemVersionSnapshot(void) {
     NSData *outData = [NSPropertyListSerialization dataWithPropertyList:rewritten format:fmt options:0 error:nil];
     if (!outData) return;
     gSystemVersionSnapshotData = outData;
-    NSString *caches = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES) firstObject];
-    if (!caches.length) return;
-    NSString *dir = [caches stringByAppendingPathComponent:@"WAImmortal"];
+    NSString *appSupport = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) firstObject];
+    if (!appSupport.length) return;
+    NSString *dir = [appSupport stringByAppendingPathComponent:@"WAImmortal"];
     NSString *path = [dir stringByAppendingPathComponent:@"SystemVersion.plist"];
     if ([[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil] &&
         [outData writeToFile:path options:NSDataWritingAtomic error:nil]) {
