@@ -19,6 +19,7 @@
 #include <limits.h>
 #include <string.h>
 #include <errno.h>
+#include <time.h>
 
 static NSInteger waimmortal_configuredProfile(void) { return 0; }
 #import "../WAImmortal/WAVersionRuntime.h"
@@ -292,6 +293,10 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{ chatListClass = NSClassFromString(@"WAChatListViewController"); });
     if (chatListClass && [self class] == chatListClass) {
+        static uint64_t lastChatListScanNs = 0;
+        uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (lastChatListScanNs != 0 && nowNs - lastChatListScanNs < 500000000ULL) return;
+        lastChatListScanNs = nowNs;
         waimmortal_scanAndHideOSUpdateBanner(self.view, 0);
     }
 }

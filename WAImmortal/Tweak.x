@@ -962,6 +962,29 @@ static BOOL waimmortal_isMessageRevoked(id message) {
 
 static void waimmortal_refreshTrackedMessageCells(void);
 
+static void waimmortal_writeRevokedStoreNow(void) {
+    NSArray<NSString *> *snapshot = nil;
+    os_unfair_lock_lock(&gWAIRevokedLock);
+    gWAIRevokedSaveScheduled = NO;
+    if (gWAIRevokedDirty && gWAIRevokedKeys) {
+        gWAIRevokedDirty = NO;
+        snapshot = [gWAIRevokedKeys.array copy];
+    }
+    os_unfair_lock_unlock(&gWAIRevokedLock);
+    if (!snapshot) return;
+    NSString *path = waimmortal_revokedStorePath();
+    if (!path.length) return;
+    NSString *dir = [path stringByDeletingLastPathComponent];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    if ([snapshot writeToFile:path atomically:YES]) {
+        [[NSURL fileURLWithPath:path] setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
+    } else {
+        os_unfair_lock_lock(&gWAIRevokedLock);
+        gWAIRevokedDirty = YES;
+        os_unfair_lock_unlock(&gWAIRevokedLock);
+    }
+}
+
 static void waimmortal_flushRevokedStoreIfNeeded(void) {
     void (^endBGTask)(void) = nil;
     if ([NSThread isMainThread]) {
@@ -984,22 +1007,7 @@ static void waimmortal_flushRevokedStoreIfNeeded(void) {
     }
     dispatch_async(waimmortal_revokedPersistQueue(), ^{
         @try {
-            NSArray<NSString *> *snapshot = nil;
-            os_unfair_lock_lock(&gWAIRevokedLock);
-            gWAIRevokedSaveScheduled = NO;
-            if (gWAIRevokedDirty && gWAIRevokedKeys) {
-                gWAIRevokedDirty = NO;
-                snapshot = [gWAIRevokedKeys.array copy];
-            }
-            os_unfair_lock_unlock(&gWAIRevokedLock);
-            if (snapshot) {
-                NSString *path = waimmortal_revokedStorePath();
-                if (path.length) {
-                    NSString *dir = [path stringByDeletingLastPathComponent];
-                    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-                    [snapshot writeToFile:path atomically:YES];
-                }
-            }
+            waimmortal_writeRevokedStoreNow();
         } @finally {
             if (endBGTask) {
                 dispatch_async(dispatch_get_main_queue(), endBGTask);
@@ -1033,7 +1041,7 @@ static void waimmortal_markMessageRevoked(id message) {
 
     if (scheduleWrite) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)), waimmortal_revokedPersistQueue(), ^{
-            waimmortal_flushRevokedStoreIfNeeded();
+            waimmortal_writeRevokedStoreNow();
         });
     }
     if (added) {
@@ -1340,7 +1348,9 @@ static void waimmortal_invokeCompletionBlock(id completion, BOOL defaultBool) {
         NSMethodSignature *ms = [NSMethodSignature signatureWithObjCTypes:sig];
         if (!ms) return;
         char retType = waimmortal_stripObjCTypeQualifiers([ms methodReturnType]);
-        if (retType == '{' || retType == '(' || ms.methodReturnLength > 16) return;
+        if (retType != 'v' && !waimmortal_isBoolBlockArg(retType) &&
+            !waimmortal_isInt32BlockArg(retType) && !waimmortal_isInt64BlockArg(retType) &&
+            retType != 'd' && retType != 'f') return;
 
         NSUInteger argc = ms.numberOfArguments;
         if (argc <= 1) {
@@ -1974,10 +1984,10 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
     if (s.hideMetaAIButton && (flags & kWAIClassFlagFABVC)) {
         waimmortal_hideViewCompletely(self.view);
     } else if (flags & kWAIClassFlagChatList) {
-        static CFAbsoluteTime lastChatListScan = 0;
-        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-        if (now - lastChatListScan < 0.5) return;
-        lastChatListScan = now;
+        static uint64_t lastChatListScanNs = 0;
+        uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (lastChatListScanNs != 0 && nowNs - lastChatListScanNs < 500000000ULL) return;
+        lastChatListScanNs = nowNs;
         if (s.hideMetaAIButton && self.navigationController) {
             scanAndHideMetaAI(self.navigationController.view, 0);
         }
@@ -2071,7 +2081,7 @@ static BOOL waimmortal_isChannelsTab(UIViewController *vc) {
         if (root) {
             NSString *childClass = NSStringFromClass([root class]);
             NSString *childTitle = root.title ?: (root.navigationItem.title ?: @"");
-            if (([childClass containsString:@"Newsletter"] || [childClass containsString:@"Status"]) &&
+            if (([childClass containsString:@"Newsletter"] || [childClass containsString:@"Updates"] || [childClass containsString:@"Status"]) &&
                 ![childClass containsString:@"Chat"] && ![childClass containsString:@"Message"]) return YES;
             if ([childTitle localizedCaseInsensitiveContainsString:@"Updates"] ||
                 [childTitle localizedCaseInsensitiveContainsString:@"Channels"] ||
@@ -2341,6 +2351,7 @@ static BOOL waimmortal_hasHiddenTabs(void) {
     UILabel *_titleLabel;
     UIImageView *_chevronView;
     UIView *_separator;
+    BOOL _chevronIsRTL;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -2412,8 +2423,11 @@ static BOOL waimmortal_hasHiddenTabs(void) {
     _titleLabel.textAlignment = isRTL ? NSTextAlignmentRight : NSTextAlignmentLeft;
     _chevronView.frame = CGRectMake(isRTL ? 20.0f : (w - 34.0f), (h - 14.0f) / 2.0f, 14.0f, 14.0f);
     if (@available(iOS 13.0, *)) {
-        UIImage *chev = [UIImage systemImageNamed:@"chevron.right"];
-        _chevronView.image = isRTL ? [chev imageFlippedForRightToLeftLayoutDirection] : chev;
+        if (isRTL != _chevronIsRTL) {
+            UIImage *chev = [UIImage systemImageNamed:@"chevron.right"];
+            _chevronView.image = isRTL ? [chev imageFlippedForRightToLeftLayoutDirection] : chev;
+            _chevronIsRTL = isRTL;
+        }
     }
     _separator.frame = CGRectMake(isRTL ? 0.0f : 60.0f, h - 0.5f, w - 60.0f, 0.5f);
 }
@@ -2450,6 +2464,7 @@ static UITableView *waimmortal_findTableView(UIView *view) {
 static BOOL gUserHasArchivedChats = NO;
 static BOOL gArchivedChatsChecked = NO;
 static char kWAIOrigChatListFooterKey;
+static char kWAILastArchivedPosKey;
 
 static BOOL waimmortal_isMainChatListVC(UIViewController *vc) {
     return vc && [NSStringFromClass([vc class]) isEqualToString:@"WAChatListViewController"];
@@ -2498,6 +2513,7 @@ static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger 
 - (void)viewDidLoad {
     %orig;
     if (!waimmortal_isMainChatListVC(self)) return;
+    objc_setAssociatedObject(self, &kWAILastArchivedPosKey, @([WAImmortalSettings sharedSettings].archivedChatsPosition), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [[NSNotificationCenter defaultCenter] removeObserver:self name:@"WAImmortalSettingsChangedNotification" object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(waimmortal_handleSettingsChanged:)
@@ -2508,10 +2524,14 @@ static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger 
 %new
 - (void)waimmortal_handleSettingsChanged:(NSNotification *)note {
     if (!waimmortal_isMainChatListVC(self)) return;
+    NSInteger currentPos = [WAImmortalSettings sharedSettings].archivedChatsPosition;
+    NSNumber *lastPos = objc_getAssociatedObject(self, &kWAILastArchivedPosKey);
+    if (lastPos && lastPos.integerValue == currentPos) return;
+    objc_setAssociatedObject(self, &kWAILastArchivedPosKey, @(currentPos), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if ([self respondsToSelector:@selector(updateArchivedRowIfNeeded)]) {
         [self updateArchivedRowIfNeeded];
     }
-    UITableView *tv = waimmortal_safeObjectProperty(self, @selector(tableView)) ?: waimmortal_findTableView(self.view);
+    UITableView *tv = waimmortal_safeObjectProperty(self, @selector(tableView)) ?: waimmortal_findTableView(self.viewIfLoaded);
     if (tv) {
         [tv reloadData];
     }
@@ -3185,7 +3205,7 @@ static char kWAIViewOnceMessageAssocKey;
 static char kWAICachedCandidatePtrKey;
 static char kWAINavItemPinnedSaveItemKey;
 static __thread BOOL tWAIUpdatingPinnedNavItems = NO;
-static CFAbsoluteTime gWAILastViewOnceSaveTapTime = 0.0;
+static uint64_t gWAILastViewOnceSaveTapNs = 0;
 
 static NSString *waimmortal_extractViewOnceMediaPath(id rawObj, id fallbackCtx) {
     if (!rawObj || waimmortal_isProxyObject(rawObj)) return nil;
@@ -3317,9 +3337,9 @@ static BOOL waimmortal_isAudioExtension(NSString *ext) {
 
 static void waimmortal_saveViewOnceFromController(UIViewController *vc, id rawMsg) {
     if (!vc) return;
-    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (now - gWAILastViewOnceSaveTapTime < 0.8) return;
-    gWAILastViewOnceSaveTapTime = now;
+    uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (gWAILastViewOnceSaveTapNs != 0 && nowNs - gWAILastViewOnceSaveTapNs < 800000000ULL) return;
+    gWAILastViewOnceSaveTapNs = nowNs;
 
     @try {
         id msg = waimmortal_unwrapMessageObject(rawMsg);
@@ -3991,7 +4011,9 @@ static void waimmortal_updateViewOnceSaveButton(UIViewController *vc, id explici
 static UIViewController *waimmortal_getTopViewController(void) {
     UIWindow *window = waimmortal_activeKeyWindow();
     UIViewController *top = window.rootViewController;
-    while (top.presentedViewController) top = top.presentedViewController;
+    while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) {
+        top = top.presentedViewController;
+    }
     return top;
 }
 
@@ -4089,8 +4111,8 @@ static void waimmortal_showChatLockOverlayWithMode(UIViewController *vc, BOOL tr
         if (fr && fr != vc && [fr conformsToProtocol:@protocol(UITextInput)]) {
             [fr resignFirstResponder];
         }
-        waimmortal_setChatAccessoryHidden(vc, YES);
     }
+    waimmortal_setChatAccessoryHidden(vc, YES);
 
     UIView *existing = [root viewWithTag:kWAIChatLockOverlayTag];
     if (existing) {
@@ -4647,37 +4669,41 @@ static void waimmortal_logMissingHooks(void) {
     static const struct {
         const char *cls;
         const char *sel;
+        BOOL isClassMethod;
     } kChecks[] = {
-        {"WASettingsViewController", "viewDidLoad"},
-        {"WAChatListViewController", "shouldShowArchivedChatsRow"},
-        {"WAChatViewController", "setChatSession:"},
-        {"WAChatStorage", "revokeIncomingMessage:updatedStanzaID:outOfOrder:revokeDate:deferAction:"},
-        {"WAChatStorage", "deleteExpiredViewOnceContent:completion:"},
-        {"WADecryptedMessagePayloadMessageProcessorRevoke", "shouldQuietlyIgnoreDisallowedRevokeMessageStanza:input:messageToRevoke:messageRevocationSignal:revokeTooOld:revokePayment:pollAddOptionRevoke:"},
-        {"XMPPConnectionMain", "sendReadReceiptsForMessagesIfNeeded:"},
-        {"XMPPConnectionMain", "sendReadReceiptsForMessagesIfNeeded:peripheralDeviceOrigin:"},
-        {"XMPPPresenceControllerMain", "sendPresenceWithNickname:"},
-        {"WAMessageSender", "sendMessage:"},
-        {"WAMessage", "isViewOnce"},
-        {"WAMessage", "saveMediaToCameraRoll"},
-        {"WAMessage", "isEligibleForPlayedReceipts"},
-        {"WAViewOnceMessageViewController", "initWithMessage:dependencies:userContext:protectedViewController:"},
-        {"WAMediaBrowserViewController", "updateOverflowMenuItemsForMedia:"},
-        {"WABlockScreenshotViewProvider", "isProtected"},
-        {"WAStatusViewerViewController", "markCurrentStatusAsViewed"},
-        {"WAStatusViewerSectionView", "headerViewMenuForMoreOptions:"},
-        {"WACallManager", "attemptOutgoingVoiceCallWithParams:completion:"},
-        {"WAForwardPickerViewController", "forwardLimit"},
-        {"WABannersManager", "eligibleBannerCell"},
-        {"WAQuickPromotionsManager", "chooseBestPromotionForSurfaceID:triggerID:"},
+        {"WASettingsViewController", "viewDidLoad", NO},
+        {"WAChatListViewController", "shouldShowArchivedChatsRow", NO},
+        {"WAChatViewController", "setChatSession:", NO},
+        {"WAChatStorage", "revokeIncomingMessage:updatedStanzaID:outOfOrder:revokeDate:deferAction:", NO},
+        {"WAChatStorage", "deleteExpiredViewOnceContent:completion:", NO},
+        {"WADecryptedMessagePayloadMessageProcessorRevoke", "shouldQuietlyIgnoreDisallowedRevokeMessageStanza:input:messageToRevoke:messageRevocationSignal:revokeTooOld:revokePayment:pollAddOptionRevoke:", NO},
+        {"XMPPConnectionMain", "sendReadReceiptsForMessagesIfNeeded:", NO},
+        {"XMPPConnectionMain", "sendReadReceiptsForMessagesIfNeeded:peripheralDeviceOrigin:", NO},
+        {"XMPPPresenceControllerMain", "sendPresenceWithNickname:", NO},
+        {"WAMessageSender", "sendMessage:", NO},
+        {"WAMessage", "isViewOnce", NO},
+        {"WAMessage", "saveMediaToCameraRoll", NO},
+        {"WAMessage", "isEligibleForPlayedReceipts", NO},
+        {"WAViewOnceMessageViewController", "initWithMessage:dependencies:userContext:protectedViewController:", NO},
+        {"WAMediaBrowserViewController", "updateOverflowMenuItemsForMedia:", NO},
+        {"WABlockScreenshotViewProvider", "isProtected", NO},
+        {"WAStatusViewerViewController", "markCurrentStatusAsViewed", NO},
+        {"WAStatusViewerSectionView", "headerViewMenuForMoreOptions:", NO},
+        {"WDSMenuConfiguration", "deferredWithTitle:groups:", YES},
+        {"WDSActionConfiguration", "actionWithTitle:callback:", YES},
+        {"WACallManager", "attemptOutgoingVoiceCallWithParams:completion:", NO},
+        {"WAForwardPickerViewController", "forwardLimit", NO},
+        {"WABannersManager", "eligibleBannerCell", NO},
+        {"WAQuickPromotionsManager", "chooseBestPromotionForSurfaceID:triggerID:", NO},
     };
     NSMutableArray<NSString *> *missing = nil;
     for (size_t i = 0; i < sizeof(kChecks) / sizeof(kChecks[0]); i++) {
         Class cls = objc_getClass(kChecks[i].cls);
         SEL sel = sel_registerName(kChecks[i].sel);
-        if (!cls || !class_getInstanceMethod(cls, sel)) {
+        Method m = cls ? (kChecks[i].isClassMethod ? class_getClassMethod(cls, sel) : class_getInstanceMethod(cls, sel)) : NULL;
+        if (!m) {
             if (!missing) missing = [NSMutableArray array];
-            [missing addObject:[NSString stringWithFormat:@"%s.-%s", kChecks[i].cls, kChecks[i].sel]];
+            [missing addObject:[NSString stringWithFormat:@"%s.%s%s", kChecks[i].cls, kChecks[i].isClassMethod ? "+" : "-", kChecks[i].sel]];
         }
     }
     if (missing.count > 0) {

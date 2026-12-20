@@ -217,11 +217,12 @@
 
 @interface WAChatViewController : UIViewController
 @property (strong) id chatSession;
+@property (strong) UIView *mockAccessory;
 @end
 @implementation WAChatViewController
 - (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; }
 - (void)viewDidDisappear:(BOOL)animated { [super viewDidDisappear:animated]; }
-- (UIView *)inputAccessoryView { return nil; }
+- (UIView *)inputAccessoryView { return self.mockAccessory; }
 @end
 
 @interface WACallManager : NSObject
@@ -252,10 +253,20 @@
 @implementation WATestCallParams
 @end
 
+@interface WATestDismissingVC : UIViewController
+@end
+@implementation WATestDismissingVC
+- (BOOL)isBeingDismissed { return YES; }
+@end
+
 @interface WATestCallPresenter : UIViewController
 @property (strong) UIAlertController *prompt;
+@property (strong) UIViewController *mockDismissingPresented;
 @end
 @implementation WATestCallPresenter
+- (UIViewController *)presentedViewController {
+    return self.mockDismissingPresented ?: [super presentedViewController];
+}
 - (void)presentViewController:(UIViewController *)vc animated:(BOOL)animated completion:(void (^)(void))completion {
     self.prompt = (UIAlertController *)vc;
 }
@@ -734,16 +745,18 @@ static int checkChatLock(id settings) {
     settleMainQueue();
     CHECK(requests == 3 && chat.view.subviews.count == 0);
 
-    // WillResignActive must cover an unlocked chat without invalidating auth or triggering Face ID on return.
+    // WillResignActive must cover an unlocked chat and hide its accessory view without invalidating auth or triggering Face ID on return.
     UIWindow *chatWindow = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 320, 480)];
+    chat.mockAccessory = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 44)];
     chatWindow.rootViewController = chat;
     [chatWindow addSubview:chat.view];
     [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationWillResignActiveNotification object:nil];
     settleMainQueue();
-    CHECK(chat.view.subviews.count == 1 && chat.view.subviews.firstObject.accessibilityViewIsModal);
+    CHECK(chat.view.subviews.count == 1 && chat.view.subviews.firstObject.accessibilityViewIsModal && chat.mockAccessory.hidden);
     [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationDidBecomeActiveNotification object:nil];
     settleMainQueue();
-    CHECK(requests == 3 && chat.view.subviews.count == 0);
+    CHECK(requests == 3 && chat.view.subviews.count == 0 && !chat.mockAccessory.hidden);
+    chat.mockAccessory = nil;
     [chat.view removeFromSuperview];
     chatWindow.rootViewController = nil;
 
@@ -919,7 +932,6 @@ static int checkCallConfirm(id settings) {
     [manager attemptOutgoingVoiceCallWithParams:voiceParams completion:completion];
     settleMainQueue();
     method_setImplementation(sharedApplication, originalApplication);
-    imp_removeBlock(fixtureApplication);
     CHECK([presenter.prompt.title isEqualToString:@"Confirm Voice Call"]);
     UIAlertAction *cancelVoice = presenter.prompt.actions.lastObject;
     void (^cancelVoiceAction)(UIAlertAction *) = [cancelVoice valueForKey:@"handler"];
@@ -928,10 +940,26 @@ static int checkCallConfirm(id settings) {
     CHECK(manager.starts == 2 && completions == 5 && !result);
     presenter.prompt = nil;
 
+    // A dismissing modal must be skipped by waimmortal_getTopViewController so Call Guard still prompts on the parent.
+    presenter.mockDismissingPresented = [WATestDismissingVC new];
+    method_setImplementation(sharedApplication, fixtureApplication);
+    [manager attemptOutgoingVoiceCallWithParams:voiceParams completion:completion];
+    settleMainQueue();
+    method_setImplementation(sharedApplication, originalApplication);
+    presenter.mockDismissingPresented = nil;
+    CHECK([presenter.prompt.title isEqualToString:@"Confirm Voice Call"]);
+    UIAlertAction *cancelDismissVoice = presenter.prompt.actions.lastObject;
+    void (^cancelDismissVoiceAction)(UIAlertAction *) = [cancelDismissVoice valueForKey:@"handler"];
+    CHECK(cancelDismissVoiceAction);
+    cancelDismissVoiceAction(cancelDismissVoice);
+    CHECK(manager.starts == 2 && completions == 6 && !result);
+    presenter.prompt = nil;
+
+    imp_removeBlock(fixtureApplication);
     [settings setValue:@NO forKey:@"callConfirm"];
     [manager attemptOutgoingVoiceCallWithParams:params completion:completion];
-    CHECK(manager.starts == 3 && completions == 6 && result);
-    puts("PASS Call Guard group video label, async grace window and completion on cancel or missing presenter");
+    CHECK(manager.starts == 3 && completions == 7 && result);
+    puts("PASS Call Guard group video label, async grace window, dismissing modal skip and completion on cancel or missing presenter");
     return 0;
 }
 
@@ -1003,7 +1031,18 @@ static int checkAntiRevoke(id settings) {
     UIView *lateBadge = [lateCell.contentView viewWithTag:88412];
     CHECK(lateBadge && !lateBadge.hidden);
 
-    puts("PASS Anti-Revoke preserves original text and draws non-mutating Deleted badge on cell");
+    // Flush revoked store via background notification and confirm it is excluded from backups.
+    [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationDidEnterBackgroundNotification object:nil];
+    usleep(150000);
+    settleMainQueue();
+    NSString *revokedPath = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"WAImmortal/revoked_messages.plist"];
+    if ([[NSFileManager defaultManager] fileExistsAtPath:revokedPath]) {
+        NSNumber *excluded = nil;
+        CHECK([[NSURL fileURLWithPath:revokedPath] getResourceValue:&excluded forKey:NSURLIsExcludedFromBackupKey error:nil] && excluded.boolValue);
+    }
+    [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationDidBecomeActiveNotification object:nil];
+
+    puts("PASS Anti-Revoke preserves original text, draws non-mutating Deleted badge and excludes store from backups");
     return 0;
 }
 
@@ -1091,6 +1130,10 @@ static int checkManualReceipts(id settings) {
 @interface WAStatusUpdatesViewController : UIViewController
 @end
 @implementation WAStatusUpdatesViewController
+@end
+@interface WAUpdatesOnlyViewController : UIViewController
+@end
+@implementation WAUpdatesOnlyViewController
 @end
 @implementation WAChatListViewController
 - (BOOL)shouldShowArchivedChatsRow { return YES; }
@@ -1329,6 +1372,16 @@ static int checkFullFeatures(void) {
     CHECK(dispatch_semaphore_wait(fourArgSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(100 * NSEC_PER_MSEC))) != 0);
     CHECK(!fourArgCalled && storage.deletedViewOnceCount == 0);
 
+    dispatch_semaphore_t objRetSem = dispatch_semaphore_create(0);
+    __block BOOL objRetCalled = NO;
+    [storage deleteExpiredViewOnceContent:voMsg completion:^id(BOOL ok) {
+        objRetCalled = YES;
+        dispatch_semaphore_signal(objRetSem);
+        return @"ret";
+    }];
+    CHECK(dispatch_semaphore_wait(objRetSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(100 * NSEC_PER_MSEC))) != 0);
+    CHECK(!objRetCalled && storage.deletedViewOnceCount == 0);
+
     Class settingsVCClass = NSClassFromString(@"WAImmortalSettingsViewController");
     CHECK(settingsVCClass != Nil);
     UITableViewController *settingsVC = [settingsVCClass new];
@@ -1415,11 +1468,13 @@ static int checkFullFeatures(void) {
     [chatsNav pushViewController:[WATestCallInfoViewController new] animated:NO];
     WAStatusUpdatesViewController *updatesRoot = [WAStatusUpdatesViewController new];
     UINavigationController *updatesNav = [[UINavigationController alloc] initWithRootViewController:updatesRoot];
+    WAUpdatesOnlyViewController *updatesOnlyRoot = [WAUpdatesOnlyViewController new];
+    UINavigationController *updatesOnlyNav = [[UINavigationController alloc] initWithRootViewController:updatesOnlyRoot];
     WATabBarController *tabs = [WATabBarController new];
-    tabs.viewControllers = @[chatsNav, updatesNav];
+    tabs.viewControllers = @[chatsNav, updatesNav, updatesOnlyNav];
     CHECK(tabs.viewControllers.count == 1 && tabs.viewControllers.firstObject == chatsNav);
     [settings setValue:@NO forKey:@"hideChannelsTab"];
-    puts("PASS Tab classification uses root VC so pushed Call VCs do not hide or break Chats tab");
+    puts("PASS Tab classification uses root VC (including Updates-only) so pushed Call VCs do not hide or break Chats tab");
     return 0;
 }
 
