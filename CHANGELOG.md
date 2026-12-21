@@ -1,6 +1,7 @@
 # Changelog
 
-## 2027.1.2 (2026-12-21 09:48)
+## 2027.1.2 (2026-12-22 01:39)
+- Changed `Depends:` in `WAImmortal/control` and `WAImmortal_Lite/control` from `ellekit` to `mobilesubstrate` so rootful iOS 14 jailbreaks (Taurine/libhooker, unc0ver/Substitute, checkra1n) install cleanly alongside rootless ElleKit (which declares `Provides: mobilesubstrate`). Set base `Architecture: iphoneos-arm` so `ROOTFUL=1` builds need no manual `control` edit while rootless builds auto-emit `iphoneos-arm64`, updated package descriptions for iOS 14+ and added `tests/test_control.py`.
 - Removed dead hooks for `MutedOrArchivedArchivedChatsCell` and `WARootViewController.-expireBuild`, added the WhatsApp 26.x `WAChatStorage.-revokeIncomingMessage:triggeredByMessageWithID:onDate:outOfOrder:revokedByAdminUserJID:deferAction:` Anti-Revoke hook (keeping the legacy fallback) and updated `waimmortal_logMissingHooks` to track the live revoke selector and `WAMessagePresenterHelper.-forwardLimit`.
 - Updated `tests/check_hooks.py` to resolve `LC_DYLD_CHAINED_FIXUPS` bind ordinals so cross-image categories targeting `SharedModules.framework` are checked accurately.
 - Derived `WAImmortalSettingsViewController` row counts from `kWAIPrefDescriptors` and added `tests/test_settings.py` (wired into `tests/run.sh`) to verify every descriptor key and type matches `WAImmortalSettings` properties.

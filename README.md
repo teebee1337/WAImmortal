@@ -64,7 +64,7 @@ Requires Theos. Run inside either `WAImmortal` (Full) or `WAImmortal_Lite` (Lite
 # Rootless (iOS 15+, arm64 + arm64e):
 make package FINALPACKAGE=1
 
-# Rootful (iOS 14+, set Architecture: iphoneos-arm in control):
+# Rootful (iOS 14+, arm64 + arm64e):
 make package FINALPACKAGE=1 ROOTFUL=1
 
 # Standalone TrollStore / jailed dylibs (outputs build/WAImmortal.dylib universal + build/WAImmortal_arm64.dylib thin arm64):
