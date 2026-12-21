@@ -1534,14 +1534,47 @@ static int checkFullFeatures(void) {
     CHECK(settingsVCClass != Nil);
     UITableViewController *settingsVC = [settingsVCClass new];
     [settingsVC loadViewIfNeeded];
+    CHECK([[settingsVC tableView:settingsVC.tableView titleForHeaderInSection:0] isEqualToString:@"Privacy"]);
+    CHECK([[settingsVC tableView:settingsVC.tableView titleForHeaderInSection:1] isEqualToString:@"Calls & Chats"]);
+    CHECK([[settingsVC tableView:settingsVC.tableView titleForHeaderInSection:2] isEqualToString:@"Interface"]);
+    UITableViewCell *lockCell = [settingsVC tableView:settingsVC.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:3 inSection:1]];
+    CHECK([lockCell.textLabel.text isEqualToString:@"Lock All Chats"]);
+    CHECK(lockCell.detailTextLabel.text.length > 0 && [lockCell.detailTextLabel.text containsString:@"when opening a conversation."]);
     UITableViewCell *channelsCell = [settingsVC tableView:settingsVC.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:1 inSection:2]];
-    CHECK([channelsCell.detailTextLabel.text isEqualToString:@"Removes Updates tab (Status & Channels) from bottom bar"]);
+    CHECK([channelsCell.textLabel.text isEqualToString:@"Hide Updates Tab"]);
+    CHECK([channelsCell.detailTextLabel.text isEqualToString:@"Remove Status and Channels from the tab bar."]);
+    UITableViewCell *archivedCell = [settingsVC tableView:settingsVC.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:3 inSection:2]];
+    CHECK([archivedCell isKindOfClass:NSClassFromString(@"WAImmortalSegmentedCell")]);
+    archivedCell.frame = CGRectMake(0, 0, 320, 110);
+    [archivedCell setNeedsLayout];
+    [archivedCell layoutIfNeeded];
+    UISegmentedControl *archSeg = [archivedCell valueForKey:@"segmentedControl"];
+    CHECK(archSeg && archSeg.numberOfSegments == 3 && archSeg.bounds.size.width >= 200.0);
     NSString *section1Footer = [settingsVC tableView:settingsVC.tableView titleForFooterInSection:1];
     CHECK([section1Footer containsString:@"chat-list previews"]);
     NSString *section0Footer = [settingsVC tableView:settingsVC.tableView titleForFooterInSection:0];
     CHECK([section0Footer containsString:@"force-quit"]);
     UITableViewCell *spoofCell = [settingsVC tableView:settingsVC.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:4]];
     CHECK(spoofCell.accessoryType == UITableViewCellAccessoryCheckmark);
+
+    // Check spoofProfileChanged: alert wording ("Close WhatsApp").
+    {
+        __block UIAlertController *capturedAlert = nil;
+        Method presM = class_getInstanceMethod(UIViewController.class, @selector(presentViewController:animated:completion:));
+        IMP origPres = method_getImplementation(presM);
+        IMP capPres = imp_implementationWithBlock(^(id selfVC, UIViewController *toPresent, BOOL anim, void (^comp)(void)) {
+            if ([toPresent isKindOfClass:[UIAlertController class]]) capturedAlert = (UIAlertController *)toPresent;
+        });
+        method_setImplementation(presM, capPres);
+        UISegmentedControl *profSeg = [[UISegmentedControl alloc] initWithItems:@[@"Auto", @"Safe"]];
+        profSeg.selectedSegmentIndex = 0;
+        ((void (*)(id, SEL, id))objc_msgSend)(settingsVC, NSSelectorFromString(@"spoofProfileChanged:"), profSeg);
+        method_setImplementation(presM, origPres);
+        imp_removeBlock(capPres);
+        CHECK(capturedAlert && [capturedAlert.title isEqualToString:@"Restart Required"]);
+        CHECK([capturedAlert.message containsString:@"reopen it manually"]);
+        CHECK(capturedAlert.actions.count == 2 && [capturedAlert.actions.lastObject.title isEqualToString:@"Close WhatsApp"]);
+    }
 
     UISegmentedControl *badSeg = [[UISegmentedControl alloc] initWithItems:@[@"A", @"B", @"C"]];
     badSeg.selectedSegmentIndex = UISegmentedControlNoSegment;
@@ -1597,7 +1630,16 @@ static int checkFullFeatures(void) {
     CHECK([chatList tableView:chatList.tableView viewForHeaderInSection:18].tag == 77);
     CHECK([chatList tableView:chatList.tableView viewForHeaderInSection:19].tag == 0);
     // Bottom mode replaces footer with Archived footer (tag 998877); Hidden/Top must restore origFooter.
-    CHECK(chatList.tableView.tableFooterView.tag == 998877);
+    UIView *archFooter = chatList.tableView.tableFooterView;
+    CHECK(archFooter.tag == 998877);
+    UIButton *archBtn = nil;
+    for (UIView *sub in archFooter.subviews) {
+        if ([sub isKindOfClass:[UIButton class]]) { archBtn = (UIButton *)sub; break; }
+    }
+    CHECK(archBtn && archBtn.isAccessibilityElement && archBtn.accessibilityLabel.length > 0 && (archBtn.accessibilityTraits & UIAccessibilityTraitButton));
+    for (UIView *sub in archBtn.subviews) {
+        CHECK(!sub.isAccessibilityElement);
+    }
     [settings setValue:@2 forKey:@"archivedChatsPosition"];
     CHECK([chatList tableView:chatList.tableView heightForHeaderInSection:18] == 24.0f);
     CHECK([chatList tableView:chatList.tableView heightForHeaderInSection:19] == 0.0001f);
@@ -1675,21 +1717,24 @@ static int checkFullFeatures(void) {
     ((void (*)(id, SEL))objc_msgSend)(waSettings, setupSel);
     UIView *wrapped1 = waSettings.tableView.tableFooterView;
     CHECK(wrapped1.tag == 99912 && [wrapped1.subviews containsObject:waNativeFooter1]);
-    CHECK(fabs(wrapped1.frame.size.height - 125.0) < 0.5);
+    CGFloat wrapped1H = wrapped1.frame.size.height;
+    CHECK(wrapped1H >= 125.0);
     ((void (*)(id, SEL))objc_msgSend)(waSettings, setupSel);
     CHECK(waSettings.tableView.tableFooterView == wrapped1);
     NSUInteger buttonCount = 0;
+    UIButton *settingsCardBtn = nil;
     for (UIView *sub in wrapped1.subviews) {
-        if ([sub isKindOfClass:[UIButton class]]) buttonCount++;
+        if ([sub isKindOfClass:[UIButton class]]) { buttonCount++; settingsCardBtn = (UIButton *)sub; }
     }
-    CHECK(buttonCount == 1 && fabs(wrapped1.frame.size.height - 125.0) < 0.5);
+    CHECK(buttonCount == 1 && fabs(wrapped1.frame.size.height - wrapped1H) < 0.5);
+    CHECK(settingsCardBtn && settingsCardBtn.isAccessibilityElement && (settingsCardBtn.accessibilityTraits & UIAccessibilityTraitButton) && settingsCardBtn.accessibilityHint.length > 0);
     UIView *waNativeFooter2 = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 30)];
     waNativeFooter2.tag = 44445;
     waSettings.tableView.tableFooterView = waNativeFooter2;
     ((void (*)(id, SEL))objc_msgSend)(waSettings, setupSel);
     UIView *wrapped2 = waSettings.tableView.tableFooterView;
-    CHECK(wrapped2.tag == 99912 && [wrapped2.subviews containsObject:waNativeFooter2] && fabs(wrapped2.frame.size.height - 115.0) < 0.5);
-    puts("PASS Settings footer preserves native footer, stays idempotent and wraps replacements");
+    CHECK(wrapped2.tag == 99912 && [wrapped2.subviews containsObject:waNativeFooter2] && fabs(wrapped2.frame.size.height - (wrapped1H - 10.0)) < 0.5);
+    puts("PASS Settings footer preserves native footer, stays idempotent, exposes button a11y and wraps replacements");
 
     // Shake while a UITextInput is active must be ignored even when applicationSupportsShakeToEdit is NO;
     // shaking with no active text input must still present WAImmortal Settings.

@@ -313,8 +313,34 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
     }
     CGFloat btnW = MAX(0.0, w - 32.0);
     CGFloat btnY = nativeH + 12.0;
-    CGFloat btnH = 54.0;
+    CGFloat textMaxW = MAX(60.0, btnW - 80.0);
+    UILabel *titleLbl = (UILabel *)[_cardButton viewWithTag:99913];
+    UILabel *subLbl = (UILabel *)[_cardButton viewWithTag:99914];
+    UIImageView *icon = (UIImageView *)[_cardButton viewWithTag:99915];
+    UIImageView *arrow = (UIImageView *)[_cardButton viewWithTag:99916];
+    CGFloat titleH = titleLbl ? ceil([titleLbl sizeThatFits:CGSizeMake(textMaxW, CGFLOAT_MAX)].height) : 20.0;
+    CGFloat subH = subLbl ? ceil([subLbl sizeThatFits:CGSizeMake(textMaxW, CGFLOAT_MAX)].height) : 16.0;
+    CGFloat contentH = 8.0 + titleH + 1.0 + subH + 9.0;
+    CGFloat btnH = MAX(54.0, contentH);
     _cardButton.frame = CGRectMake(16.0, btnY, btnW, btnH);
+    if (icon) icon.frame = CGRectMake(isRTL ? (btnW - 38.0) : 14.0, floor((btnH - 24.0) / 2.0), 24.0, 24.0);
+    if (titleLbl) {
+        titleLbl.frame = CGRectMake(isRTL ? 32.0 : 48.0, 8.0, textMaxW, titleH);
+        titleLbl.textAlignment = isRTL ? NSTextAlignmentRight : NSTextAlignmentLeft;
+    }
+    if (subLbl) {
+        subLbl.frame = CGRectMake(isRTL ? 32.0 : 48.0, 9.0 + titleH, textMaxW, subH);
+        subLbl.textAlignment = isRTL ? NSTextAlignmentRight : NSTextAlignmentLeft;
+    }
+    if (arrow) {
+        arrow.frame = CGRectMake(isRTL ? 12.0 : (btnW - 24.0), floor((btnH - 16.0) / 2.0), 12.0, 16.0);
+        if (@available(iOS 13.0, *)) {
+            if (isRTL != _lastIsRTL) {
+                UIImage *chev = [UIImage systemImageNamed:@"chevron.right"];
+                arrow.image = isRTL ? [chev imageFlippedForRightToLeftLayoutDirection] : chev;
+            }
+        }
+    }
     _lastIsRTL = isRTL;
     CGFloat totalH = btnY + btnH + 19.0;
     if (fabs(self.frame.size.width - w) > 0.5 || fabs(self.frame.size.height - totalH) > 0.5) {
@@ -328,7 +354,7 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    BOOL isRTL = ([UIView userInterfaceLayoutDirectionForSemanticContentAttribute:self.semanticContentAttribute] == UIUserInterfaceLayoutDirectionRightToLeft);
+    BOOL isRTL = (self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft);
     [self updateLayoutForWidth:self.bounds.size.width isRTL:isRTL];
 }
 
@@ -425,6 +451,8 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
 
                     // Shield Icon
                     UIImageView *icon = [[UIImageView alloc] initWithFrame:CGRectMake(isRTL ? (btnW - 38) : 14, 15, 24, 24)];
+                    icon.tag = 99915;
+                    icon.isAccessibilityElement = NO;
                     icon.autoresizingMask = isRTL ? UIViewAutoresizingFlexibleLeftMargin : UIViewAutoresizingFlexibleRightMargin;
                     if (@available(iOS 13.0, *)) {
                         icon.image = [UIImage systemImageNamed:@"shield.lefthalf.filled"];
@@ -434,8 +462,12 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
 
                     // Title Label
                     UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(isRTL ? 32 : 48, 8, MAX(0.0, btnW - 80), 20)];
+                    titleLbl.tag = 99913;
                     titleLbl.text = @"WAImmortal Settings";
-                    titleLbl.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+                    titleLbl.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleHeadline] scaledFontForFont:[UIFont systemFontOfSize:16 weight:UIFontWeightSemibold]];
+                    titleLbl.adjustsFontForContentSizeCategory = YES;
+                    titleLbl.numberOfLines = 0;
+                    titleLbl.isAccessibilityElement = NO;
                     titleLbl.textAlignment = isRTL ? NSTextAlignmentRight : NSTextAlignmentLeft;
                     titleLbl.autoresizingMask = UIViewAutoresizingFlexibleWidth;
                     if (@available(iOS 13.0, *)) {
@@ -447,8 +479,12 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
 
                     // Subtitle Label
                     UILabel *subLbl = [[UILabel alloc] initWithFrame:CGRectMake(isRTL ? 32 : 48, 29, MAX(0.0, btnW - 80), 16)];
-                    subLbl.text = @"Privacy, stealth, media & bypass options";
-                    subLbl.font = [UIFont systemFontOfSize:12];
+                    subLbl.tag = 99914;
+                    subLbl.text = @"Privacy, calls, interface and firmware options";
+                    subLbl.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
+                    subLbl.adjustsFontForContentSizeCategory = YES;
+                    subLbl.numberOfLines = 0;
+                    subLbl.isAccessibilityElement = NO;
                     subLbl.textAlignment = isRTL ? NSTextAlignmentRight : NSTextAlignmentLeft;
                     subLbl.autoresizingMask = UIViewAutoresizingFlexibleWidth;
                     if (@available(iOS 13.0, *)) {
@@ -460,6 +496,8 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
 
                     // Chevron Arrow
                     UIImageView *arrow = [[UIImageView alloc] initWithFrame:CGRectMake(isRTL ? 12 : (btnW - 24), 19, 12, 16)];
+                    arrow.tag = 99916;
+                    arrow.isAccessibilityElement = NO;
                     arrow.autoresizingMask = isRTL ? UIViewAutoresizingFlexibleRightMargin : UIViewAutoresizingFlexibleLeftMargin;
                     if (@available(iOS 13.0, *)) {
                         UIImage *chev = [UIImage systemImageNamed:@"chevron.right"];
@@ -469,7 +507,10 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
                     [btn addSubview:arrow];
 
                     __weak WASettingsViewController *weakSelf = self;
+                    btn.isAccessibilityElement = YES;
+                    btn.accessibilityTraits = UIAccessibilityTraitButton;
                     btn.accessibilityLabel = @"WAImmortal Settings";
+                    btn.accessibilityHint = @"Opens WAImmortal settings";
                     [btn addTarget:weakSelf action:@selector(waimmortal_settingsCardTouchDown:) forControlEvents:UIControlEventTouchDown];
                     [btn addTarget:weakSelf action:@selector(waimmortal_settingsCardTouchUp:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
                     [btn addTarget:weakSelf action:@selector(waimmortal_openSettingsModal) forControlEvents:UIControlEventTouchUpInside];
@@ -2524,10 +2565,13 @@ static BOOL waimmortal_hasHiddenTabs(void) {
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth;
 
         _button = [UIButton buttonWithType:UIButtonTypeCustom];
+        _button.isAccessibilityElement = YES;
+        _button.accessibilityTraits = UIAccessibilityTraitButton;
         [_button addTarget:self action:@selector(handleTap) forControlEvents:UIControlEventTouchUpInside];
         [self addSubview:_button];
 
         _iconView = [[UIImageView alloc] init];
+        _iconView.isAccessibilityElement = NO;
         if (@available(iOS 13.0, *)) {
             _iconView.image = [UIImage systemImageNamed:@"archivebox"];
         }
@@ -2538,11 +2582,17 @@ static BOOL waimmortal_hasHiddenTabs(void) {
         _titleLabel = [[UILabel alloc] init];
         NSString *archivedTitle = [[NSBundle mainBundle] localizedStringForKey:@"ChatListView_Archived" value:@"Archived" table:nil];
         _titleLabel.text = archivedTitle;
-        _titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightRegular];
+        _titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+        _titleLabel.adjustsFontForContentSizeCategory = YES;
+        _titleLabel.numberOfLines = 0;
+        _titleLabel.isAccessibilityElement = NO;
         _titleLabel.textColor = [UIColor labelColor];
         [_button addSubview:_titleLabel];
 
+        _button.accessibilityLabel = archivedTitle;
+
         _chevronView = [[UIImageView alloc] init];
+        _chevronView.isAccessibilityElement = NO;
         if (@available(iOS 13.0, *)) {
             _chevronView.image = [UIImage systemImageNamed:@"chevron.right"];
         }
@@ -2551,38 +2601,47 @@ static BOOL waimmortal_hasHiddenTabs(void) {
         [_button addSubview:_chevronView];
 
         _separator = [[UIView alloc] init];
+        _separator.isAccessibilityElement = NO;
         _separator.backgroundColor = [UIColor separatorColor];
         [self addSubview:_separator];
     }
     return self;
 }
 
+- (CGFloat)waimmortal_preferredHeightForWidth:(CGFloat)width {
+    CGFloat w = width > 0 ? width : self.bounds.size.width;
+    if (w <= 0) w = [UIScreen mainScreen].bounds.size.width;
+    CGFloat textMaxW = MAX(60.0f, w - 100.0f);
+    CGFloat labelH = ceil([_titleLabel sizeThatFits:CGSizeMake(textMaxW, CGFLOAT_MAX)].height);
+    return MAX(54.0f, labelH + 20.0f);
+}
+
 - (CGSize)sizeThatFits:(CGSize)size {
-    return CGSizeMake(size.width, 54.0f);
+    return CGSizeMake(size.width, [self waimmortal_preferredHeightForWidth:size.width]);
 }
 
 - (CGSize)systemLayoutSizeFittingSize:(CGSize)targetSize withHorizontalFittingPriority:(UILayoutPriority)horizontalFittingPriority verticalFittingPriority:(UILayoutPriority)verticalFittingPriority {
-    return CGSizeMake(targetSize.width, 54.0f);
+    return CGSizeMake(targetSize.width, [self waimmortal_preferredHeightForWidth:targetSize.width]);
 }
 
 - (CGSize)systemLayoutSizeFittingSize:(CGSize)targetSize {
-    return CGSizeMake(targetSize.width, 54.0f);
+    return CGSizeMake(targetSize.width, [self waimmortal_preferredHeightForWidth:targetSize.width]);
 }
 
 - (CGSize)intrinsicContentSize {
-    return CGSizeMake(UIViewNoIntrinsicMetric, 54.0f);
+    return CGSizeMake(UIViewNoIntrinsicMetric, [self waimmortal_preferredHeightForWidth:self.bounds.size.width]);
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w = self.bounds.size.width;
-    CGFloat h = 54.0f;
-    BOOL isRTL = ([UIView userInterfaceLayoutDirectionForSemanticContentAttribute:self.semanticContentAttribute] == UIUserInterfaceLayoutDirectionRightToLeft);
+    CGFloat h = MAX(self.bounds.size.height, [self waimmortal_preferredHeightForWidth:w]);
+    BOOL isRTL = (self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft);
     _button.frame = CGRectMake(0, 0, w, h);
-    _iconView.frame = CGRectMake(isRTL ? (w - 44.0f) : 20.0f, (h - 24.0f) / 2.0f, 24.0f, 24.0f);
-    _titleLabel.frame = CGRectMake(isRTL ? 40.0f : 60.0f, 0, w - 100.0f, h);
+    _iconView.frame = CGRectMake(isRTL ? (w - 44.0f) : 20.0f, floor((h - 24.0f) / 2.0f), 24.0f, 24.0f);
+    _titleLabel.frame = CGRectMake(isRTL ? 40.0f : 60.0f, 0, MAX(0.0f, w - 100.0f), h);
     _titleLabel.textAlignment = isRTL ? NSTextAlignmentRight : NSTextAlignmentLeft;
-    _chevronView.frame = CGRectMake(isRTL ? 20.0f : (w - 34.0f), (h - 14.0f) / 2.0f, 14.0f, 14.0f);
+    _chevronView.frame = CGRectMake(isRTL ? 20.0f : (w - 34.0f), floor((h - 14.0f) / 2.0f), 14.0f, 14.0f);
     if (@available(iOS 13.0, *)) {
         if (isRTL != _chevronIsRTL) {
             UIImage *chev = [UIImage systemImageNamed:@"chevron.right"];
@@ -2590,7 +2649,7 @@ static BOOL waimmortal_hasHiddenTabs(void) {
             _chevronIsRTL = isRTL;
         }
     }
-    _separator.frame = CGRectMake(isRTL ? 0.0f : 60.0f, h - 0.5f, w - 60.0f, 0.5f);
+    _separator.frame = CGRectMake(isRTL ? 0.0f : 60.0f, h - 0.5f, MAX(0.0f, w - 60.0f), 0.5f);
 }
 
 - (void)handleTap {
@@ -2952,9 +3011,28 @@ static UIWindow *waimmortal_activeKeyWindow(void) {
     return window;
 }
 
+typedef NS_ENUM(NSInteger, WAIToastKind) {
+    WAIToastKindSuccess = 0,
+    WAIToastKindInfo = 1,
+    WAIToastKindError = 2,
+    WAIToastKindActionRequired = 3,
+};
+
+static NSTimeInterval waimmortal_toastDuration(WAIToastKind kind) {
+    switch (kind) {
+        case WAIToastKindSuccess: return 1.6;
+        case WAIToastKindInfo: return 2.0;
+        case WAIToastKindError: return 3.0;
+        case WAIToastKindActionRequired: return 4.0;
+    }
+    return 2.0;
+}
+
+static CGFloat gWAIKeyboardBottomOverlap = 0.0;
 static const NSInteger kWAIToastTag = 888901;
 
-static void waimmortal_showToast(NSString *text) {
+static void waimmortal_showToastKind(NSString *text, WAIToastKind kind) {
+    if (!text.length) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         UIWindow *window = waimmortal_activeKeyWindow();
         if (!window) return;
@@ -2964,27 +3042,48 @@ static void waimmortal_showToast(NSString *text) {
         toast.tag = kWAIToastTag;
         toast.text = text;
         toast.textColor = [UIColor whiteColor];
-        toast.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+        UIFont *baseFont = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+        toast.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleSubheadline] scaledFontForFont:[UIFont systemFontOfSize:baseFont.pointSize weight:UIFontWeightSemibold]];
+        toast.adjustsFontForContentSizeCategory = YES;
         toast.textAlignment = NSTextAlignmentCenter;
-        toast.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.8];
-        toast.numberOfLines = 2;
+        toast.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.82];
+        toast.numberOfLines = 0;
+        toast.lineBreakMode = NSLineBreakByWordWrapping;
         toast.layer.cornerRadius = 14;
         toast.clipsToBounds = YES;
-        CGFloat maxWidth = window.bounds.size.width - 64;
-        CGSize fit = [toast sizeThatFits:CGSizeMake(maxWidth - 32, CGFLOAT_MAX)];
-        CGFloat w = MIN(maxWidth, fit.width + 32);
-        CGFloat h = fit.height + 20;
+        toast.isAccessibilityElement = NO;
+        CGFloat maxWidth = MAX(120.0, window.bounds.size.width - 48.0);
+        CGSize fit = [toast sizeThatFits:CGSizeMake(MAX(80.0, maxWidth - 32.0), CGFLOAT_MAX)];
+        CGFloat w = MIN(maxWidth, ceil(fit.width) + 32.0);
+        CGFloat h = ceil(fit.height) + 20.0;
         CGFloat bottomInset = window.safeAreaInsets.bottom;
-        toast.frame = CGRectMake((window.bounds.size.width - w) / 2.0, window.bounds.size.height - bottomInset - h - 90, w, h);
-        toast.alpha = 0.0;
+        CGFloat topLimit = window.safeAreaInsets.top + 16.0;
+        CGFloat bottomOffset = MAX(bottomInset + 90.0, gWAIKeyboardBottomOverlap + 16.0);
+        CGFloat y = MAX(topLimit, window.bounds.size.height - bottomOffset - h);
+        toast.frame = CGRectMake(floor((window.bounds.size.width - w) / 2.0), floor(y), w, h);
         toast.userInteractionEnabled = NO;
         [window addSubview:toast];
+
+        UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, text);
+        NSTimeInterval hold = waimmortal_toastDuration(kind);
+        if (UIAccessibilityIsReduceMotionEnabled()) {
+            toast.alpha = 1.0;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(hold * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [toast removeFromSuperview];
+            });
+            return;
+        }
+        toast.alpha = 0.0;
         [UIView animateWithDuration:0.2 animations:^{ toast.alpha = 1.0; } completion:^(BOOL finished) {
-            [UIView animateWithDuration:0.3 delay:1.6 options:0 animations:^{ toast.alpha = 0.0; } completion:^(BOOL done) {
+            [UIView animateWithDuration:0.3 delay:hold options:0 animations:^{ toast.alpha = 0.0; } completion:^(BOOL done) {
                 [toast removeFromSuperview];
             }];
         }];
     });
+}
+
+static void waimmortal_showToast(NSString *text) {
+    waimmortal_showToastKind(text, WAIToastKindInfo);
 }
 
 static NSString *waimmortal_imageUTIForData(NSData *data) {
@@ -3007,7 +3106,7 @@ static void waimmortal_finishPhotosSave(BOOL success, NSString *tempPath) {
         [gen notificationOccurred:success ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeError];
     });
     if (success) {
-        waimmortal_showToast(@"Saved to Photos");
+        waimmortal_showToastKind(@"Saved to Photos", WAIToastKindSuccess);
         return;
     }
     PHAuthorizationStatus auth;
@@ -3017,9 +3116,9 @@ static void waimmortal_finishPhotosSave(BOOL success, NSString *tempPath) {
         auth = [PHPhotoLibrary authorizationStatus];
     }
     if (auth == PHAuthorizationStatusDenied || auth == PHAuthorizationStatusRestricted) {
-        waimmortal_showToast(@"Allow Photos access for WhatsApp in Settings");
+        waimmortal_showToastKind(@"Allow Photos access for WhatsApp in Settings", WAIToastKindActionRequired);
     } else {
-        waimmortal_showToast(@"Couldn't save to Photos");
+        waimmortal_showToastKind(@"Couldn't save to Photos", WAIToastKindError);
     }
 }
 
@@ -3167,9 +3266,9 @@ static void waimmortal_saveSelectedStatus(id item, id displayed) {
     @try {
         NSString *path = waimmortal_selectedStatusPath(item) ?: waimmortal_selectedStatusPath(displayed);
         if (path) waimmortal_saveMediaFileToPhotos(path);
-        else waimmortal_showToast(@"Status media isn't downloaded yet");
+        else waimmortal_showToastKind(@"Status media isn't downloaded yet", WAIToastKindError);
     } @catch (NSException *exception) {
-        waimmortal_showToast(@"Couldn't save to Photos");
+        waimmortal_showToastKind(@"Couldn't save to Photos", WAIToastKindError);
     }
 }
 
@@ -3572,9 +3671,9 @@ static void waimmortal_saveViewOnceFromController(UIViewController *vc, id rawMs
             }];
             return;
         }
-        waimmortal_showToast(@"Media isn't downloaded yet");
+        waimmortal_showToastKind(@"Media isn't downloaded yet", WAIToastKindError);
     } @catch (NSException *e) {
-        waimmortal_showToast(@"Couldn't save media");
+        waimmortal_showToastKind(@"Couldn't save media", WAIToastKindError);
     }
 }
 
@@ -4381,7 +4480,7 @@ static void waimmortal_authenticateChat(UIViewController *vc) {
     if (![context canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&authError]) {
         NSLog(@"[WAImmortal] Chat authentication unavailable: %@", authError);
         if (authError.code == LAErrorPasscodeNotSet) {
-            waimmortal_showToast(@"Set a device passcode to unlock your chats");
+            waimmortal_showToastKind(@"Set a device passcode to unlock your chats", WAIToastKindActionRequired);
             waimmortal_leaveLockedChat(vc);
         } else {
             waimmortal_leaveLockedChat(vc);
@@ -5027,6 +5126,17 @@ static BOOL waimmortal_anyOtherSceneActive(UIScene *excludedScene) {
             atomic_store(&gWAIAppIsActive, YES);
             gWAICachedBiometryName = nil;
             waimmortal_chatLockDidBecomeActive(note.object);
+        }];
+        [nc addObserverForName:UIKeyboardWillChangeFrameNotification object:nil queue:mainQueue usingBlock:^(NSNotification *note) {
+            NSValue *frameVal = note.userInfo[UIKeyboardFrameEndUserInfoKey];
+            UIWindow *window = waimmortal_activeKeyWindow();
+            if (!frameVal || !window) { gWAIKeyboardBottomOverlap = 0.0; return; }
+            CGRect endFrame = [window convertRect:frameVal.CGRectValue fromWindow:nil];
+            CGRect overlap = CGRectIntersection(window.bounds, endFrame);
+            gWAIKeyboardBottomOverlap = CGRectIsNull(overlap) ? 0.0 : overlap.size.height;
+        }];
+        [nc addObserverForName:UIKeyboardWillHideNotification object:nil queue:mainQueue usingBlock:^(NSNotification *note) {
+            gWAIKeyboardBottomOverlap = 0.0;
         }];
         dispatch_async(dispatch_get_main_queue(), ^{
             atomic_store(&gWAIAppIsActive, [UIApplication sharedApplication].applicationState == UIApplicationStateActive);

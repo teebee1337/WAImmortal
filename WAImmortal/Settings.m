@@ -144,6 +144,77 @@ static void waimmortal_migrateLegacySettings(void) {
 // -------------------------------------------------------------
 // In-App Settings Table View Controller
 // -------------------------------------------------------------
+@interface WAImmortalSegmentedCell : UITableViewCell
+@property (nonatomic, strong, readonly) UILabel *titleLabel;
+@property (nonatomic, strong, readonly) UILabel *subtitleLabel;
+@property (nonatomic, strong, readonly) UISegmentedControl *segmentedControl;
+- (void)configureWithTitle:(NSString *)title subtitle:(NSString *)subtitle items:(NSArray<NSString *> *)items selected:(NSInteger)selected target:(id)target action:(SEL)action;
+@end
+
+@implementation WAImmortalSegmentedCell {
+    UIStackView *_stack;
+    NSArray<NSString *> *_lastItems;
+}
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
+    if (self) {
+        self.selectionStyle = UITableViewCellSelectionStyleNone;
+        _titleLabel = [[UILabel alloc] init];
+        _titleLabel.numberOfLines = 0;
+        _titleLabel.adjustsFontForContentSizeCategory = YES;
+        _titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+        _titleLabel.textColor = [UIColor labelColor];
+
+        _subtitleLabel = [[UILabel alloc] init];
+        _subtitleLabel.numberOfLines = 0;
+        _subtitleLabel.lineBreakMode = NSLineBreakByWordWrapping;
+        _subtitleLabel.adjustsFontForContentSizeCategory = YES;
+        _subtitleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+        _subtitleLabel.textColor = [UIColor secondaryLabelColor];
+
+        _segmentedControl = [[UISegmentedControl alloc] init];
+
+        _stack = [[UIStackView alloc] initWithArrangedSubviews:@[_titleLabel, _subtitleLabel, _segmentedControl]];
+        _stack.axis = UILayoutConstraintAxisVertical;
+        _stack.alignment = UIStackViewAlignmentFill;
+        _stack.spacing = 6.0;
+        _stack.translatesAutoresizingMaskIntoConstraints = NO;
+        [_stack setCustomSpacing:10.0 afterView:_subtitleLabel];
+        [self.contentView addSubview:_stack];
+
+        UILayoutGuide *margins = self.contentView.layoutMarginsGuide;
+        [NSLayoutConstraint activateConstraints:@[
+            [_stack.topAnchor constraintEqualToAnchor:margins.topAnchor],
+            [_stack.bottomAnchor constraintEqualToAnchor:margins.bottomAnchor],
+            [_stack.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
+            [_stack.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
+        ]];
+    }
+    return self;
+}
+
+- (void)configureWithTitle:(NSString *)title subtitle:(NSString *)subtitle items:(NSArray<NSString *> *)items selected:(NSInteger)selected target:(id)target action:(SEL)action {
+    _titleLabel.text = title;
+    _subtitleLabel.text = subtitle;
+    if (![_lastItems isEqualToArray:items]) {
+        [_segmentedControl removeAllSegments];
+        for (NSUInteger i = 0; i < items.count; i++) {
+            [_segmentedControl insertSegmentWithTitle:items[i] atIndex:i animated:NO];
+        }
+        _lastItems = [items copy];
+    }
+    UIFont *normalFont = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    UIFont *selectedFont = [UIFont systemFontOfSize:normalFont.pointSize weight:UIFontWeightSemibold];
+    [_segmentedControl setTitleTextAttributes:@{NSFontAttributeName: normalFont} forState:UIControlStateNormal];
+    [_segmentedControl setTitleTextAttributes:@{NSFontAttributeName: selectedFont} forState:UIControlStateSelected];
+    _segmentedControl.selectedSegmentIndex = (selected >= 0 && selected < (NSInteger)items.count) ? selected : 0;
+    [_segmentedControl removeTarget:nil action:NULL forControlEvents:UIControlEventValueChanged];
+    [_segmentedControl addTarget:target action:action forControlEvents:UIControlEventValueChanged];
+}
+
+@end
+
 @implementation WAImmortalSettingsViewController {
     NSString *_cachedBiometryName;
 }
@@ -176,9 +247,9 @@ static void waimmortal_migrateLegacySettings(void) {
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     switch (section) {
-        case 0: return @"Privacy & Stealth";
-        case 1: return @"Calls & Chat Super-Powers";
-        case 2: return @"Interface & Declutter";
+        case 0: return @"Privacy";
+        case 1: return @"Calls & Chats";
+        case 2: return @"Interface";
         case 3: return @"Media & Audio";
         case 4: return @"Firmware Spoofing";
         default: return @"";
@@ -188,8 +259,8 @@ static void waimmortal_migrateLegacySettings(void) {
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     switch (section) {
         case 0: return @"Manual Blue Ticks only dispatches read receipts once you actually send a reply in that chat (pending receipts are kept in memory and clear if WhatsApp is force-quit). Freeze Last Seen can also stop WhatsApp from showing you other people's online status.";
-        case 1: return @"Call Confirm prevents accidental calls. Unlimited Pins & Forward Bypass remove arbitrary client caps. Lock All Chats protects opened conversations only; chat-list previews and search results remain visible.";
-        case 2: return @"Hiding the Meta AI button leaves the regular Meta AI chat entry in your chats list intact. With Shake to Open off, use the shield button in WhatsApp Settings.";
+        case 1: return @"Confirm Calls prevents accidental calls. Unlimited Pinned Chats and Bypass Forward Limit remove local caps (server limits may still apply). Lock All Chats protects opened conversations only; chat-list previews and search results remain visible.";
+        case 2: return @"Hiding the Meta AI button leaves the regular Meta AI chat entry in your chats list intact. With Shake to Open Settings off, use the shield button in WhatsApp Settings.";
         case 3: return @"Voice Note Exporter enables native Save / Share on voice memos to export them directly to Files.";
         case 4: return [NSString stringWithFormat:@"Auto matches your hardware to the latest Apple-patched iOS & build for WhatsApp's servers while keeping runtime checks on your installed iOS version. Restart WhatsApp after changing Spoof Profile.\n\nWAImmortal %s", WAIMMORTAL_VERSION];
         default: return @"";
@@ -244,23 +315,56 @@ NSString *waimmortal_biometryName(void) {
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
+
+    if (indexPath.section == 2 && indexPath.row == 3) {
+        static NSString *segCellID = @"WAImmortalSegmentedCell";
+        WAImmortalSegmentedCell *segCell = [tableView dequeueReusableCellWithIdentifier:segCellID];
+        if (!segCell) {
+            segCell = [[WAImmortalSegmentedCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:segCellID];
+        }
+        [segCell configureWithTitle:@"Archived Chats"
+                           subtitle:@"Choose where Archived appears in Chats."
+                              items:@[@"Top", @"Bottom", @"Hidden"]
+                           selected:s.archivedChatsPosition
+                             target:self
+                             action:@selector(archivedPositionChanged:)];
+        return segCell;
+    }
+    if (indexPath.section == 4 && indexPath.row == 1) {
+        static NSString *segCellID = @"WAImmortalSegmentedCell";
+        WAImmortalSegmentedCell *segCell = [tableView dequeueReusableCellWithIdentifier:segCellID];
+        if (!segCell) {
+            segCell = [[WAImmortalSegmentedCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:segCellID];
+        }
+        [segCell configureWithTitle:@"Spoof Profile"
+                           subtitle:@"Auto (device-matched) or Safe (same-major). Applies after relaunch."
+                              items:@[@"Auto", @"Safe"]
+                           selected:(s.spoofProfile == 1) ? 1 : 0
+                             target:self
+                             action:@selector(spoofProfileChanged:)];
+        return segCell;
+    }
+
     static NSString *cellID = @"WAImmortalCell";
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellID];
     if (!cell) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellID];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         cell.textLabel.numberOfLines = 0;
+        cell.textLabel.adjustsFontForContentSizeCategory = YES;
+        cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
         cell.detailTextLabel.numberOfLines = 0;
         cell.detailTextLabel.lineBreakMode = NSLineBreakByWordWrapping;
+        cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
+        cell.detailTextLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
         cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     }
     cell.accessoryView = nil;
     cell.accessoryType = UITableViewCellAccessoryNone;
 
-    WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
-
     if (indexPath.section == 0) {
-        // Privacy & Stealth
+        // Privacy
         switch (indexPath.row) {
             case 0:
                 cell.textLabel.text = @"Anti-View-Once";
@@ -288,22 +392,22 @@ NSString *waimmortal_biometryName(void) {
                 cell.accessoryView = [self makeToggleWithTag:104 isOn:s.antiRevoke];
                 break;
             case 5:
-                cell.textLabel.text = @"Ghost Presence / Freeze Last Seen";
-                cell.detailTextLabel.text = @"Stay completely offline to others while actively chatting";
+                cell.textLabel.text = @"Freeze Last Seen";
+                cell.detailTextLabel.text = @"Stay offline to others while actively chatting";
                 cell.accessoryView = [self makeToggleWithTag:105 isOn:s.freezeLastSeen];
                 break;
             case 6:
-                cell.textLabel.text = @"Voice Note Stealth (No Blue Mic)";
+                cell.textLabel.text = @"Voice Note Stealth";
                 cell.detailTextLabel.text = @"Listen to voice notes without turning microphone blue";
                 cell.accessoryView = [self makeToggleWithTag:106 isOn:s.stealthVoiceNotes];
                 break;
         }
     } else if (indexPath.section == 1) {
-        // Calls & Chat Super-Powers
+        // Calls & Chats
         switch (indexPath.row) {
             case 0:
-                cell.textLabel.text = @"Call Confirm / Call Guard";
-                cell.detailTextLabel.text = @"Confirmation prompt before starting voice or video calls";
+                cell.textLabel.text = @"Confirm Calls";
+                cell.detailTextLabel.text = @"Ask before starting a voice or video call.";
                 cell.accessoryView = [self makeToggleWithTag:400 isOn:s.callConfirm];
                 break;
             case 1:
@@ -318,45 +422,38 @@ NSString *waimmortal_biometryName(void) {
                 break;
             case 3: {
                 NSString *bio = [self biometryName];
-                cell.textLabel.text = [NSString stringWithFormat:@"Lock All Chats (%@)", bio];
-                cell.detailTextLabel.text = [NSString stringWithFormat:@"Require %@ when opening any conversation", bio];
+                cell.textLabel.text = @"Lock All Chats";
+                cell.detailTextLabel.text = [NSString stringWithFormat:@"Require %@ when opening a conversation.", bio];
                 cell.accessoryView = [self makeToggleWithTag:404 isOn:s.lockAllChats];
                 break;
             }
         }
     } else if (indexPath.section == 2) {
-        // Interface & Declutter
+        // Interface
         switch (indexPath.row) {
             case 0:
-                cell.textLabel.text = @"Hide Meta AI Floating Button";
-                cell.detailTextLabel.text = @"Removes bottom-right floating AI button in chats list";
+                cell.textLabel.text = @"Hide Meta AI Button";
+                cell.detailTextLabel.text = @"Hide the floating button in Chats.";
                 cell.accessoryView = [self makeToggleWithTag:200 isOn:s.hideMetaAIButton];
                 break;
             case 1:
-                cell.textLabel.text = @"Hide Channels Tab";
-                cell.detailTextLabel.text = @"Removes Updates tab (Status & Channels) from bottom bar";
+                cell.textLabel.text = @"Hide Updates Tab";
+                cell.detailTextLabel.text = @"Remove Status and Channels from the tab bar.";
                 cell.accessoryView = [self makeToggleWithTag:201 isOn:s.hideChannelsTab];
                 break;
             case 2:
                 cell.textLabel.text = @"Hide Communities Tab";
-                cell.detailTextLabel.text = @"Removes Communities tab from bottom bar";
+                cell.detailTextLabel.text = @"Remove Communities from the tab bar.";
                 cell.accessoryView = [self makeToggleWithTag:202 isOn:s.hideCommunitiesTab];
                 break;
-            case 3:
-                cell.textLabel.text = @"Archived Chats Position";
-                cell.detailTextLabel.text = @"Placement of the Archived folder";
-                cell.accessoryView = [self makeCompactSegmentedWithItems:@[@"Top", @"Bottom", @"Hidden"]
-                                                                selected:s.archivedChatsPosition
-                                                                  action:@selector(archivedPositionChanged:)];
-                break;
             case 4:
-                cell.textLabel.text = @"Haptic Feedback on Send";
-                cell.detailTextLabel.text = @"Tactile vibration when dispatching messages";
+                cell.textLabel.text = @"Send Haptics";
+                cell.detailTextLabel.text = @"Play haptic feedback when sending a message.";
                 cell.accessoryView = [self makeToggleWithTag:203 isOn:s.sendHaptics];
                 break;
             case 5:
                 cell.textLabel.text = @"Shake to Open Settings";
-                cell.detailTextLabel.text = @"Shake anywhere in WhatsApp to open this menu (ignored while typing)";
+                cell.detailTextLabel.text = @"Shake your device to open WAImmortal Settings.";
                 cell.accessoryView = [self makeToggleWithTag:204 isOn:s.shakeToOpen];
                 break;
         }
@@ -392,13 +489,6 @@ NSString *waimmortal_biometryName(void) {
                 cell.accessoryType = spoofActive ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
                 break;
             }
-            case 1:
-                cell.textLabel.text = @"Spoof Profile";
-                cell.detailTextLabel.text = @"Auto (device-matched) or Safe (same-major). Applies after relaunch.";
-                cell.accessoryView = [self makeCompactSegmentedWithItems:@[@"Auto", @"Safe"]
-                                                                selected:(s.spoofProfile == 1) ? 1 : 0
-                                                                  action:@selector(spoofProfileChanged:)];
-                break;
             case 2:
                 cell.textLabel.text = @"Hide OS Update Banner";
                 cell.detailTextLabel.text = @"Suppresses iOS update warning banners & alerts";
@@ -488,10 +578,10 @@ NSString *waimmortal_biometryName(void) {
     waimmortal_postSettingsChanged(@"spoofProfile");
 
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Restart Required"
-                                                                   message:@"Spoof Profile changes apply after WhatsApp restarts. Restart WhatsApp now?"
+                                                                   message:@"Your changes will take effect the next time WhatsApp opens. Close WhatsApp now and reopen it manually."
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Later" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Restart Now" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:@"Close WhatsApp" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         [s synchronizeSettings];
         exit(0);
     }]];
