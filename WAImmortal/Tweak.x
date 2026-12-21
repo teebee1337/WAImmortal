@@ -320,16 +320,16 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
     UIImageView *arrow = (UIImageView *)[_cardButton viewWithTag:99916];
     CGFloat titleH = titleLbl ? ceil([titleLbl sizeThatFits:CGSizeMake(textMaxW, CGFLOAT_MAX)].height) : 20.0;
     CGFloat subH = subLbl ? ceil([subLbl sizeThatFits:CGSizeMake(textMaxW, CGFLOAT_MAX)].height) : 16.0;
-    CGFloat contentH = 8.0 + titleH + 1.0 + subH + 9.0;
-    CGFloat btnH = MAX(54.0, contentH);
+    CGFloat contentH = 12.0 + titleH + 2.0 + subH + 12.0;
+    CGFloat btnH = MAX(56.0, contentH);
     _cardButton.frame = CGRectMake(16.0, btnY, btnW, btnH);
     if (icon) icon.frame = CGRectMake(isRTL ? (btnW - 38.0) : 14.0, floor((btnH - 24.0) / 2.0), 24.0, 24.0);
     if (titleLbl) {
-        titleLbl.frame = CGRectMake(isRTL ? 32.0 : 48.0, 8.0, textMaxW, titleH);
+        titleLbl.frame = CGRectMake(isRTL ? 32.0 : 48.0, 12.0, textMaxW, titleH);
         titleLbl.textAlignment = isRTL ? NSTextAlignmentRight : NSTextAlignmentLeft;
     }
     if (subLbl) {
-        subLbl.frame = CGRectMake(isRTL ? 32.0 : 48.0, 9.0 + titleH, textMaxW, subH);
+        subLbl.frame = CGRectMake(isRTL ? 32.0 : 48.0, 14.0 + titleH, textMaxW, subH);
         subLbl.textAlignment = isRTL ? NSTextAlignmentRight : NSTextAlignmentLeft;
     }
     if (arrow) {
@@ -442,11 +442,20 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
                     btn.frame = CGRectMake(16, 12, btnW, 54);
                     btn.autoresizingMask = UIViewAutoresizingFlexibleWidth;
                     if (@available(iOS 13.0, *)) {
-                        btn.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+                        // Match WhatsApp's native grouped dark card (#171717); secondarySystemGroupedBackgroundColor resolves to #000000 here.
+                        btn.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
+                            if (traits.userInterfaceStyle == UIUserInterfaceStyleDark) {
+                                return [UIColor colorWithRed:(23.0 / 255.0) green:(23.0 / 255.0) blue:(23.0 / 255.0) alpha:1.0];
+                            }
+                            return [UIColor whiteColor];
+                        }];
                     } else {
                         btn.backgroundColor = [UIColor whiteColor];
                     }
-                    btn.layer.cornerRadius = 12;
+                    btn.layer.cornerRadius = 14.0;
+                    if (@available(iOS 13.0, *)) {
+                        btn.layer.cornerCurve = kCACornerCurveContinuous;
+                    }
                     btn.clipsToBounds = YES;
 
                     // Shield Icon

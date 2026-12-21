@@ -1738,6 +1738,12 @@ static int checkFullFeatures(void) {
     }
     CHECK(buttonCount == 1 && fabs(wrapped1.frame.size.height - wrapped1H) < 0.5);
     CHECK(settingsCardBtn && settingsCardBtn.isAccessibilityElement && (settingsCardBtn.accessibilityTraits & UIAccessibilityTraitButton) && settingsCardBtn.accessibilityHint.length > 0);
+    {
+        UITraitCollection *darkTraits = [UITraitCollection traitCollectionWithUserInterfaceStyle:UIUserInterfaceStyleDark];
+        UIColor *cardDark = [settingsCardBtn.backgroundColor resolvedColorWithTraitCollection:darkTraits];
+        CGFloat cr = 0, cg = 0, cb = 0, ca = 0;
+        CHECK([cardDark getRed:&cr green:&cg blue:&cb alpha:&ca] && cr > 0.08 && cg > 0.08 && cb > 0.08);
+    }
     UIView *waNativeFooter2 = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 30)];
     waNativeFooter2.tag = 44445;
     waSettings.tableView.tableFooterView = waNativeFooter2;
