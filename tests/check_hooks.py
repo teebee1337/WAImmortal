@@ -437,6 +437,7 @@ def main():
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     tweaks = args.tweak or [
         os.path.join(repo_root, "WAImmortal", "Tweak.x"),
+        os.path.join(repo_root, "WAImmortal", "CoreHooks.x"),
         os.path.join(repo_root, "WAImmortal_Lite", "Tweak.x"),
     ]
 

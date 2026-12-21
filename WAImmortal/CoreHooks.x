@@ -1,0 +1,252 @@
+// Shared core hooks used identically by both WAImmortal (Full) and WAImmortal Lite.
+// Kept free of Settings.h, UI/privacy hooks and Full-only dependencies so Lite stays isolated.
+#import <UIKit/UIKit.h>
+#import <Foundation/Foundation.h>
+#import "WABannerHelpers.h"
+
+extern BOOL waimmortal_shouldHideOSUpdateBanner(void);
+extern BOOL waimmortal_isNetworkSpoofActive(void);
+extern NSString *waimmortal_activeNetworkOSVersion(void);
+extern NSString *waimmortal_activeNetworkOSBuild(void);
+extern NSString *waimmortal_activeRuntimeOSVersion(void);
+extern NSString *waimmortal_coreRealMajorMinor(void);
+extern BOOL waimmortal_coreIsSystemVersionPath(id pathOrURL);
+extern NSDictionary *waimmortal_coreRewriteSystemVersionDict(NSDictionary *dict);
+extern NSData *waimmortal_coreRewriteSystemVersionData(NSData *data, id pathOrURL);
+
+@interface WARootViewController : UIViewController
+- (bool)isBuildExpired;
+- (void)expireBuild;
+@end
+
+@interface WhatsAppAppDelegate : NSObject
+- (bool)isBuildExpired;
+@end
+
+@interface WARootViewControllerInitializationManager : NSObject
+- (bool)isBuildExpired;
+- (void)setBuildExpiredByServer;
+@end
+
+@interface WamEventDaily : NSObject
+- (double)iphone_jailbroken;
+- (NSString *)os_build_number;
+- (void)setOs_build_number:(NSString *)build;
+@end
+
+@interface WDSBanner : UIView
+@end
+
+%group WACoreHooks
+
+// Dual-layer SystemVersion.plist hooks
+%hook NSDictionary
+
++ (NSDictionary *)dictionaryWithContentsOfFile:(NSString *)path {
+    NSDictionary *res = %orig(path);
+    return waimmortal_coreIsSystemVersionPath(path) ? waimmortal_coreRewriteSystemVersionDict(res) : res;
+}
+
+- (instancetype)initWithContentsOfFile:(NSString *)path {
+    id res = %orig(path);
+    return waimmortal_coreIsSystemVersionPath(path) ? waimmortal_coreRewriteSystemVersionDict(res) : res;
+}
+
++ (NSDictionary *)dictionaryWithContentsOfURL:(NSURL *)url {
+    NSDictionary *res = %orig(url);
+    return waimmortal_coreIsSystemVersionPath(url) ? waimmortal_coreRewriteSystemVersionDict(res) : res;
+}
+
++ (NSDictionary *)dictionaryWithContentsOfURL:(NSURL *)url error:(NSError **)error {
+    NSDictionary *res = %orig(url, error);
+    return waimmortal_coreIsSystemVersionPath(url) ? waimmortal_coreRewriteSystemVersionDict(res) : res;
+}
+
+%end
+
+%hook NSData
+
++ (instancetype)dataWithContentsOfFile:(NSString *)path {
+    id res = %orig(path);
+    return waimmortal_coreRewriteSystemVersionData(res, path);
+}
+
++ (instancetype)dataWithContentsOfFile:(NSString *)path options:(NSDataReadingOptions)mask error:(NSError **)errorPtr {
+    id res = %orig(path, mask, errorPtr);
+    return waimmortal_coreRewriteSystemVersionData(res, path);
+}
+
++ (instancetype)dataWithContentsOfURL:(NSURL *)url {
+    id res = %orig(url);
+    return waimmortal_coreRewriteSystemVersionData(res, url);
+}
+
++ (instancetype)dataWithContentsOfURL:(NSURL *)url options:(NSDataReadingOptions)mask error:(NSError **)errorPtr {
+    id res = %orig(url, mask, errorPtr);
+    return waimmortal_coreRewriteSystemVersionData(res, url);
+}
+
+%end
+
+// OS-version filter & deprecation banner / Quick Promotion hooks
+%hook QPWhatsAppOSVersionFilter
+
+- (BOOL)version:(NSString *)minVersion isSmallerThanOrEqualTo:(NSString *)currentVersion {
+    if (waimmortal_isNetworkSpoofActive() && [currentVersion isKindOfClass:[NSString class]]) {
+        NSString *realFull = waimmortal_activeRuntimeOSVersion();
+        NSString *majorMinor = waimmortal_coreRealMajorMinor();
+        NSString *spoofed = waimmortal_activeNetworkOSVersion();
+        if (spoofed.length > 0 &&
+            ((realFull.length > 0 && [currentVersion isEqualToString:realFull]) ||
+             (majorMinor.length > 0 && [currentVersion isEqualToString:majorMinor]))) {
+            return %orig(minVersion, spoofed);
+        }
+    }
+    return %orig(minVersion, currentVersion);
+}
+
+%end
+
+%hook WADeprecationBanner
+
+- (BOOL)isEligible {
+    if (waimmortal_shouldHideOSUpdateBanner()) {
+        return NO;
+    }
+    return %orig;
+}
+
+%end
+
+%hook WAQuickPromotionsManager
+
+- (NSArray *)getPromotionsOrderedByPriorityForSurfaceID:(id)surfaceID triggerID:(id)triggerID {
+    NSArray *res = %orig(surfaceID, triggerID);
+    if (!waimmortal_shouldHideOSUpdateBanner()) return res;
+    return waimmortal_filterOSUpdatePromotions(res);
+}
+
+- (id)chooseBestPromotionForSurfaceID:(id)surfaceID triggerID:(id)triggerID {
+    id promo = %orig(surfaceID, triggerID);
+    if (promo && waimmortal_shouldHideOSUpdateBanner() &&
+        waimmortal_isOSUpdateQuickPromotion(promo)) {
+        return nil;
+    }
+    return promo;
+}
+
+- (id)chooseBestPromotionForSurfaceID:(id)surfaceID triggerID:(id)triggerID orderedPromotions:(NSArray *)orderedPromotions {
+    NSArray *input = orderedPromotions;
+    if (waimmortal_shouldHideOSUpdateBanner()) {
+        input = waimmortal_filterOSUpdatePromotions(orderedPromotions);
+    }
+    id promo = %orig(surfaceID, triggerID, input);
+    if (promo && waimmortal_shouldHideOSUpdateBanner() &&
+        waimmortal_isOSUpdateQuickPromotion(promo)) {
+        return nil;
+    }
+    return promo;
+}
+
+- (NSArray *)getAllEligiblePromotionsForSurfaceID:(id)surfaceID triggerID:(id)triggerID {
+    NSArray *res = %orig(surfaceID, triggerID);
+    if (!waimmortal_shouldHideOSUpdateBanner()) return res;
+    return waimmortal_filterOSUpdatePromotions(res);
+}
+
+%end
+
+%hook WABannersManager
+
+- (id)eligibleBannerCell {
+    id cell = %orig;
+    if (cell && waimmortal_shouldHideOSUpdateBanner() &&
+        !waimmortal_isProxyObject(cell) &&
+        [cell isKindOfClass:[UIView class]] &&
+        waimmortal_bannerViewContainsOSUpdateWarning((UIView *)cell, 0)) {
+        return nil;
+    }
+    return cell;
+}
+
+- (id)eligibleBannerCellCopy {
+    id cell = %orig;
+    if (cell && waimmortal_shouldHideOSUpdateBanner() &&
+        !waimmortal_isProxyObject(cell) &&
+        [cell isKindOfClass:[UIView class]] &&
+        waimmortal_bannerViewContainsOSUpdateWarning((UIView *)cell, 0)) {
+        return nil;
+    }
+    return cell;
+}
+
+%end
+
+%hook WDSBanner
+
+- (void)layoutSubviews {
+    %orig;
+    if (waimmortal_shouldHideOSUpdateBanner() &&
+        !self.hidden &&
+        waimmortal_bannerViewContainsOSUpdateWarning(self, 0)) {
+        waimmortal_collapseBannerView(self);
+    }
+}
+
+%end
+
+// Root expiry & telemetry hooks
+%hook WARootViewController
+
+- (bool)isBuildExpired {
+    return NO;
+}
+
+- (void)expireBuild {
+    return;
+}
+
+%end
+
+%hook WhatsAppAppDelegate
+
+- (bool)isBuildExpired {
+    return NO;
+}
+
+%end
+
+%hook WARootViewControllerInitializationManager
+
+- (bool)isBuildExpired {
+    return NO;
+}
+
+- (void)setBuildExpiredByServer {
+    return;
+}
+
+%end
+
+%hook WamEventDaily
+
+- (double)iphone_jailbroken {
+    return 0;
+}
+
+- (NSString *)os_build_number {
+    if (!waimmortal_isNetworkSpoofActive()) return %orig;
+    return waimmortal_activeNetworkOSBuild();
+}
+
+- (void)setOs_build_number:(NSString *)build {
+    %orig(!waimmortal_isNetworkSpoofActive() ? build : waimmortal_activeNetworkOSBuild());
+}
+
+%end
+
+%end
+
+void waimmortal_initCoreHooks(void) {
+    %init(WACoreHooks);
+}

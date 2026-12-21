@@ -24,112 +24,52 @@
 static NSInteger waimmortal_configuredProfile(void) { return 0; }
 #import "../WAImmortal/WAVersionRuntime.h"
 
-// Forward declarations of internal classes
-@interface WARootViewController : UIViewController
-- (bool)isBuildExpired;
-- (void)expireBuild;
-@end
+extern void waimmortal_initCoreHooks(void);
 
-@interface WhatsAppAppDelegate : NSObject
-- (bool)isBuildExpired;
-@end
+BOOL waimmortal_shouldHideOSUpdateBanner(void) {
+    return YES;
+}
 
-@interface WARootViewControllerInitializationManager : NSObject
-- (bool)isBuildExpired;
-- (void)setBuildExpiredByServer;
-@end
+BOOL waimmortal_isNetworkSpoofActive(void) {
+    waimmortal_initSpoofConfig();
+    return gShouldSpoofNetwork;
+}
 
-@interface WamEventDaily : NSObject
-- (double)iphone_jailbroken;
-- (NSString *)os_build_number;
-- (void)setOs_build_number:(NSString *)build;
-@end
+NSString *waimmortal_activeNetworkOSVersion(void) {
+    waimmortal_initSpoofConfig();
+    return gNetworkOSVersion ?: @"Unknown";
+}
+
+NSString *waimmortal_activeNetworkOSBuild(void) {
+    waimmortal_initSpoofConfig();
+    return gNetworkOSBuild ?: @"Unknown";
+}
+
+NSString *waimmortal_activeRuntimeOSVersion(void) {
+    waimmortal_initSpoofConfig();
+    return gRealVersionStr ?: @"Unknown";
+}
+
+NSString *waimmortal_coreRealMajorMinor(void) {
+    waimmortal_initSpoofConfig();
+    return [NSString stringWithFormat:@"%ld.%ld", (long)gRealMajor, (long)gRealMinor];
+}
+
+BOOL waimmortal_coreIsSystemVersionPath(id pathOrURL) {
+    return waimmortal_isSystemVersionPath(pathOrURL);
+}
+
+NSDictionary *waimmortal_coreRewriteSystemVersionDict(NSDictionary *dict) {
+    return waimmortal_rewriteSystemVersionDict(dict);
+}
+
+NSData *waimmortal_coreRewriteSystemVersionData(NSData *data, id pathOrURL) {
+    return waimmortal_rewriteSystemVersionData(data, pathOrURL);
+}
 
 // -------------------------------------------------------------
-// 1. Dual-Layer OS Version & Build Hooks (shared helpers in WAVersionRuntime.h)
+// 1. Core SystemVersion / Expiry / Banner Hooks (shared in CoreHooks.x)
 // -------------------------------------------------------------
-%hook NSDictionary
-
-+ (NSDictionary *)dictionaryWithContentsOfFile:(NSString *)path {
-    NSDictionary *res = %orig(path);
-    return waimmortal_isSystemVersionPath(path) ? waimmortal_rewriteSystemVersionDict(res) : res;
-}
-
-- (instancetype)initWithContentsOfFile:(NSString *)path {
-    id res = %orig(path);
-    return waimmortal_isSystemVersionPath(path) ? waimmortal_rewriteSystemVersionDict(res) : res;
-}
-
-+ (NSDictionary *)dictionaryWithContentsOfURL:(NSURL *)url {
-    NSDictionary *res = %orig(url);
-    return waimmortal_isSystemVersionPath(url) ? waimmortal_rewriteSystemVersionDict(res) : res;
-}
-
-+ (NSDictionary *)dictionaryWithContentsOfURL:(NSURL *)url error:(NSError **)error {
-    NSDictionary *res = %orig(url, error);
-    return waimmortal_isSystemVersionPath(url) ? waimmortal_rewriteSystemVersionDict(res) : res;
-}
-
-%end
-
-%hook NSData
-
-+ (instancetype)dataWithContentsOfFile:(NSString *)path {
-    id res = %orig(path);
-    return waimmortal_rewriteSystemVersionData(res, path);
-}
-
-+ (instancetype)dataWithContentsOfFile:(NSString *)path options:(NSDataReadingOptions)mask error:(NSError **)errorPtr {
-    id res = %orig(path, mask, errorPtr);
-    return waimmortal_rewriteSystemVersionData(res, path);
-}
-
-+ (instancetype)dataWithContentsOfURL:(NSURL *)url {
-    id res = %orig(url);
-    return waimmortal_rewriteSystemVersionData(res, url);
-}
-
-+ (instancetype)dataWithContentsOfURL:(NSURL *)url options:(NSDataReadingOptions)mask error:(NSError **)errorPtr {
-    id res = %orig(url, mask, errorPtr);
-    return waimmortal_rewriteSystemVersionData(res, url);
-}
-
-%end
-
-// -------------------------------------------------------------
-// 2. WhatsApp Root / Expiration Hooks
-// -------------------------------------------------------------
-%hook WARootViewController
-
-- (bool)isBuildExpired {
-    return NO;
-}
-
-- (void)expireBuild {
-    return;
-}
-
-%end
-
-%hook WhatsAppAppDelegate
-
-- (bool)isBuildExpired {
-    return NO;
-}
-
-%end
-
-%hook WARootViewControllerInitializationManager
-
-- (bool)isBuildExpired {
-    return NO;
-}
-
-- (void)setBuildExpiredByServer {
-    return;
-}
-
-%end
 
 // -------------------------------------------------------------
 // 3. UI Deprecation Warning Modal / Alert & Banner Suppression
@@ -201,90 +141,6 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
 
 %end
 
-%hook QPWhatsAppOSVersionFilter
-
-- (BOOL)version:(NSString *)minVersion isSmallerThanOrEqualTo:(NSString *)currentVersion {
-    waimmortal_initSpoofConfig();
-    if (gShouldSpoofNetwork && gNetworkOSVersion.length > 0 && [currentVersion isKindOfClass:[NSString class]]) {
-        NSString *majorMinor = [NSString stringWithFormat:@"%ld.%ld", (long)gRealMajor, (long)gRealMinor];
-        if ((gRealVersionStr.length > 0 && [currentVersion isEqualToString:gRealVersionStr]) ||
-            [currentVersion isEqualToString:majorMinor]) {
-            return %orig(minVersion, gNetworkOSVersion);
-        }
-    }
-    return %orig(minVersion, currentVersion);
-}
-
-%end
-
-%hook WADeprecationBanner
-
-- (BOOL)isEligible {
-    return NO;
-}
-
-%end
-
-%hook WAQuickPromotionsManager
-
-- (NSArray *)getPromotionsOrderedByPriorityForSurfaceID:(id)surfaceID triggerID:(id)triggerID {
-    return waimmortal_filterOSUpdatePromotions(%orig(surfaceID, triggerID));
-}
-
-- (id)chooseBestPromotionForSurfaceID:(id)surfaceID triggerID:(id)triggerID {
-    id promo = %orig(surfaceID, triggerID);
-    return (promo && waimmortal_isOSUpdateQuickPromotion(promo)) ? nil : promo;
-}
-
-- (id)chooseBestPromotionForSurfaceID:(id)surfaceID triggerID:(id)triggerID orderedPromotions:(NSArray *)orderedPromotions {
-    id promo = %orig(surfaceID, triggerID, waimmortal_filterOSUpdatePromotions(orderedPromotions));
-    return (promo && waimmortal_isOSUpdateQuickPromotion(promo)) ? nil : promo;
-}
-
-- (NSArray *)getAllEligiblePromotionsForSurfaceID:(id)surfaceID triggerID:(id)triggerID {
-    return waimmortal_filterOSUpdatePromotions(%orig(surfaceID, triggerID));
-}
-
-%end
-
-%hook WABannersManager
-
-- (id)eligibleBannerCell {
-    id cell = %orig;
-    if (cell && !waimmortal_isProxyObject(cell) &&
-        [cell isKindOfClass:[UIView class]] &&
-        waimmortal_bannerViewContainsOSUpdateWarning((UIView *)cell, 0)) {
-        return nil;
-    }
-    return cell;
-}
-
-- (id)eligibleBannerCellCopy {
-    id cell = %orig;
-    if (cell && !waimmortal_isProxyObject(cell) &&
-        [cell isKindOfClass:[UIView class]] &&
-        waimmortal_bannerViewContainsOSUpdateWarning((UIView *)cell, 0)) {
-        return nil;
-    }
-    return cell;
-}
-
-%end
-
-@interface WDSBanner : UIView
-@end
-
-%hook WDSBanner
-
-- (void)layoutSubviews {
-    %orig;
-    if (!self.hidden && waimmortal_bannerViewContainsOSUpdateWarning(self, 0)) {
-        waimmortal_collapseBannerView(self);
-    }
-}
-
-%end
-
 %hook UIViewController
 
 - (void)viewDidLayoutSubviews {
@@ -330,29 +186,7 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
 %end
 
 // -------------------------------------------------------------
-// 4. Suppress Meta Analytics Jailbreak Flag & Spoof Build
-// -------------------------------------------------------------
-%hook WamEventDaily
-
-- (double)iphone_jailbroken {
-    return 0;
-}
-
-- (NSString *)os_build_number {
-    waimmortal_initSpoofConfig();
-    if (!gShouldSpoofNetwork) return %orig;
-    return gNetworkOSBuild;
-}
-
-- (void)setOs_build_number:(NSString *)build {
-    waimmortal_initSpoofConfig();
-    %orig(!gShouldSpoofNetwork ? build : gNetworkOSBuild);
-}
-
-%end
-
-// -------------------------------------------------------------
-// 5. Constructor (shared core runtime in WAVersionRuntime.h)
+// 4. Constructor (shared core hooks in CoreHooks.x, runtime in WAVersionRuntime.h)
 // -------------------------------------------------------------
 %ctor {
     @autoreleasepool {
@@ -361,6 +195,7 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
         }
         NSLog(@"[WAImmortal-Lite] Initializing v%s lightweight dual-layer bypass...", WAIMMORTAL_VERSION);
         waimmortal_prepareCoreRuntime("WAImmortal-Lite");
+        waimmortal_initCoreHooks();
         %init;
         waimmortal_installCoreRuntimeHooks("WAImmortal-Lite");
     }

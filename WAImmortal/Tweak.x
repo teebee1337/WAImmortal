@@ -59,6 +59,29 @@ BOOL waimmortal_isNetworkSpoofActive(void) {
     return gShouldSpoofNetwork;
 }
 
+extern void waimmortal_initCoreHooks(void);
+
+BOOL waimmortal_shouldHideOSUpdateBanner(void) {
+    return [WAImmortalSettings sharedSettings].hideOSUpdateBanner;
+}
+
+NSString *waimmortal_coreRealMajorMinor(void) {
+    waimmortal_initSpoofConfig();
+    return [NSString stringWithFormat:@"%ld.%ld", (long)gRealMajor, (long)gRealMinor];
+}
+
+BOOL waimmortal_coreIsSystemVersionPath(id pathOrURL) {
+    return waimmortal_isSystemVersionPath(pathOrURL);
+}
+
+NSDictionary *waimmortal_coreRewriteSystemVersionDict(NSDictionary *dict) {
+    return waimmortal_rewriteSystemVersionDict(dict);
+}
+
+NSData *waimmortal_coreRewriteSystemVersionData(NSData *data, id pathOrURL) {
+    return waimmortal_rewriteSystemVersionData(data, pathOrURL);
+}
+
 // Forward declarations of WhatsApp internal classes
 @interface WASettingsViewController : UIViewController
 - (UITableView *)tableView;
@@ -217,55 +240,8 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
 @end
 
 // -------------------------------------------------------------
-// 1. Dual-Layer OS Version & Build Hooks (shared helpers in WAVersionRuntime.h)
+// 1. Dual-Layer OS Version & Build Hooks (shared in CoreHooks.x / WAVersionRuntime.h)
 // -------------------------------------------------------------
-%hook NSDictionary
-
-+ (NSDictionary *)dictionaryWithContentsOfFile:(NSString *)path {
-    NSDictionary *res = %orig(path);
-    return waimmortal_isSystemVersionPath(path) ? waimmortal_rewriteSystemVersionDict(res) : res;
-}
-
-- (instancetype)initWithContentsOfFile:(NSString *)path {
-    id res = %orig(path);
-    return waimmortal_isSystemVersionPath(path) ? waimmortal_rewriteSystemVersionDict(res) : res;
-}
-
-+ (NSDictionary *)dictionaryWithContentsOfURL:(NSURL *)url {
-    NSDictionary *res = %orig(url);
-    return waimmortal_isSystemVersionPath(url) ? waimmortal_rewriteSystemVersionDict(res) : res;
-}
-
-+ (NSDictionary *)dictionaryWithContentsOfURL:(NSURL *)url error:(NSError **)error {
-    NSDictionary *res = %orig(url, error);
-    return waimmortal_isSystemVersionPath(url) ? waimmortal_rewriteSystemVersionDict(res) : res;
-}
-
-%end
-
-%hook NSData
-
-+ (instancetype)dataWithContentsOfFile:(NSString *)path {
-    id res = %orig(path);
-    return waimmortal_rewriteSystemVersionData(res, path);
-}
-
-+ (instancetype)dataWithContentsOfFile:(NSString *)path options:(NSDataReadingOptions)mask error:(NSError **)errorPtr {
-    id res = %orig(path, mask, errorPtr);
-    return waimmortal_rewriteSystemVersionData(res, path);
-}
-
-+ (instancetype)dataWithContentsOfURL:(NSURL *)url {
-    id res = %orig(url);
-    return waimmortal_rewriteSystemVersionData(res, url);
-}
-
-+ (instancetype)dataWithContentsOfURL:(NSURL *)url options:(NSDataReadingOptions)mask error:(NSError **)errorPtr {
-    id res = %orig(url, mask, errorPtr);
-    return waimmortal_rewriteSystemVersionData(res, url);
-}
-
-%end
 
 @interface WAImmortalSettingsFooterContainerView : UIView
 @property (nonatomic, strong, readonly) UIView *nativeFooter;
@@ -1934,113 +1910,6 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
             return;
         }
         waimmortal_hideViewCompletely(self);
-    }
-}
-
-%end
-
-%hook QPWhatsAppOSVersionFilter
-
-- (BOOL)version:(NSString *)minVersion isSmallerThanOrEqualTo:(NSString *)currentVersion {
-    waimmortal_initSpoofConfig();
-    if (gShouldSpoofNetwork && gNetworkOSVersion.length > 0 && [currentVersion isKindOfClass:[NSString class]]) {
-        NSString *majorMinor = [NSString stringWithFormat:@"%ld.%ld", (long)gRealMajor, (long)gRealMinor];
-        if ((gRealVersionStr.length > 0 && [currentVersion isEqualToString:gRealVersionStr]) ||
-            [currentVersion isEqualToString:majorMinor]) {
-            return %orig(minVersion, gNetworkOSVersion);
-        }
-    }
-    return %orig(minVersion, currentVersion);
-}
-
-%end
-
-%hook WADeprecationBanner
-
-- (BOOL)isEligible {
-    if ([WAImmortalSettings sharedSettings].hideOSUpdateBanner) {
-        return NO;
-    }
-    return %orig;
-}
-
-%end
-
-%hook WAQuickPromotionsManager
-
-- (NSArray *)getPromotionsOrderedByPriorityForSurfaceID:(id)surfaceID triggerID:(id)triggerID {
-    NSArray *res = %orig(surfaceID, triggerID);
-    if (![WAImmortalSettings sharedSettings].hideOSUpdateBanner) return res;
-    return waimmortal_filterOSUpdatePromotions(res);
-}
-
-- (id)chooseBestPromotionForSurfaceID:(id)surfaceID triggerID:(id)triggerID {
-    id promo = %orig(surfaceID, triggerID);
-    if (promo && [WAImmortalSettings sharedSettings].hideOSUpdateBanner &&
-        waimmortal_isOSUpdateQuickPromotion(promo)) {
-        return nil;
-    }
-    return promo;
-}
-
-- (id)chooseBestPromotionForSurfaceID:(id)surfaceID triggerID:(id)triggerID orderedPromotions:(NSArray *)orderedPromotions {
-    NSArray *input = orderedPromotions;
-    if ([WAImmortalSettings sharedSettings].hideOSUpdateBanner) {
-        input = waimmortal_filterOSUpdatePromotions(orderedPromotions);
-    }
-    id promo = %orig(surfaceID, triggerID, input);
-    if (promo && [WAImmortalSettings sharedSettings].hideOSUpdateBanner &&
-        waimmortal_isOSUpdateQuickPromotion(promo)) {
-        return nil;
-    }
-    return promo;
-}
-
-- (NSArray *)getAllEligiblePromotionsForSurfaceID:(id)surfaceID triggerID:(id)triggerID {
-    NSArray *res = %orig(surfaceID, triggerID);
-    if (![WAImmortalSettings sharedSettings].hideOSUpdateBanner) return res;
-    return waimmortal_filterOSUpdatePromotions(res);
-}
-
-%end
-
-%hook WABannersManager
-
-- (id)eligibleBannerCell {
-    id cell = %orig;
-    if (cell && [WAImmortalSettings sharedSettings].hideOSUpdateBanner &&
-        !waimmortal_isProxyObject(cell) &&
-        [cell isKindOfClass:[UIView class]] &&
-        waimmortal_bannerViewContainsOSUpdateWarning((UIView *)cell, 0)) {
-        return nil;
-    }
-    return cell;
-}
-
-- (id)eligibleBannerCellCopy {
-    id cell = %orig;
-    if (cell && [WAImmortalSettings sharedSettings].hideOSUpdateBanner &&
-        !waimmortal_isProxyObject(cell) &&
-        [cell isKindOfClass:[UIView class]] &&
-        waimmortal_bannerViewContainsOSUpdateWarning((UIView *)cell, 0)) {
-        return nil;
-    }
-    return cell;
-}
-
-%end
-
-@interface WDSBanner : UIView
-@end
-
-%hook WDSBanner
-
-- (void)layoutSubviews {
-    %orig;
-    if ([WAImmortalSettings sharedSettings].hideOSUpdateBanner &&
-        !self.hidden &&
-        waimmortal_bannerViewContainsOSUpdateWarning(self, 0)) {
-        waimmortal_collapseBannerView(self);
     }
 }
 
@@ -4002,58 +3871,8 @@ static void waimmortal_updateViewOnceSaveButton(UIViewController *vc, id explici
 %end
 
 // -------------------------------------------------------------
-// 9. Root Expiry & Deprecation Alerts Suppression
+// 9. Root Expiry & Deprecation Alerts Suppression (shared in CoreHooks.x)
 // -------------------------------------------------------------
-%hook WARootViewController
-
-- (bool)isBuildExpired {
-    return NO;
-}
-
-- (void)expireBuild {
-    return;
-}
-
-%end
-
-%hook WhatsAppAppDelegate
-
-- (bool)isBuildExpired {
-    return NO;
-}
-
-%end
-
-%hook WARootViewControllerInitializationManager
-
-- (bool)isBuildExpired {
-    return NO;
-}
-
-- (void)setBuildExpiredByServer {
-    return;
-}
-
-%end
-
-%hook WamEventDaily
-
-- (double)iphone_jailbroken {
-    return 0;
-}
-
-- (NSString *)os_build_number {
-    waimmortal_initSpoofConfig();
-    if (!gShouldSpoofNetwork) return %orig;
-    return gNetworkOSBuild;
-}
-
-- (void)setOs_build_number:(NSString *)build {
-    waimmortal_initSpoofConfig();
-    %orig(!gShouldSpoofNetwork ? build : gNetworkOSBuild);
-}
-
-%end
 
 // -------------------------------------------------------------
 // 10. Chat Super-Powers: Unlimited Pins & Forward Limit Bypass
@@ -5099,6 +4918,7 @@ static BOOL waimmortal_anyOtherSceneActive(UIScene *excludedScene) {
         NSLog(@"[WAImmortal] Initializing v%s suite with dual-layer spoofing...", WAIMMORTAL_VERSION);
 
         waimmortal_prepareCoreRuntime("WAImmortal");
+        waimmortal_initCoreHooks();
         %init;
         waimmortal_installCoreRuntimeHooks("WAImmortal");
         waimmortal_installViewOnceCountHooks();

@@ -8,6 +8,77 @@
 NSString *const WAImmortalSettingsChangedNotification = @"WAImmortalSettingsChangedNotification";
 NSString *const WAImmortalSettingsChangedKeyUserInfoKey = @"key";
 
+typedef enum : NSInteger {
+    WAIPrefKindBool = 0,
+    WAIPrefKindInteger = 1,
+} WAIPrefKind;
+
+typedef struct {
+    const char *key;
+    WAIPrefKind kind;
+    NSInteger defaultValue;
+    NSInteger maxValue; // Used for integer clamping (0..maxValue)
+    NSInteger section;  // -1 if rendered specially (segmented cell)
+    NSInteger row;      // -1 if rendered specially
+    NSInteger tag;      // UISwitch tag, 0 if none
+    const char *titleEN;
+    const char *titleTR;
+    const char *subtitleEN;
+    const char *subtitleTR;
+    BOOL requiresBiometrySubtitle;
+    BOOL requiresAuthOnDisable;
+} WAIPrefDescriptor;
+
+static const WAIPrefDescriptor kWAIPrefDescriptors[] = {
+    // Section 0: Privacy
+    {"antiViewOnce",         WAIPrefKindBool,    1, 1,  0, 0, 100, "Anti-View-Once",           "Tek Görüntüleme Koruması",     "View disappearing photos/videos indefinitely",                  "Kaybolan fotoğraf ve videoları sınırsız görüntüle",             NO,  NO},
+    {"anonymousStatus",      WAIPrefKindBool,    1, 1,  0, 1, 101, "Ghost Status Viewing",     "Gizli Durum Görüntüleme",      "View status updates without sending view receipts",             "Görüldü bilgisi göndermeden durumlara bak",                     NO,  NO},
+    {"manualBlueTicks",      WAIPrefKindBool,    0, 1,  0, 2, 102, "Manual Blue Ticks",        "Manuel Mavi Tik",              "Send read receipts only when you reply",                        "Okundu bilgisini yalnızca yanıtlayınca gönder",                 NO,  NO},
+    {"disableTyping",        WAIPrefKindBool,    1, 1,  0, 3, 103, "Disable Typing Indicator", "Yazıyor Göstergesini Gizle",   "Hide 'typing...' and 'recording audio...'",                     "'yazıyor...' ve 'ses kaydediyor...' bilgisini gizle",           NO,  NO},
+    {"antiRevoke",           WAIPrefKindBool,    1, 1,  0, 4, 104, "Message Anti-Revoke",      "Silinen Mesajları Koru",       "Keep messages deleted by sender (shows Deleted badge)",         "Gönderenin sildiği mesajları tut (Silindi etiketi gösterir)",   NO,  NO},
+    {"freezeLastSeen",       WAIPrefKindBool,    0, 1,  0, 5, 105, "Freeze Last Seen",         "Son Görülmeyi Dondur",         "Stay offline to others while actively chatting",                "Sohbet ederken başkalarına çevrimdışı görün",                   NO,  NO},
+    {"stealthVoiceNotes",    WAIPrefKindBool,    1, 1,  0, 6, 106, "Voice Note Stealth",       "Gizli Sesli Mesaj Dinleme",    "Listen to voice notes without turning microphone blue",         "Mikrofonu mavi yapmadan sesli mesajları dinle",                 NO,  NO},
+    // Section 1: Calls & Chats
+    {"callConfirm",          WAIPrefKindBool,    1, 1,  1, 0, 400, "Confirm Calls",            "Aramaları Onayla",             "Ask before starting a voice or video call.",                    "Sesli veya görüntülü arama başlatmadan önce sor.",              NO,  NO},
+    {"unlimitedPinnedChats", WAIPrefKindBool,    0, 1,  1, 1, 401, "Unlimited Pinned Chats",   "Sınırsız Sabitlenen Sohbet",   "Bypass local 3-chat pin limit (server limits may still apply)", "Yerel 3 sohbet sabitleme sınırını aş (sunucu sınırları geçerli olabilir)", NO, NO},
+    {"bypassForwardLimit",   WAIPrefKindBool,    0, 1,  1, 2, 402, "Bypass Forward Limit",     "İletme Sınırını Aş",           "Bypass local 5-chat forward limit (server limits may still apply)", "Yerel 5 sohbet iletme sınırını aş (sunucu sınırları geçerli olabilir)", NO, NO},
+    {"lockAllChats",         WAIPrefKindBool,    0, 1,  1, 3, 404, "Lock All Chats",           "Tüm Sohbetleri Kilitle",       "Require %@ when opening a conversation.",                       "Sohbet açarken %@ iste.",                                       YES, YES},
+    // Section 2: Interface
+    {"hideMetaAIButton",     WAIPrefKindBool,    1, 1,  2, 0, 200, "Hide Meta AI Button",      "Meta AI Düğmesini Gizle",      "Hide the floating button in Chats.",                            "Sohbetler'deki yüzen düğmeyi gizle.",                           NO,  NO},
+    {"hideChannelsTab",      WAIPrefKindBool,    0, 1,  2, 1, 201, "Hide Updates Tab",         "Güncellemeler Sekmesini Gizle","Remove Status and Channels from the tab bar.",                  "Sekme çubuğundan Durum ve Kanallar'ı kaldır.",                  NO,  NO},
+    {"hideCommunitiesTab",   WAIPrefKindBool,    0, 1,  2, 2, 202, "Hide Communities Tab",     "Topluluklar Sekmesini Gizle",  "Remove Communities from the tab bar.",                          "Sekme çubuğundan Topluluklar'ı kaldır.",                        NO,  NO},
+    {"archivedChatsPosition",WAIPrefKindInteger, 0, 2, -1,-1,   0, NULL, NULL, NULL, NULL, NO, NO},
+    {"sendHaptics",          WAIPrefKindBool,    1, 1,  2, 4, 203, "Send Haptics",             "Gönderme Titreşimi",           "Play haptic feedback when sending a message.",                  "Mesaj gönderirken dokunsal geri bildirim ver.",                 NO,  NO},
+    {"shakeToOpen",          WAIPrefKindBool,    1, 1,  2, 5, 204, "Shake to Open Settings",   "Sallayarak Ayarları Aç",       "Shake your device to open WAImmortal Settings.",                "WAImmortal Ayarları'nı açmak için cihazı salla.",               NO,  NO},
+    // Section 3: Media & Audio
+    {"voiceNoteExporter",    WAIPrefKindBool,    1, 1,  3, 0, 300, "Voice Note Exporter",      "Sesli Not Dışa Aktarıcı",      "Save voice notes directly to Files or other apps",              "Sesli notları doğrudan Dosyalar'a veya diğer uygulamalara kaydet", NO, NO},
+    {"statusDownloader",     WAIPrefKindBool,    1, 1,  3, 1, 301, "Status Downloader",        "Durum İndirici",               "Save photos and videos directly to Camera Roll",                "Fotoğraf ve videoları doğrudan Fotoğraflar'a kaydet",           NO,  NO},
+    // Section 4: Firmware Spoofing
+    {"spoofProfile",         WAIPrefKindInteger, 0, 1, -1,-1,   0, NULL, NULL, NULL, NULL, NO, NO},
+    {"hideOSUpdateBanner",   WAIPrefKindBool,    1, 1,  4, 2, 500, "Hide OS Update Banner",    "iOS Güncelleme Uyarısını Gizle","Suppresses iOS update warning banners & alerts",               "iOS güncelleme uyarı şeritlerini ve pencerelerini gizler",      NO,  NO},
+};
+
+static const size_t kWAIPrefDescriptorCount = sizeof(kWAIPrefDescriptors) / sizeof(kWAIPrefDescriptors[0]);
+
+static const WAIPrefDescriptor *waimmortal_descriptorForIndexPath(NSIndexPath *indexPath) {
+    for (size_t i = 0; i < kWAIPrefDescriptorCount; i++) {
+        if (kWAIPrefDescriptors[i].section == indexPath.section &&
+            kWAIPrefDescriptors[i].row == indexPath.row) {
+            return &kWAIPrefDescriptors[i];
+        }
+    }
+    return NULL;
+}
+
+static const WAIPrefDescriptor *waimmortal_descriptorForTag(NSInteger tag) {
+    for (size_t i = 0; i < kWAIPrefDescriptorCount; i++) {
+        if (kWAIPrefDescriptors[i].tag == tag && tag != 0) {
+            return &kWAIPrefDescriptors[i];
+        }
+    }
+    return NULL;
+}
+
 static void waimmortal_postSettingsChanged(NSString *key) {
     NSDictionary *info = key.length ? @{WAImmortalSettingsChangedKeyUserInfoKey: key} : nil;
     [[NSNotificationCenter defaultCenter] postNotificationName:WAImmortalSettingsChangedNotification object:nil userInfo:info];
@@ -19,14 +90,6 @@ static NSString *const kWAImmortalSuiteName = @"com.turkbro.waimmortal";
 static NSString *const kWAImmortalMigratedKey = @"_migratedFromStandardDefaults";
 // Read-only fallback for very old installs; the WhatsApp sandbox cannot write here.
 #define LEGACY_PREFS_PATH @"/var/jb/var/mobile/Library/Preferences/com.turkbro.waimmortal.plist"
-
-static NSArray<NSString *> *waimmortal_settingKeys(void) {
-    return @[@"antiViewOnce", @"anonymousStatus", @"manualBlueTicks", @"disableTyping", @"antiRevoke",
-             @"hideMetaAIButton", @"hideChannelsTab", @"hideCommunitiesTab", @"sendHaptics", @"statusDownloader",
-             @"callConfirm", @"unlimitedPinnedChats", @"bypassForwardLimit", @"voiceNoteExporter", @"lockAllChats",
-             @"archivedChatsPosition", @"freezeLastSeen", @"stealthVoiceNotes", @"hideOSUpdateBanner", @"spoofProfile",
-             @"shakeToOpen"];
-}
 
 static NSUserDefaults *waimmortal_store(void) {
     static NSUserDefaults *store = nil;
@@ -43,7 +106,8 @@ static void waimmortal_migrateLegacySettings(void) {
     NSUserDefaults *standard = [NSUserDefaults standardUserDefaults];
     if (store == standard || [store boolForKey:kWAImmortalMigratedKey]) return;
     NSDictionary *legacyPlist = (access("/var/jb", F_OK) == 0) ? [NSDictionary dictionaryWithContentsOfFile:LEGACY_PREFS_PATH] : nil;
-    for (NSString *key in waimmortal_settingKeys()) {
+    for (size_t i = 0; i < kWAIPrefDescriptorCount; i++) {
+        NSString *key = [NSString stringWithUTF8String:kWAIPrefDescriptors[i].key];
         id value = [standard objectForKey:key] ?: legacyPlist[key];
         if (value && [store objectForKey:key] == nil) {
             [store setObject:value forKey:key];
@@ -70,69 +134,45 @@ static void waimmortal_migrateLegacySettings(void) {
 - (void)loadSettings {
     waimmortal_migrateLegacySettings();
     NSUserDefaults *defaults = waimmortal_store();
-
-    // Read with smart defaults (mostly enabled for privacy/anti-expiry features)
-    self.antiViewOnce = [self boolForKey:@"antiViewOnce" defaults:defaults defaultVal:YES];
-    self.anonymousStatus = [self boolForKey:@"anonymousStatus" defaults:defaults defaultVal:YES];
-    self.manualBlueTicks = [self boolForKey:@"manualBlueTicks" defaults:defaults defaultVal:NO];
-    self.disableTyping = [self boolForKey:@"disableTyping" defaults:defaults defaultVal:YES];
-    self.antiRevoke = [self boolForKey:@"antiRevoke" defaults:defaults defaultVal:YES];
-    self.hideMetaAIButton = [self boolForKey:@"hideMetaAIButton" defaults:defaults defaultVal:YES];
-    self.hideChannelsTab = [self boolForKey:@"hideChannelsTab" defaults:defaults defaultVal:NO];
-    self.hideCommunitiesTab = [self boolForKey:@"hideCommunitiesTab" defaults:defaults defaultVal:NO];
-    self.sendHaptics = [self boolForKey:@"sendHaptics" defaults:defaults defaultVal:YES];
-    self.statusDownloader = [self boolForKey:@"statusDownloader" defaults:defaults defaultVal:YES];
-    self.callConfirm = [self boolForKey:@"callConfirm" defaults:defaults defaultVal:YES];
-    self.unlimitedPinnedChats = [self boolForKey:@"unlimitedPinnedChats" defaults:defaults defaultVal:NO];
-    self.bypassForwardLimit = [self boolForKey:@"bypassForwardLimit" defaults:defaults defaultVal:NO];
-    self.voiceNoteExporter = [self boolForKey:@"voiceNoteExporter" defaults:defaults defaultVal:YES];
-    self.lockAllChats = [self boolForKey:@"lockAllChats" defaults:defaults defaultVal:NO];
-    NSInteger archivedPos = [self integerForKey:@"archivedChatsPosition" defaults:defaults defaultVal:0];
-    self.archivedChatsPosition = (archivedPos >= 0 && archivedPos <= 2) ? archivedPos : 0;
-    self.freezeLastSeen = [self boolForKey:@"freezeLastSeen" defaults:defaults defaultVal:NO];
-    self.stealthVoiceNotes = [self boolForKey:@"stealthVoiceNotes" defaults:defaults defaultVal:YES];
-    self.hideOSUpdateBanner = [self boolForKey:@"hideOSUpdateBanner" defaults:defaults defaultVal:YES];
-    self.spoofProfile = ([self integerForKey:@"spoofProfile" defaults:defaults defaultVal:0] == 1) ? 1 : 0;
-    self.shakeToOpen = [self boolForKey:@"shakeToOpen" defaults:defaults defaultVal:YES];
-}
-
-- (NSInteger)integerForKey:(NSString *)key defaults:(NSUserDefaults *)defaults defaultVal:(NSInteger)defaultVal {
-    if ([defaults objectForKey:key] != nil) {
-        return [defaults integerForKey:key];
+    for (size_t i = 0; i < kWAIPrefDescriptorCount; i++) {
+        const WAIPrefDescriptor *d = &kWAIPrefDescriptors[i];
+        NSString *key = [NSString stringWithUTF8String:d->key];
+        if (d->kind == WAIPrefKindBool) {
+            BOOL val = ([defaults objectForKey:key] != nil) ? [defaults boolForKey:key] : (d->defaultValue != 0);
+            [self setValue:@(val) forKey:key];
+        } else {
+            NSInteger val = ([defaults objectForKey:key] != nil) ? [defaults integerForKey:key] : d->defaultValue;
+            if (val < 0 || val > d->maxValue) val = d->defaultValue;
+            [self setValue:@(val) forKey:key];
+        }
     }
-    return defaultVal;
-}
-
-- (BOOL)boolForKey:(NSString *)key defaults:(NSUserDefaults *)defaults defaultVal:(BOOL)defaultVal {
-    if ([defaults objectForKey:key] != nil) {
-        return [defaults boolForKey:key];
-    }
-    return defaultVal;
 }
 
 - (void)saveSettings {
     NSUserDefaults *defaults = waimmortal_store();
-    [defaults setBool:self.antiViewOnce forKey:@"antiViewOnce"];
-    [defaults setBool:self.anonymousStatus forKey:@"anonymousStatus"];
-    [defaults setBool:self.manualBlueTicks forKey:@"manualBlueTicks"];
-    [defaults setBool:self.disableTyping forKey:@"disableTyping"];
-    [defaults setBool:self.antiRevoke forKey:@"antiRevoke"];
-    [defaults setBool:self.hideMetaAIButton forKey:@"hideMetaAIButton"];
-    [defaults setBool:self.hideChannelsTab forKey:@"hideChannelsTab"];
-    [defaults setBool:self.hideCommunitiesTab forKey:@"hideCommunitiesTab"];
-    [defaults setBool:self.sendHaptics forKey:@"sendHaptics"];
-    [defaults setBool:self.statusDownloader forKey:@"statusDownloader"];
-    [defaults setBool:self.callConfirm forKey:@"callConfirm"];
-    [defaults setBool:self.unlimitedPinnedChats forKey:@"unlimitedPinnedChats"];
-    [defaults setBool:self.bypassForwardLimit forKey:@"bypassForwardLimit"];
-    [defaults setBool:self.voiceNoteExporter forKey:@"voiceNoteExporter"];
-    [defaults setBool:self.lockAllChats forKey:@"lockAllChats"];
-    [defaults setInteger:self.archivedChatsPosition forKey:@"archivedChatsPosition"];
-    [defaults setBool:self.freezeLastSeen forKey:@"freezeLastSeen"];
-    [defaults setBool:self.stealthVoiceNotes forKey:@"stealthVoiceNotes"];
-    [defaults setBool:self.hideOSUpdateBanner forKey:@"hideOSUpdateBanner"];
-    [defaults setInteger:self.spoofProfile forKey:@"spoofProfile"];
-    [defaults setBool:self.shakeToOpen forKey:@"shakeToOpen"];
+    for (size_t i = 0; i < kWAIPrefDescriptorCount; i++) {
+        const WAIPrefDescriptor *d = &kWAIPrefDescriptors[i];
+        NSString *key = [NSString stringWithUTF8String:d->key];
+        id val = [self valueForKey:key];
+        if (d->kind == WAIPrefKindBool) {
+            [defaults setBool:[val boolValue] forKey:key];
+        } else {
+            [defaults setInteger:[val integerValue] forKey:key];
+        }
+    }
+}
+
+- (void)resetToDefaults {
+    for (size_t i = 0; i < kWAIPrefDescriptorCount; i++) {
+        const WAIPrefDescriptor *d = &kWAIPrefDescriptors[i];
+        NSString *key = [NSString stringWithUTF8String:d->key];
+        if (d->kind == WAIPrefKindBool) {
+            [self setValue:@(d->defaultValue != 0) forKey:key];
+        } else {
+            [self setValue:@(d->defaultValue) forKey:key];
+        }
+    }
+    [self saveSettings];
 }
 
 - (void)synchronizeSettings {
@@ -325,7 +365,7 @@ static UIColor *waimmortal_settingsSegmentSelectedColor(void) {
         case 1: return 4;
         case 2: return 6;
         case 3: return 2;
-        case 4: return 3;
+        case 4: return 4; // Status + Spoof Profile + Hide OS Update Banner + Reset to Defaults
         default: return 0;
     }
 }
@@ -354,16 +394,6 @@ NSString *waimmortal_biometryName(void) {
     toggle.tag = tag;
     [toggle addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
     return toggle;
-}
-
-- (UISegmentedControl *)makeCompactSegmentedWithItems:(NSArray<NSString *> *)items selected:(NSInteger)selected action:(SEL)action {
-    UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:items];
-    [seg setTitleTextAttributes:@{NSFontAttributeName: [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium]} forState:UIControlStateNormal];
-    [seg setTitleTextAttributes:@{NSFontAttributeName: [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold]} forState:UIControlStateSelected];
-    seg.selectedSegmentIndex = (selected >= 0 && selected < (NSInteger)items.count) ? selected : 0;
-    [seg sizeToFit];
-    [seg addTarget:self action:action forControlEvents:UIControlEventValueChanged];
-    return seg;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -402,7 +432,6 @@ NSString *waimmortal_biometryName(void) {
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellID];
     if (!cell) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellID];
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
         cell.backgroundColor = waimmortal_settingsCardColor();
         cell.textLabel.numberOfLines = 0;
         cell.textLabel.adjustsFontForContentSizeCategory = YES;
@@ -413,143 +442,46 @@ NSString *waimmortal_biometryName(void) {
         cell.detailTextLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
         cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     }
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    cell.textLabel.textColor = [UIColor labelColor];
+    cell.textLabel.textAlignment = NSTextAlignmentNatural;
+    cell.detailTextLabel.text = nil;
     cell.accessoryView = nil;
     cell.accessoryType = UITableViewCellAccessoryNone;
 
-    if (indexPath.section == 0) {
-        // Privacy
-        switch (indexPath.row) {
-            case 0:
-                cell.textLabel.text = WAI_LOC(@"Anti-View-Once", @"Tek Görüntüleme Koruması");
-                cell.detailTextLabel.text = WAI_LOC(@"View disappearing photos/videos indefinitely", @"Kaybolan fotoğraf ve videoları sınırsız görüntüle");
-                cell.accessoryView = [self makeToggleWithTag:100 isOn:s.antiViewOnce];
-                break;
-            case 1:
-                cell.textLabel.text = WAI_LOC(@"Ghost Status Viewing", @"Gizli Durum Görüntüleme");
-                cell.detailTextLabel.text = WAI_LOC(@"View status updates without sending view receipts", @"Görüldü bilgisi göndermeden durumlara bak");
-                cell.accessoryView = [self makeToggleWithTag:101 isOn:s.anonymousStatus];
-                break;
-            case 2:
-                cell.textLabel.text = WAI_LOC(@"Manual Blue Ticks", @"Manuel Mavi Tik");
-                cell.detailTextLabel.text = WAI_LOC(@"Send read receipts only when you reply", @"Okundu bilgisini yalnızca yanıtlayınca gönder");
-                cell.accessoryView = [self makeToggleWithTag:102 isOn:s.manualBlueTicks];
-                break;
-            case 3:
-                cell.textLabel.text = WAI_LOC(@"Disable Typing Indicator", @"Yazıyor Göstergesini Gizle");
-                cell.detailTextLabel.text = WAI_LOC(@"Hide 'typing...' and 'recording audio...'", @"'yazıyor...' ve 'ses kaydediyor...' bilgisini gizle");
-                cell.accessoryView = [self makeToggleWithTag:103 isOn:s.disableTyping];
-                break;
-            case 4:
-                cell.textLabel.text = WAI_LOC(@"Message Anti-Revoke", @"Silinen Mesajları Koru");
-                cell.detailTextLabel.text = WAI_LOC(@"Keep messages deleted by sender (shows Deleted badge)", @"Gönderenin sildiği mesajları tut (Silindi etiketi gösterir)");
-                cell.accessoryView = [self makeToggleWithTag:104 isOn:s.antiRevoke];
-                break;
-            case 5:
-                cell.textLabel.text = WAI_LOC(@"Freeze Last Seen", @"Son Görülmeyi Dondur");
-                cell.detailTextLabel.text = WAI_LOC(@"Stay offline to others while actively chatting", @"Sohbet ederken başkalarına çevrimdışı görün");
-                cell.accessoryView = [self makeToggleWithTag:105 isOn:s.freezeLastSeen];
-                break;
-            case 6:
-                cell.textLabel.text = WAI_LOC(@"Voice Note Stealth", @"Gizli Sesli Mesaj Dinleme");
-                cell.detailTextLabel.text = WAI_LOC(@"Listen to voice notes without turning microphone blue", @"Mikrofonu mavi yapmadan sesli mesajları dinle");
-                cell.accessoryView = [self makeToggleWithTag:106 isOn:s.stealthVoiceNotes];
-                break;
-        }
-    } else if (indexPath.section == 1) {
-        // Calls & Chats
-        switch (indexPath.row) {
-            case 0:
-                cell.textLabel.text = WAI_LOC(@"Confirm Calls", @"Aramaları Onayla");
-                cell.detailTextLabel.text = WAI_LOC(@"Ask before starting a voice or video call.", @"Sesli veya görüntülü arama başlatmadan önce sor.");
-                cell.accessoryView = [self makeToggleWithTag:400 isOn:s.callConfirm];
-                break;
-            case 1:
-                cell.textLabel.text = WAI_LOC(@"Unlimited Pinned Chats", @"Sınırsız Sabitlenen Sohbet");
-                cell.detailTextLabel.text = WAI_LOC(@"Bypass local 3-chat pin limit (server limits may still apply)", @"Yerel 3 sohbet sabitleme sınırını aş (sunucu sınırları geçerli olabilir)");
-                cell.accessoryView = [self makeToggleWithTag:401 isOn:s.unlimitedPinnedChats];
-                break;
-            case 2:
-                cell.textLabel.text = WAI_LOC(@"Bypass Forward Limit", @"İletme Sınırını Aş");
-                cell.detailTextLabel.text = WAI_LOC(@"Bypass local 5-chat forward limit (server limits may still apply)", @"Yerel 5 sohbet iletme sınırını aş (sunucu sınırları geçerli olabilir)");
-                cell.accessoryView = [self makeToggleWithTag:402 isOn:s.bypassForwardLimit];
-                break;
-            case 3: {
-                NSString *bio = [self biometryName];
-                cell.textLabel.text = WAI_LOC(@"Lock All Chats", @"Tüm Sohbetleri Kilitle");
-                cell.detailTextLabel.text = [NSString stringWithFormat:WAI_LOC(@"Require %@ when opening a conversation.", @"Sohbet açarken %@ iste."), bio];
-                cell.accessoryView = [self makeToggleWithTag:404 isOn:s.lockAllChats];
-                break;
-            }
-        }
-    } else if (indexPath.section == 2) {
-        // Interface
-        switch (indexPath.row) {
-            case 0:
-                cell.textLabel.text = WAI_LOC(@"Hide Meta AI Button", @"Meta AI Düğmesini Gizle");
-                cell.detailTextLabel.text = WAI_LOC(@"Hide the floating button in Chats.", @"Sohbetler'deki yüzen düğmeyi gizle.");
-                cell.accessoryView = [self makeToggleWithTag:200 isOn:s.hideMetaAIButton];
-                break;
-            case 1:
-                cell.textLabel.text = WAI_LOC(@"Hide Updates Tab", @"Güncellemeler Sekmesini Gizle");
-                cell.detailTextLabel.text = WAI_LOC(@"Remove Status and Channels from the tab bar.", @"Sekme çubuğundan Durum ve Kanallar'ı kaldır.");
-                cell.accessoryView = [self makeToggleWithTag:201 isOn:s.hideChannelsTab];
-                break;
-            case 2:
-                cell.textLabel.text = WAI_LOC(@"Hide Communities Tab", @"Topluluklar Sekmesini Gizle");
-                cell.detailTextLabel.text = WAI_LOC(@"Remove Communities from the tab bar.", @"Sekme çubuğundan Topluluklar'ı kaldır.");
-                cell.accessoryView = [self makeToggleWithTag:202 isOn:s.hideCommunitiesTab];
-                break;
-            case 4:
-                cell.textLabel.text = WAI_LOC(@"Send Haptics", @"Gönderme Titreşimi");
-                cell.detailTextLabel.text = WAI_LOC(@"Play haptic feedback when sending a message.", @"Mesaj gönderirken dokunsal geri bildirim ver.");
-                cell.accessoryView = [self makeToggleWithTag:203 isOn:s.sendHaptics];
-                break;
-            case 5:
-                cell.textLabel.text = WAI_LOC(@"Shake to Open Settings", @"Sallayarak Ayarları Aç");
-                cell.detailTextLabel.text = WAI_LOC(@"Shake your device to open WAImmortal Settings.", @"WAImmortal Ayarları'nı açmak için cihazı salla.");
-                cell.accessoryView = [self makeToggleWithTag:204 isOn:s.shakeToOpen];
-                break;
-        }
-    } else if (indexPath.section == 3) {
-        // Media & Audio
-        switch (indexPath.row) {
-            case 0:
-                cell.textLabel.text = WAI_LOC(@"Voice Note Exporter", @"Sesli Not Dışa Aktarıcı");
-                cell.detailTextLabel.text = WAI_LOC(@"Save voice notes directly to Files or other apps", @"Sesli notları doğrudan Dosyalar'a veya diğer uygulamalara kaydet");
-                cell.accessoryView = [self makeToggleWithTag:300 isOn:s.voiceNoteExporter];
-                break;
-            case 1:
-                cell.textLabel.text = WAI_LOC(@"Status Downloader", @"Durum İndirici");
-                cell.detailTextLabel.text = WAI_LOC(@"Save photos and videos directly to Camera Roll", @"Fotoğraf ve videoları doğrudan Fotoğraflar'a kaydet");
-                cell.accessoryView = [self makeToggleWithTag:301 isOn:s.statusDownloader];
-                break;
-        }
-    } else if (indexPath.section == 4) {
-        // Firmware Spoofing
-        switch (indexPath.row) {
-            case 0: {
-                BOOL spoofActive = waimmortal_isNetworkSpoofActive();
-                cell.textLabel.text = WAI_LOC(@"Spoofed System Version", @"Maskelenen Sistem Sürümü");
-                cell.detailTextLabel.text = spoofActive
-                    ? [NSString stringWithFormat:WAI_LOC(@"Reported: iOS %@ (%@)\nRuntime: %@ (%@)", @"Bildirilen: iOS %@ (%@)\nÇalışma zamanı: %@ (%@)"),
-                        waimmortal_activeNetworkOSVersion(),
-                        waimmortal_activeNetworkOSBuild(),
-                        waimmortal_activeRuntimeOSVersion(),
-                        waimmortal_deviceMachineIdentifier()]
-                    : [NSString stringWithFormat:WAI_LOC(@"Inactive (using real OS)\nRuntime: %@ (%@)", @"Pasif (gerçek sürüm kullanılıyor)\nÇalışma zamanı: %@ (%@)"),
-                        waimmortal_activeRuntimeOSVersion(),
-                        waimmortal_deviceMachineIdentifier()];
-                cell.accessoryType = spoofActive ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
-                break;
-            }
-            case 2:
-                cell.textLabel.text = WAI_LOC(@"Hide OS Update Banner", @"iOS Güncelleme Uyarısını Gizle");
-                cell.detailTextLabel.text = WAI_LOC(@"Suppresses iOS update warning banners & alerts", @"iOS güncelleme uyarı şeritlerini ve pencerelerini gizler");
-                cell.accessoryView = [self makeToggleWithTag:500 isOn:s.hideOSUpdateBanner];
-                break;
-        }
+    if (indexPath.section == 4 && indexPath.row == 0) {
+        BOOL spoofActive = waimmortal_isNetworkSpoofActive();
+        cell.textLabel.text = WAI_LOC(@"Spoofed System Version", @"Maskelenen Sistem Sürümü");
+        cell.detailTextLabel.text = spoofActive
+            ? [NSString stringWithFormat:WAI_LOC(@"Reported: iOS %@ (%@)\nRuntime: %@ (%@)", @"Bildirilen: iOS %@ (%@)\nÇalışma zamanı: %@ (%@)"),
+                waimmortal_activeNetworkOSVersion(),
+                waimmortal_activeNetworkOSBuild(),
+                waimmortal_activeRuntimeOSVersion(),
+                waimmortal_deviceMachineIdentifier()]
+            : [NSString stringWithFormat:WAI_LOC(@"Inactive (using real OS)\nRuntime: %@ (%@)", @"Pasif (gerçek sürüm kullanılıyor)\nÇalışma zamanı: %@ (%@)"),
+                waimmortal_activeRuntimeOSVersion(),
+                waimmortal_deviceMachineIdentifier()];
+        cell.accessoryType = spoofActive ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+        return cell;
     }
 
+    if (indexPath.section == 4 && indexPath.row == 3) {
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        cell.textLabel.text = WAI_LOC(@"Reset to Defaults", @"Varsayılanlara Sıfırla");
+        cell.textLabel.textColor = [UIColor systemRedColor];
+        cell.detailTextLabel.text = WAI_LOC(@"Restore all WAImmortal preferences to their defaults.", @"Tüm WAImmortal tercihlerini varsayılan değerlerine döndür.");
+        return cell;
+    }
+
+    const WAIPrefDescriptor *d = waimmortal_descriptorForIndexPath(indexPath);
+    if (d) {
+        NSString *key = [NSString stringWithUTF8String:d->key];
+        cell.textLabel.text = WAI_LOC([NSString stringWithUTF8String:d->titleEN], [NSString stringWithUTF8String:d->titleTR]);
+        NSString *sub = WAI_LOC([NSString stringWithUTF8String:d->subtitleEN], [NSString stringWithUTF8String:d->subtitleTR]);
+        cell.detailTextLabel.text = d->requiresBiometrySubtitle ? [NSString stringWithFormat:sub, [self biometryName]] : sub;
+        BOOL isOn = [[s valueForKey:key] boolValue];
+        cell.accessoryView = [self makeToggleWithTag:d->tag isOn:isOn];
+    }
     return cell;
 }
 
@@ -597,31 +529,17 @@ NSString *waimmortal_biometryName(void) {
 }
 
 - (void)switchChanged:(UISwitch *)sender {
-    WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
-    NSString *changedKey = nil;
-    switch (sender.tag) {
-        case 100: s.antiViewOnce = sender.isOn; changedKey = @"antiViewOnce"; break;
-        case 101: s.anonymousStatus = sender.isOn; changedKey = @"anonymousStatus"; break;
-        case 102: s.manualBlueTicks = sender.isOn; changedKey = @"manualBlueTicks"; break;
-        case 103: s.disableTyping = sender.isOn; changedKey = @"disableTyping"; break;
-        case 104: s.antiRevoke = sender.isOn; changedKey = @"antiRevoke"; break;
-        case 105: s.freezeLastSeen = sender.isOn; changedKey = @"freezeLastSeen"; break;
-        case 106: s.stealthVoiceNotes = sender.isOn; changedKey = @"stealthVoiceNotes"; break;
-        case 200: s.hideMetaAIButton = sender.isOn; changedKey = @"hideMetaAIButton"; break;
-        case 201: s.hideChannelsTab = sender.isOn; changedKey = @"hideChannelsTab"; break;
-        case 202: s.hideCommunitiesTab = sender.isOn; changedKey = @"hideCommunitiesTab"; break;
-        case 203: s.sendHaptics = sender.isOn; changedKey = @"sendHaptics"; break;
-        case 204: s.shakeToOpen = sender.isOn; changedKey = @"shakeToOpen"; break;
-        case 300: s.voiceNoteExporter = sender.isOn; changedKey = @"voiceNoteExporter"; break;
-        case 301: s.statusDownloader = sender.isOn; changedKey = @"statusDownloader"; break;
-        case 400: s.callConfirm = sender.isOn; changedKey = @"callConfirm"; break;
-        case 401: s.unlimitedPinnedChats = sender.isOn; changedKey = @"unlimitedPinnedChats"; break;
-        case 402: s.bypassForwardLimit = sender.isOn; changedKey = @"bypassForwardLimit"; break;
-        case 404: [self changeChatLock:sender]; return;
-        case 500: s.hideOSUpdateBanner = sender.isOn; changedKey = @"hideOSUpdateBanner"; break;
+    const WAIPrefDescriptor *d = waimmortal_descriptorForTag(sender.tag);
+    if (!d) return;
+    if (d->requiresAuthOnDisable) {
+        [self changeChatLock:sender];
+        return;
     }
+    WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
+    NSString *key = [NSString stringWithUTF8String:d->key];
+    [s setValue:@(sender.isOn) forKey:key];
     [s saveSettings];
-    waimmortal_postSettingsChanged(changedKey);
+    waimmortal_postSettingsChanged(key);
 }
 
 - (void)spoofProfileChanged:(UISegmentedControl *)sender {
@@ -649,8 +567,61 @@ NSString *waimmortal_biometryName(void) {
     waimmortal_postSettingsChanged(@"archivedChatsPosition");
 }
 
+- (void)performResetToDefaults {
+    WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
+    BOOL profileChanged = (s.spoofProfile != 0);
+    [s resetToDefaults];
+    [s synchronizeSettings];
+    waimmortal_postSettingsChanged(nil);
+    [self.tableView reloadData];
+    if (profileChanged) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:WAI_LOC(@"Restart Required", @"Yeniden Başlatma Gerekli")
+                                                                       message:WAI_LOC(@"Spoof Profile was reset to Auto. Close WhatsApp now and reopen it manually to apply.", @"Maskeleme Profili Otomatik olarak sıfırlandı. Uygulamak için WhatsApp'ı şimdi kapatıp tekrar açın.")
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Later", @"Sonra") style:UIAlertActionStyleCancel handler:nil]];
+        [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Close WhatsApp", @"WhatsApp'ı Kapat") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+            exit(0);
+        }]];
+        [self presentViewController:alert animated:YES completion:nil];
+    }
+}
+
+- (void)confirmResetToDefaults {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:WAI_LOC(@"Reset Settings?", @"Ayarlar Sıfırlansın mı?")
+                                                                   message:WAI_LOC(@"All WAImmortal options will return to their default values.", @"Tüm WAImmortal seçenekleri varsayılan değerlerine dönecek.")
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Cancel", @"İptal") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Reset", @"Sıfırla") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
+        if (!s.lockAllChats) {
+            [self performResetToDefaults];
+            return;
+        }
+        LAContext *context = [[LAContext alloc] init];
+        NSError *err = nil;
+        if (![context canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&err]) {
+            if (err && err.code == LAErrorPasscodeNotSet) {
+                [self performResetToDefaults];
+            }
+            return;
+        }
+        [context evaluatePolicy:LAPolicyDeviceOwnerAuthentication localizedReason:WAI_LOC(@"Reset WAImmortal settings", @"WAImmortal ayarlarını sıfırla")
+                          reply:^(BOOL success, NSError *authError) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (success) {
+                    [self performResetToDefaults];
+                }
+            });
+        }];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 4 && indexPath.row == 3) {
+        [self confirmResetToDefaults];
+    }
 }
 
 @end

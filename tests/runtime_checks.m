@@ -1599,6 +1599,18 @@ static int checkFullFeatures(void) {
     CHECK([section0Footer containsString:@"force-quit"]);
     UITableViewCell *spoofCell = [settingsVC tableView:settingsVC.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:4]];
     CHECK(spoofCell.accessoryType == UITableViewCellAccessoryCheckmark);
+    // Descriptor table + Reset to Defaults row check
+    CHECK([settingsVC tableView:settingsVC.tableView numberOfRowsInSection:4] == 4);
+    UITableViewCell *resetCell = [settingsVC tableView:settingsVC.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:3 inSection:4]];
+    CHECK([resetCell.textLabel.text isEqualToString:@"Reset to Defaults"]);
+    [settings setValue:@YES forKey:@"unlimitedPinnedChats"];
+    [settings setValue:@2 forKey:@"archivedChatsPosition"];
+    [settings setValue:@1 forKey:@"spoofProfile"];
+    ((void (*)(id, SEL))objc_msgSend)(settings, NSSelectorFromString(@"resetToDefaults"));
+    CHECK(![[settings valueForKey:@"unlimitedPinnedChats"] boolValue]);
+    CHECK([[settings valueForKey:@"archivedChatsPosition"] integerValue] == 0);
+    CHECK([[settings valueForKey:@"spoofProfile"] integerValue] == 0);
+    CHECK([[settings valueForKey:@"antiViewOnce"] boolValue]);
 
     // Check spoofProfileChanged: alert wording ("Close WhatsApp").
     {

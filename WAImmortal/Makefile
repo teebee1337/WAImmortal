@@ -11,7 +11,7 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = WAImmortal
 
-WAImmortal_FILES = Tweak.x Settings.m JailedHook.m WAAntiRevokeStore.m
+WAImmortal_FILES = Tweak.x CoreHooks.x Settings.m JailedHook.m WAAntiRevokeStore.m
 WAImmortal_CFLAGS = -fobjc-arc -Wall -fvisibility=hidden -Wno-deprecated-declarations -Wno-unused-function
 WAImmortal_FRAMEWORKS = UIKit Foundation CoreFoundation CoreData CoreGraphics QuartzCore Photos AudioToolbox LocalAuthentication
 

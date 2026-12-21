@@ -17,6 +17,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 mkdir -p "$OUT_DIR"
 
 "$LOGOS" "$SCRIPT_DIR/Tweak.x" | sed '/CydiaSubstrate/d' > "$TMP_DIR/Tweak.m"
+"$LOGOS" "$SCRIPT_DIR/CoreHooks.x" | sed '/CydiaSubstrate/d' > "$TMP_DIR/CoreHooks.m"
 
 COMMON_FLAGS=(
     -isysroot "$SDK"
@@ -45,12 +46,12 @@ COMMON_FLAGS=(
 
 echo "Compiling WAImmortal (Full) arm64..."
 "$TOOLCHAIN/clang" -target arm64-apple-ios14.0 "${COMMON_FLAGS[@]}" \
-    "$TMP_DIR/Tweak.m" "$SCRIPT_DIR/Settings.m" "$SCRIPT_DIR/JailedHook.m" "$SCRIPT_DIR/WAAntiRevokeStore.m" \
+    "$TMP_DIR/Tweak.m" "$TMP_DIR/CoreHooks.m" "$SCRIPT_DIR/Settings.m" "$SCRIPT_DIR/JailedHook.m" "$SCRIPT_DIR/WAAntiRevokeStore.m" \
     -o "$TMP_DIR/WAImmortal_arm64.dylib"
 
 echo "Compiling WAImmortal (Full) arm64e..."
 "$TOOLCHAIN/clang" -target arm64e-apple-ios14.0 "${COMMON_FLAGS[@]}" \
-    "$TMP_DIR/Tweak.m" "$SCRIPT_DIR/Settings.m" "$SCRIPT_DIR/JailedHook.m" "$SCRIPT_DIR/WAAntiRevokeStore.m" \
+    "$TMP_DIR/Tweak.m" "$TMP_DIR/CoreHooks.m" "$SCRIPT_DIR/Settings.m" "$SCRIPT_DIR/JailedHook.m" "$SCRIPT_DIR/WAAntiRevokeStore.m" \
     -o "$TMP_DIR/WAImmortal_arm64e.dylib"
 
 echo "Creating universal & thin arm64 dylibs & ad-hoc signing..."

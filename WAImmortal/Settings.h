@@ -27,6 +27,7 @@
 + (instancetype)sharedSettings;
 - (void)loadSettings;
 - (void)saveSettings;
+- (void)resetToDefaults;
 - (void)synchronizeSettings;
 
 @end

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2027.1.0 (2026-12-21 06:32)
+- Switched version numbering from `2027-HOHO.x` to `2027.1.0` so package managers upgrade cleanly from all `2027-HOHO.*` releases without requiring a Debian epoch.
+- Refactored `WAImmortal/Settings.m` to a single descriptor table (`kWAIPrefDescriptors`) driving keys, defaults, load, save, row layout and switch handling, and added a **Reset to Defaults** row (with confirmation and biometric check when Lock All Chats is enabled).
+- Extracted the 11 core hooks shared between Full and Lite (`NSDictionary`, `NSData`, `QPWhatsAppOSVersionFilter`, `WADeprecationBanner`, `WAQuickPromotionsManager`, `WABannersManager`, `WDSBanner`, `WARootViewController`, `WhatsAppAppDelegate`, `WARootViewControllerInitializationManager`, `WamEventDaily`) into `WAImmortal/CoreHooks.x` while keeping Full and Lite binaries strictly separate.
+- Fixed a Turkish wording typo in the Privacy section footer.
+- Extended `tests/runtime_checks.m` to verify Reset to Defaults and the descriptor-driven Settings rows.
+
 ## 2027-HOHO.30 (2026-12-21 06:12)
 - Switched `"iOS"` word-boundary matching in `WABannerHelpers.h` to ASCII-only so CJK and Thai strings glued around `"iOS"` match while words like `"studios"` stay ignored.
 - Normalized non-breaking spaces, curly apostrophes and bidi marks alongside NFD-to-NFC canonicalization before banner text checks.
