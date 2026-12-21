@@ -1663,7 +1663,23 @@ static int checkFullFeatures(void) {
     fpBanner.config = fpCfg;
     [win addSubview:fpBanner];
     CHECK(!fpBanner.hidden);
-    puts("PASS banner scan survives NSProxy/scalar -config, respects iOS word boundaries and hides composed/decomposed warnings");
+    // ASCII-only boundary: CJK/curly-apostrophe/new-locale strings extracted from WhatsApp 26.44.72 must match.
+    NSArray<NSString *> *extraWarnings = @[
+        @"更新iOS最新版本",
+        @"旧バージョンのiOSは",
+        @"Instellingen > Algemeen > Software-update",
+        @"Twój model telefonu nie jest już obsługiwany",
+        @"WhatsApp arrêtera de prendre en charge cette version d’iOS"
+    ];
+    for (NSString *sample in extraWarnings) {
+        WATestBannerConfig *locCfg = [WATestBannerConfig new];
+        locCfg.title = sample;
+        WATestBannerView *locBanner = [[WATestBannerView alloc] initWithFrame:CGRectMake(0, 0, 320, 60)];
+        locBanner.config = locCfg;
+        [win addSubview:locBanner];
+        CHECK(locBanner.hidden);
+    }
+    puts("PASS banner scan survives NSProxy/scalar -config, respects ASCII iOS word boundaries and hides 19-locale warnings");
 
     [settings setValue:@1 forKey:@"archivedChatsPosition"];
     WAChatListViewController *chatList = [WAChatListViewController new];
@@ -1791,7 +1807,15 @@ static int checkFullFeatures(void) {
     ((void (*)(id, SEL))objc_msgSend)(waSettings, setupSel);
     UIView *wrapped2 = waSettings.tableView.tableFooterView;
     CHECK(wrapped2.tag == 99912 && [wrapped2.subviews containsObject:waNativeFooter2] && fabs(wrapped2.frame.size.height - (wrapped1H - 10.0)) < 0.5);
-    puts("PASS Settings footer preserves native footer, stays idempotent, exposes button a11y and wraps replacements");
+    // Shield button must append after WhatsApp's native left item so leftBarButtonItem stays unchanged.
+    UIBarButtonItem *nativeSearch = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemSearch target:nil action:nil];
+    waSettings.navigationItem.leftBarButtonItem = nativeSearch;
+    ((void (*)(id, SEL))objc_msgSend)(waSettings, setupSel);
+    ((void (*)(id, SEL))objc_msgSend)(waSettings, setupSel);
+    CHECK(waSettings.navigationItem.leftBarButtonItem == nativeSearch);
+    CHECK(waSettings.navigationItem.leftBarButtonItems.count == 2);
+    CHECK(waSettings.navigationItem.leftBarButtonItems[1].tag == 99911);
+    puts("PASS Settings footer preserves native footer, appends shield after search, stays idempotent and wraps replacements");
 
     // Shake while a UITextInput is active must be ignored even when applicationSupportsShakeToEdit is NO;
     // shaking with no active text input must still present WAImmortal Settings.

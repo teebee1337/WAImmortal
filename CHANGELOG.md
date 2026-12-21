@@ -1,0 +1,31 @@
+# Changelog
+
+## 2027-HOHO.30 (2026-12-21 06:12)
+- Switched `"iOS"` word-boundary matching in `WABannerHelpers.h` to ASCII-only so CJK and Thai strings glued around `"iOS"` match while words like `"studios"` stay ignored.
+- Normalized non-breaking spaces, curly apostrophes and bidi marks alongside NFD-to-NFC canonicalization before banner text checks.
+- Refactored banner text detection into a data-driven 19-locale table (`en`, `tr`, `es`, `pt`, `fr`, `de`, `it`, `ar`, `ru`, `id`, `nl`, `pl`, `vi`, `hi`, `ja`, `ko`, `zh-Hans`, `zh-Hant`, `th`) sourced from WhatsApp 26.44.72 `Localizable.localite.values`.
+- Appended the green shield bar button after WhatsApp's native left button (instead of prepending at index 0) so `leftBarButtonItem` stays WhatsApp's search button and does not duplicate search icons.
+- Extracted the thread-safe Anti-Revoke persistence store into `WAImmortal/WAAntiRevokeStore.h` and `WAImmortal/WAAntiRevokeStore.m` (updated `Makefile` and `build_standalone.sh`).
+- Added compiled-in English and Turkish localization (`WAImmortal/WALocalizedStrings.h`) covering Settings, footer card, Deleted badge, Chat Lock, Call Confirm and save/error toasts with no external `.lproj` bundle required.
+- Added offline ObjC hook checker `tests/check_hooks.py` (parses `%hook` blocks against decrypted `.ipa` / Mach-O metadata including `SharedModules.framework`) and unified runner `tests/run.sh`.
+- Documented test commands in `README.md` and expanded `tests/runtime_checks.m` for CJK/new-locale banners and shield button placement.
+
+## 2027-HOHO.28 (2026-12-21 06:00)
+- Extended Chat Lock to cover screens pushed or presented above a locked chat and disabled `navigationBar.userInteractionEnabled` while locked.
+- Labeled the View-Once rendered-image save fallback as a preview image instead of claiming a full-resolution save.
+- Added word-boundary matching for `"iOS"` in banner warning checks.
+
+## 2027-HOHO.27 (2026-12-21 05:54)
+- Matched the in-app WAImmortal Settings footer card to WhatsApp's native dark grouped cards.
+
+## 2027-HOHO.26 (2026-12-21 05:08)
+- Updated Settings dark mode to a neutral charcoal palette.
+
+## 2027-HOHO.25 (2026-12-21 04:55)
+- Polished settings copy, Dynamic Type, VoiceOver accessibility, Reduce Motion/keyboard-aware toasts and restart wording.
+
+## 2027-HOHO.24 (2026-12-21 04:51)
+- Scoped Call Guard bypass by call/recipient IDs, made Hide Meta AI reversible, switched Archived state to per-controller tracking with latest native footer restoration, preserved WhatsApp's native Settings footer, ignored Shake to Open while typing and added selective settings notifications.
+
+## 2027-HOHO.23 (2026-12-21 01:08)
+- Throttled Lite layout scans, moved timers to monotonic `CLOCK_UPTIME_RAW`, hardened revoked store dirty-flag retry and backup exclusion, verified completion-block return types, improved Updates tab root detection and cached RTL chevron assets.

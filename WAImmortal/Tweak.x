@@ -28,6 +28,8 @@
 #import "Settings.h"
 #import "WAImmortalShared.h"
 #import "WABannerHelpers.h"
+#import "WAAntiRevokeStore.h"
+#import "WALocalizedStrings.h"
 
 static NSInteger waimmortal_configuredProfile(void) { return [WAImmortalSettings sharedSettings].spoofProfile; }
 #import "WAVersionRuntime.h"
@@ -61,6 +63,7 @@ BOOL waimmortal_isNetworkSpoofActive(void) {
 @interface WASettingsViewController : UIViewController
 - (UITableView *)tableView;
 - (void)waimmortal_setupSettingsUI;
+- (void)waimmortal_setupSettingsUIAllowingEmptyLeft:(BOOL)allowEmptyLeft;
 - (void)waimmortal_openSettingsModal;
 @end
 
@@ -380,35 +383,41 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
 
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
-    [self waimmortal_setupSettingsUI];
+    [self waimmortal_setupSettingsUIAllowingEmptyLeft:YES];
 }
 
 %new
 - (void)waimmortal_setupSettingsUI {
+    [self waimmortal_setupSettingsUIAllowingEmptyLeft:NO];
+}
+
+%new
+- (void)waimmortal_setupSettingsUIAllowingEmptyLeft:(BOOL)allowEmptyLeft {
     @try {
         // 1. Navigation Bar Shield Button (Top Bar)
+        // Append after WhatsApp's native left item so leftBarButtonItem stays WhatsApp's search button.
         BOOL hasShield = NO;
-        for (UIBarButtonItem *item in self.navigationItem.leftBarButtonItems) {
+        NSArray<UIBarButtonItem *> *existing = self.navigationItem.leftBarButtonItems;
+        for (UIBarButtonItem *item in existing) {
             if (item.tag == 99911) {
                 hasShield = YES;
                 break;
             }
         }
-        if (!hasShield) {
+        if (!hasShield && (existing.count > 0 || allowEmptyLeft)) {
             UIImage *img = nil;
             if (@available(iOS 13.0, *)) {
                 img = [UIImage systemImageNamed:@"shield.lefthalf.filled"];
             }
             UIBarButtonItem *shieldBtn = [[UIBarButtonItem alloc] initWithImage:img style:UIBarButtonItemStylePlain target:self action:@selector(waimmortal_openSettingsModal)];
             shieldBtn.tag = 99911;
-            shieldBtn.accessibilityLabel = @"WAImmortal Settings";
+            shieldBtn.accessibilityLabel = WAI_LOC(@"WAImmortal Settings", @"WAImmortal Ayarları");
             if (@available(iOS 13.0, *)) {
                 shieldBtn.tintColor = [UIColor systemGreenColor];
             }
-            NSArray<UIBarButtonItem *> *existing = self.navigationItem.leftBarButtonItems;
             if (existing.count > 0) {
-                NSMutableArray<UIBarButtonItem *> *items = [NSMutableArray arrayWithObject:shieldBtn];
-                [items addObjectsFromArray:existing];
+                NSMutableArray<UIBarButtonItem *> *items = [existing mutableCopy];
+                [items addObject:shieldBtn];
                 self.navigationItem.leftBarButtonItems = items;
             } else {
                 self.navigationItem.leftBarButtonItem = shieldBtn;
@@ -472,7 +481,7 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
                     // Title Label
                     UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(isRTL ? 32 : 48, 8, MAX(0.0, btnW - 80), 20)];
                     titleLbl.tag = 99913;
-                    titleLbl.text = @"WAImmortal Settings";
+                    titleLbl.text = WAI_LOC(@"WAImmortal Settings", @"WAImmortal Ayarları");
                     titleLbl.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleHeadline] scaledFontForFont:[UIFont systemFontOfSize:16 weight:UIFontWeightSemibold]];
                     titleLbl.adjustsFontForContentSizeCategory = YES;
                     titleLbl.numberOfLines = 0;
@@ -489,7 +498,7 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
                     // Subtitle Label
                     UILabel *subLbl = [[UILabel alloc] initWithFrame:CGRectMake(isRTL ? 32 : 48, 29, MAX(0.0, btnW - 80), 16)];
                     subLbl.tag = 99914;
-                    subLbl.text = @"Privacy, calls, interface and firmware options";
+                    subLbl.text = WAI_LOC(@"Privacy, calls, interface and firmware options", @"Gizlilik, arama, arayüz ve sürüm seçenekleri");
                     subLbl.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
                     subLbl.adjustsFontForContentSizeCategory = YES;
                     subLbl.numberOfLines = 0;
@@ -518,8 +527,8 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
                     __weak WASettingsViewController *weakSelf = self;
                     btn.isAccessibilityElement = YES;
                     btn.accessibilityTraits = UIAccessibilityTraitButton;
-                    btn.accessibilityLabel = @"WAImmortal Settings";
-                    btn.accessibilityHint = @"Opens WAImmortal settings";
+                    btn.accessibilityLabel = WAI_LOC(@"WAImmortal Settings", @"WAImmortal Ayarları");
+                    btn.accessibilityHint = WAI_LOC(@"Opens WAImmortal settings", @"WAImmortal ayarlarını açar");
                     [btn addTarget:weakSelf action:@selector(waimmortal_settingsCardTouchDown:) forControlEvents:UIControlEventTouchDown];
                     [btn addTarget:weakSelf action:@selector(waimmortal_settingsCardTouchUp:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
                     [btn addTarget:weakSelf action:@selector(waimmortal_openSettingsModal) forControlEvents:UIControlEventTouchUpInside];
@@ -995,55 +1004,9 @@ static void waimmortal_handleOutgoingMessageSent(id msg, id sender) {
 // -------------------------------------------------------------
 // Track revoked message IDs separately and draw a non-intrusive badge on the cell instead of
 // mutating WAMessage.text, so forwarded, quoted, copied and searched text stays untouched.
-static os_unfair_lock gWAIRevokedLock = OS_UNFAIR_LOCK_INIT;
-static NSMutableOrderedSet<NSString *> *gWAIRevokedKeys = nil;
-static BOOL gWAIRevokedDirty = NO;
-static BOOL gWAIRevokedSaveScheduled = NO;
-static atomic_size_t gWAIRevokedCount = 0;
-static const NSUInteger kWAIMaxRevokedKeys = 5000;
 static const NSInteger kWAIRevokedBadgeTag = 88412;
 static char kWAIRevokedBadgeKey;
 static NSHashTable<UIView *> *gWAITrackedMessageCells = nil;
-
-static NSString *waimmortal_revokedStorePath(void) {
-    NSString *appSupport = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) firstObject];
-    if (!appSupport.length) return nil;
-    return [[appSupport stringByAppendingPathComponent:@"WAImmortal"] stringByAppendingPathComponent:@"revoked_messages.plist"];
-}
-
-static dispatch_queue_t waimmortal_revokedPersistQueue(void) {
-    static dispatch_queue_t queue = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        queue = dispatch_queue_create("com.turkbro.waimmortal.revoked.persist", DISPATCH_QUEUE_SERIAL);
-    });
-    return queue;
-}
-
-static void waimmortal_ensureRevokedLoaded(void) {
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        NSMutableOrderedSet<NSString *> *loaded = [NSMutableOrderedSet orderedSet];
-        NSString *path = waimmortal_revokedStorePath();
-        if (path.length) {
-            NSArray *arr = [NSArray arrayWithContentsOfFile:path];
-            if ([arr isKindOfClass:[NSArray class]]) {
-                for (id item in arr) {
-                    if ([item isKindOfClass:[NSString class]] && ((NSString *)item).length > 0) {
-                        [loaded addObject:(NSString *)item];
-                    }
-                }
-            }
-        }
-        while (loaded.count > kWAIMaxRevokedKeys) {
-            [loaded removeObjectAtIndex:0];
-        }
-        os_unfair_lock_lock(&gWAIRevokedLock);
-        gWAIRevokedKeys = loaded;
-        atomic_store(&gWAIRevokedCount, (size_t)loaded.count);
-        os_unfair_lock_unlock(&gWAIRevokedLock);
-    });
-}
 
 static NSString *waimmortal_revokedMessageKey(id message) {
     if (!message || waimmortal_isProxyObject(message)) return nil;
@@ -1085,104 +1048,18 @@ static BOOL waimmortal_isFromMeMessage(id message) {
 
 static BOOL waimmortal_isMessageRevoked(id message) {
     waimmortal_ensureRevokedLoaded();
-    if (atomic_load(&gWAIRevokedCount) == 0) return NO;
-    NSString *key = waimmortal_revokedMessageKey(message);
-    if (!key.length) return NO;
-    os_unfair_lock_lock(&gWAIRevokedLock);
-    BOOL found = [gWAIRevokedKeys containsObject:key];
-    os_unfair_lock_unlock(&gWAIRevokedLock);
-    return found;
+    if (waimmortal_revokedStoreCount() == 0) return NO;
+    return waimmortal_isMessageRevokedByKey(waimmortal_revokedMessageKey(message));
 }
 
 static void waimmortal_refreshTrackedMessageCells(void);
 
-static void waimmortal_writeRevokedStoreNow(void) {
-    NSArray<NSString *> *snapshot = nil;
-    os_unfair_lock_lock(&gWAIRevokedLock);
-    gWAIRevokedSaveScheduled = NO;
-    if (gWAIRevokedDirty && gWAIRevokedKeys) {
-        gWAIRevokedDirty = NO;
-        snapshot = [gWAIRevokedKeys.array copy];
-    }
-    os_unfair_lock_unlock(&gWAIRevokedLock);
-    if (!snapshot) return;
-    NSString *path = waimmortal_revokedStorePath();
-    if (!path.length) return;
-    NSString *dir = [path stringByDeletingLastPathComponent];
-    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-    if ([snapshot writeToFile:path atomically:YES]) {
-        [[NSURL fileURLWithPath:path] setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
-    } else {
-        os_unfair_lock_lock(&gWAIRevokedLock);
-        gWAIRevokedDirty = YES;
-        os_unfair_lock_unlock(&gWAIRevokedLock);
-    }
-}
-
-static void waimmortal_flushRevokedStoreIfNeeded(void) {
-    void (^endBGTask)(void) = nil;
-    if ([NSThread isMainThread]) {
-        UIApplication *app = [UIApplication sharedApplication];
-        if (app.applicationState != UIApplicationStateActive) {
-            __block BOOL ended = NO;
-            __block UIBackgroundTaskIdentifier taskID = UIBackgroundTaskInvalid;
-            void (^finish)(void) = ^{
-                if (ended || taskID == UIBackgroundTaskInvalid) return;
-                ended = YES;
-                UIBackgroundTaskIdentifier idToEnd = taskID;
-                taskID = UIBackgroundTaskInvalid;
-                [app endBackgroundTask:idToEnd];
-            };
-            taskID = [app beginBackgroundTaskWithName:@"WAImmortalRevokedFlush" expirationHandler:finish];
-            if (taskID != UIBackgroundTaskInvalid) {
-                endBGTask = finish;
-            }
-        }
-    }
-    dispatch_async(waimmortal_revokedPersistQueue(), ^{
-        @try {
-            waimmortal_writeRevokedStoreNow();
-        } @finally {
-            if (endBGTask) {
-                dispatch_async(dispatch_get_main_queue(), endBGTask);
-            }
-        }
-    });
-}
-
 static void waimmortal_markMessageRevoked(id message) {
     NSString *key = waimmortal_revokedMessageKey(message);
     if (!key.length) return;
-    waimmortal_ensureRevokedLoaded();
-    BOOL added = NO;
-    BOOL scheduleWrite = NO;
-    os_unfair_lock_lock(&gWAIRevokedLock);
-    if (!gWAIRevokedKeys) gWAIRevokedKeys = [NSMutableOrderedSet orderedSet];
-    if (![gWAIRevokedKeys containsObject:key]) {
-        [gWAIRevokedKeys addObject:key];
-        while (gWAIRevokedKeys.count > kWAIMaxRevokedKeys) {
-            [gWAIRevokedKeys removeObjectAtIndex:0];
-        }
-        atomic_store(&gWAIRevokedCount, (size_t)gWAIRevokedKeys.count);
-        gWAIRevokedDirty = YES;
-        added = YES;
-        if (!gWAIRevokedSaveScheduled) {
-            gWAIRevokedSaveScheduled = YES;
-            scheduleWrite = YES;
-        }
-    }
-    os_unfair_lock_unlock(&gWAIRevokedLock);
-
-    if (scheduleWrite) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)), waimmortal_revokedPersistQueue(), ^{
-            waimmortal_writeRevokedStoreNow();
-        });
-    }
-    if (added) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            waimmortal_refreshTrackedMessageCells();
-        });
-    }
+    waimmortal_markMessageRevokedByKey(key, ^{
+        waimmortal_refreshTrackedMessageCells();
+    });
 }
 
 static NSHashTable<UIView *> *waimmortal_trackedMessageCells(void) {
@@ -1192,7 +1069,7 @@ static NSHashTable<UIView *> *waimmortal_trackedMessageCells(void) {
 
 static BOOL waimmortal_cellHasRevokedMessage(UIView *target) {
     waimmortal_ensureRevokedLoaded();
-    if (atomic_load(&gWAIRevokedCount) == 0 || !target) return NO;
+    if (waimmortal_revokedStoreCount() == 0 || !target) return NO;
     id cellData = waimmortal_safeObjectProperty(target, @selector(cellData));
     if (cellData) {
         id messages = waimmortal_safeObjectProperty(cellData, @selector(messages));
@@ -1265,7 +1142,7 @@ static UIView *waimmortal_createRevokedBadgeView(void) {
     }
 
     UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectZero];
-    lbl.text = @"Deleted";
+    lbl.text = WAI_LOC(@"Deleted", @"Silindi");
     lbl.font = [UIFont systemFontOfSize:10.0 weight:UIFontWeightSemibold];
     lbl.textColor = [UIColor whiteColor];
     [lbl sizeToFit];
@@ -1297,7 +1174,7 @@ static void waimmortal_updateRevokedBadgeForView(UIView *view) {
     }
 
     waimmortal_ensureRevokedLoaded();
-    if (atomic_load(&gWAIRevokedCount) == 0) {
+    if (waimmortal_revokedStoreCount() == 0) {
         if (badge) badge.hidden = YES;
         if (target == view) {
             [waimmortal_trackedMessageCells() addObject:target];
@@ -3116,9 +2993,9 @@ static void waimmortal_finishPhotosSaveWithPreviewFlag(BOOL success, NSString *t
     });
     if (success) {
         if (isPreviewFallback) {
-            waimmortal_showToastKind(@"Saved preview image (original file unavailable)", WAIToastKindInfo);
+            waimmortal_showToastKind(WAI_LOC(@"Saved preview image (original file unavailable)", @"Önizleme görseli kaydedildi (orijinal dosya bulunamadı)"), WAIToastKindInfo);
         } else {
-            waimmortal_showToastKind(@"Saved to Photos", WAIToastKindSuccess);
+            waimmortal_showToastKind(WAI_LOC(@"Saved to Photos", @"Fotoğraflara kaydedildi"), WAIToastKindSuccess);
         }
         return;
     }
@@ -3129,9 +3006,9 @@ static void waimmortal_finishPhotosSaveWithPreviewFlag(BOOL success, NSString *t
         auth = [PHPhotoLibrary authorizationStatus];
     }
     if (auth == PHAuthorizationStatusDenied || auth == PHAuthorizationStatusRestricted) {
-        waimmortal_showToastKind(@"Allow Photos access for WhatsApp in Settings", WAIToastKindActionRequired);
+        waimmortal_showToastKind(WAI_LOC(@"Allow Photos access for WhatsApp in Settings", @"Ayarlar'da WhatsApp için Fotoğraflar izni verin"), WAIToastKindActionRequired);
     } else {
-        waimmortal_showToastKind(@"Couldn't save to Photos", WAIToastKindError);
+        waimmortal_showToastKind(WAI_LOC(@"Couldn't save to Photos", @"Fotoğraflara kaydedilemedi"), WAIToastKindError);
     }
 }
 
@@ -3283,9 +3160,9 @@ static void waimmortal_saveSelectedStatus(id item, id displayed) {
     @try {
         NSString *path = waimmortal_selectedStatusPath(item) ?: waimmortal_selectedStatusPath(displayed);
         if (path) waimmortal_saveMediaFileToPhotos(path);
-        else waimmortal_showToastKind(@"Status media isn't downloaded yet", WAIToastKindError);
+        else waimmortal_showToastKind(WAI_LOC(@"Status media isn't downloaded yet", @"Durum medyası henüz indirilmedi"), WAIToastKindError);
     } @catch (NSException *exception) {
-        waimmortal_showToastKind(@"Couldn't save to Photos", WAIToastKindError);
+        waimmortal_showToastKind(WAI_LOC(@"Couldn't save to Photos", @"Fotoğraflara kaydedilemedi"), WAIToastKindError);
     }
 }
 
@@ -3309,7 +3186,7 @@ static void waimmortal_saveStatusFromSection(UIView *section) {
         id displayed = [viewer respondsToSelector:@selector(displayedStatus)] ? [viewer displayedStatus] : nil;
         waimmortal_saveSelectedStatus(selected, displayed);
     } @catch (NSException *exception) {
-        waimmortal_showToast(@"Couldn't save to Photos");
+        waimmortal_showToast(WAI_LOC(@"Couldn't save to Photos", @"Fotoğraflara kaydedilemedi"));
     }
 }
 
@@ -3688,9 +3565,9 @@ static void waimmortal_saveViewOnceFromController(UIViewController *vc, id rawMs
             }];
             return;
         }
-        waimmortal_showToastKind(@"Media isn't downloaded yet", WAIToastKindError);
+        waimmortal_showToastKind(WAI_LOC(@"Media isn't downloaded yet", @"Medya henüz indirilmedi"), WAIToastKindError);
     } @catch (NSException *e) {
-        waimmortal_showToastKind(@"Couldn't save media", WAIToastKindError);
+        waimmortal_showToastKind(WAI_LOC(@"Couldn't save media", @"Medya kaydedilemedi"), WAIToastKindError);
     }
 }
 
@@ -4472,7 +4349,7 @@ static UIView *waimmortal_makeChatLockOverlayView(UIViewController *chatVC, CGRe
     [blurView.contentView addSubview:lockIcon];
 
     UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(20, blurView.bounds.size.height / 2 + 16, blurView.bounds.size.width - 40, 48)];
-    lbl.text = [NSString stringWithFormat:@"Chat Locked\nTap to unlock with %@", waimmortal_cachedBiometryName()];
+    lbl.text = [NSString stringWithFormat:WAI_LOC(@"Chat Locked\nTap to unlock with %@", @"Sohbet Kilitli\n%@ ile açmak için dokunun"), waimmortal_cachedBiometryName()];
     lbl.numberOfLines = 2;
     lbl.textColor = [UIColor whiteColor];
     lbl.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
@@ -4633,7 +4510,7 @@ static void waimmortal_authenticateChat(UIViewController *vc) {
     if (![context canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&authError]) {
         NSLog(@"[WAImmortal] Chat authentication unavailable: %@", authError);
         if (authError.code == LAErrorPasscodeNotSet) {
-            waimmortal_showToastKind(@"Set a device passcode to unlock your chats", WAIToastKindActionRequired);
+            waimmortal_showToastKind(WAI_LOC(@"Set a device passcode to unlock your chats", @"Sohbetlerinizi açmak için cihaz parolası ayarlayın"), WAIToastKindActionRequired);
             waimmortal_leaveLockedChat(vc);
         } else {
             waimmortal_leaveLockedChat(vc);
@@ -4913,18 +4790,21 @@ static BOOL waimmortal_interceptOutgoingCall(BOOL isVideo, BOOL isGroup, NSStrin
             if (cancel) cancel();
             return;
         }
-        NSString *kind = isVideo ? @"Video" : @"Voice";
-        NSString *title = [NSString stringWithFormat:@"Confirm %@%@ Call", isGroup ? @"Group " : @"", kind];
-        NSString *msg = [NSString stringWithFormat:@"Are you sure you want to start a %@%@ call?", isGroup ? @"group " : @"", [kind lowercaseString]];
+        NSString *title = isGroup
+            ? (isVideo ? WAI_LOC(@"Confirm Group Video Call", @"Grup Görüntülü Aramasını Onayla") : WAI_LOC(@"Confirm Group Voice Call", @"Grup Sesli Aramasını Onayla"))
+            : (isVideo ? WAI_LOC(@"Confirm Video Call", @"Görüntülü Aramayı Onayla") : WAI_LOC(@"Confirm Voice Call", @"Sesli Aramayı Onayla"));
+        NSString *msg = isGroup
+            ? (isVideo ? WAI_LOC(@"Are you sure you want to start a group video call?", @"Grup görüntülü araması başlatmak istediğinize emin misiniz?") : WAI_LOC(@"Are you sure you want to start a group voice call?", @"Grup sesli araması başlatmak istediğinize emin misiniz?"))
+            : (isVideo ? WAI_LOC(@"Are you sure you want to start a video call?", @"Görüntülü arama başlatmak istediğinize emin misiniz?") : WAI_LOC(@"Are you sure you want to start a voice call?", @"Sesli arama başlatmak istediğinize emin misiniz?"));
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Call" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Call", @"Ara") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
             gWAICallPrompt = nil;
             waimmortal_armCallBypassWindow(isVideo, isGroup, callIDCopy, targetKeyCopy);
             tWAICallBypassDepth++;
             @try { proceedCopy(); }
             @finally { tWAICallBypassDepth--; }
         }]];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
+        [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Cancel", @"İptal") style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
             gWAICallPrompt = nil;
             waimmortal_clearCallBypassWindow();
             if (cancel) cancel();
@@ -5222,9 +5102,7 @@ static BOOL waimmortal_anyOtherSceneActive(UIScene *excludedScene) {
         %init;
         waimmortal_installCoreRuntimeHooks("WAImmortal");
         waimmortal_installViewOnceCountHooks();
-        dispatch_async(waimmortal_revokedPersistQueue(), ^{
-            waimmortal_ensureRevokedLoaded();
-        });
+        waimmortal_preloadRevokedStoreAsync();
         waimmortal_logMissingHooks();
 
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];

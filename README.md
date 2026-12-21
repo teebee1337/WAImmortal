@@ -84,3 +84,25 @@ cyan -i WhatsApp.ipa -o WhatsApp_WAImmortal.ipa -f WAImmortal_TrollStore.dylib
 ```
 
 Swap in `WAImmortalLite_TrollStore.dylib` for the Lite edition, then install the resulting `.ipa` through TrollStore.
+
+## Testing
+
+Run the host-side `sysctl` unit tests, optional offline hook check against a decrypted WhatsApp IPA, and compile the on-device runtime test harness with `tests/run.sh`:
+
+```bash
+# Host sysctl checks only:
+./tests/run.sh
+
+# Include offline ObjC class/selector checks against a decrypted IPA or Mach-O:
+./tests/run.sh /path/to/WhatsApp_base.ipa
+
+# Build the arm64 runtime_checks binary (requires Theos):
+THEOS=~/theos ./tests/run.sh --build-runtime-checks
+```
+
+On a jailbroken device (or simulator/test container), run the compiled `waimmortal_runtime_checks` binary against a standalone dylib:
+
+```bash
+HOME="$TEST_HOME" CFFIXED_USER_HOME="$TEST_HOME" TMPDIR="$TEST_HOME/tmp" \
+  ./waimmortal_runtime_checks ./WAImmortal.dylib "$TEST_HOME" on
+```

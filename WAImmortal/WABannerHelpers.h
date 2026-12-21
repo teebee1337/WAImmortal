@@ -30,26 +30,295 @@ static inline BOOL waimmortal_containsLiteralCI(NSString *haystack, NSString *ne
     return [haystack rangeOfString:needle options:(NSCaseInsensitiveSearch | NSLiteralSearch)].location != NSNotFound;
 }
 
+static inline BOOL waimmortal_isASCIIAlnum(unichar ch) {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
+}
+
+// ASCII-only word boundary so "studios" does not match "iOS", while CJK/Thai
+// text glued directly around "iOS" (e.g. "旧バージョンのiOSは") still matches.
 static BOOL waimmortal_containsWordCI(NSString *haystack, NSString *word) {
     NSUInteger len = haystack.length;
     NSUInteger wordLen = word.length;
     if (!len || !wordLen || len < wordLen) return NO;
-    NSCharacterSet *alnum = [NSCharacterSet alphanumericCharacterSet];
     NSRange searchRange = NSMakeRange(0, len);
     while (searchRange.location < len) {
         NSRange found = [haystack rangeOfString:word
                                         options:(NSCaseInsensitiveSearch | NSLiteralSearch)
                                           range:searchRange];
         if (found.location == NSNotFound) return NO;
-        BOOL leftOK = (found.location == 0) || ![alnum characterIsMember:[haystack characterAtIndex:found.location - 1]];
+        BOOL leftOK = (found.location == 0) || !waimmortal_isASCIIAlnum([haystack characterAtIndex:found.location - 1]);
         NSUInteger after = NSMaxRange(found);
-        BOOL rightOK = (after >= len) || ![alnum characterIsMember:[haystack characterAtIndex:after]];
+        BOOL rightOK = (after >= len) || !waimmortal_isASCIIAlnum([haystack characterAtIndex:after]);
         if (leftOK && rightOK) return YES;
         searchRange.location = found.location + 1;
         searchRange.length = len - searchRange.location;
     }
     return NO;
 }
+
+static NSString *waimmortal_normalizeBannerText(NSString *rawText) {
+    NSString *text = rawText.precomposedStringWithCanonicalMapping ?: rawText;
+    if ([text rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"\u00A0\u2018\u2019\u200E\u200F"]].location != NSNotFound) {
+        NSMutableString *clean = [text mutableCopy];
+        [clean replaceOccurrencesOfString:@"\u00A0" withString:@" " options:0 range:NSMakeRange(0, clean.length)];
+        [clean replaceOccurrencesOfString:@"\u2019" withString:@"'" options:0 range:NSMakeRange(0, clean.length)];
+        [clean replaceOccurrencesOfString:@"\u2018" withString:@"'" options:0 range:NSMakeRange(0, clean.length)];
+        [clean replaceOccurrencesOfString:@"\u200E" withString:@"" options:0 range:NSMakeRange(0, clean.length)];
+        [clean replaceOccurrencesOfString:@"\u200F" withString:@"" options:0 range:NSMakeRange(0, clean.length)];
+        return clean;
+    }
+    return text;
+}
+
+typedef struct {
+    const char *locale;
+    const char *const *phrases;
+    size_t count;
+} WAIOSWarningLocaleEntry;
+
+#define WAI_LOCALE_ENTRY(code, arr) { code, arr, sizeof(arr) / sizeof((arr)[0]) }
+
+// Strong single-phrase OS-update & deprecation matches sourced from WhatsApp 26.44.72
+// Localizable.localite.values (slots 729, 17890, 17906, 18997 and SharedModules 5047)
+// plus legacy wording kept for older clients/banners.
+static const char *const kWAI_Phrases_en[] = {
+    "iOS update required",
+    "Update your software to protect your account",
+    "software to log back in",
+    "Update your phone's software",
+    "Update your phone to a newer version of iOS",
+    "stop supporting this version of iOS",
+    "Update to the latest version of iOS",
+    "unsupported version of iOS",
+    "WhatsApp will stop supporting",
+    "no longer supports older versions of iOS",
+    "no longer supports your phone",
+    "Settings > General > Software Update",
+};
+static const char *const kWAI_Phrases_tr[] = {
+    "iOS güncellemesi gerekli",
+    "telefonunuzun yazılımını güncelleyin",
+    "yazılımınızı güncelleyin",
+    "iOS'in daha eski sürümlerini desteklemiyor",
+    "iOS'i en yeni sürümüne güncelleyin",
+    "daha yeni bir iOS sürümüne güncelleyin",
+    "bu iOS sürümünü desteklemeye son verecek",
+    "iOS sürümünü desteklemeyi durduracak",
+    "telefonunuzu desteklemiyor",
+    "Ayarlar > Genel > Yazılım Güncelleme",
+};
+static const char *const kWAI_Phrases_es[] = {
+    "actualización de iOS",
+    "versiones anteriores de iOS",
+    "versión más reciente de iOS",
+    "Actualiza iOS a la versión más reciente",
+    "dejará de ser compatible con esta versión de iOS",
+    "actualiza el software de tu teléfono",
+    "tu teléfono ya no es compatible con WhatsApp",
+    "Configuración > General > Actualización de software",
+    "Ajustes > General > Actualización de software",
+};
+static const char *const kWAI_Phrases_pt[] = {
+    "atualização do iOS",
+    "essa versão do iOS e anteriores",
+    "versão mais recente do iOS",
+    "deixará de ser compatível com esta versão do iOS",
+    "deixará de ser compatível com sua versão do iOS",
+    "atualize o software do seu aparelho",
+    "não é mais compatível com o seu dispositivo",
+    "Ajustes > Geral > Atualização de Software",
+};
+static const char *const kWAI_Phrases_fr[] = {
+    "mise à jour iOS",
+    "anciennes versions d'iOS",
+    "dernière version d'iOS",
+    "ne prendra plus en charge cette version d'iOS",
+    "arrêtera de prendre en charge cette version d'iOS",
+    "mettez à jour le logiciel de votre téléphone",
+    "ne supporte plus votre téléphone",
+    "Réglages > Général > Mise à jour logicielle",
+    "Paramètres > Général > Mise à jour logicielle",
+};
+static const char *const kWAI_Phrases_de[] = {
+    "iOS-Update erforderlich",
+    "ältere Versionen von iOS nicht mehr",
+    "neueste iOS-Version",
+    "neuere Version von iOS",
+    "unterstützt diese iOS-Version nicht mehr",
+    "aktualisiere die Software deines Telefons",
+    "unterstützt dein Telefon nicht mehr",
+    "Einstellungen > Allgemein > Softwareupdate",
+};
+static const char *const kWAI_Phrases_it[] = {
+    "aggiornamento di iOS",
+    "versioni obsolete di iOS",
+    "versione più recente di iOS",
+    "non supporterà più questa versione di iOS",
+    "aggiorna il software del telefono",
+    "non è più supportata sul tuo telefono",
+    "Impostazioni > Generali > Aggiornamento software",
+};
+static const char *const kWAI_Phrases_ar[] = {
+    "تحديث نظام iOS",
+    "الإصدارات القديمة من iOS",
+    "آخر إصدار من iOS",
+    "إصدار أحدث من iOS",
+    "سوف يتوقف واتساب عن دعم هذا الإصدار من iOS",
+    "سيتوقف واتساب عن دعم",
+    "تحديث برنامج هاتفك",
+    "لم يعد واتساب يدعم هاتفك",
+    "الإعدادات > عام > تحديث البرنامج",
+    "الإعدادات > عام > تحديث البرامج",
+};
+static const char *const kWAI_Phrases_ru[] = {
+    "обновление iOS",
+    "старые версии iOS",
+    "Обновите iOS до последней версии",
+    "прекратит поддержку этой версии iOS",
+    "обновите ПО",
+    "Настройки > Основные > Обновление ПО",
+};
+static const char *const kWAI_Phrases_id[] = {
+    "pembaruan iOS",
+    "versi iOS yang lama",
+    "iOS versi terbaru",
+    "versi iOS yang lebih baru",
+    "tidak lagi mendukung versi iOS",
+    "tidak lagi mendukung iOS versi ini",
+    "tidak lagi mendukung telepon Anda",
+    "perbarui perangkat lunak ponsel",
+    "Pengaturan > Umum > Pembaruan Perangkat Lunak",
+};
+static const char *const kWAI_Phrases_nl[] = {
+    "oudere versies van iOS niet meer",
+    "nieuwste iOS-versie",
+    "nieuwere iOS-versie",
+    "stopt WhatsApp met ondersteuning voor deze iOS-versie",
+    "ondersteunt je telefoon niet meer",
+    "Instellingen > Algemeen > Software-update",
+};
+static const char *const kWAI_Phrases_pl[] = {
+    "nie obsługuje już starszych wersji systemu iOS",
+    "najnowszej wersji iOS",
+    "nowszej wersji systemu iOS",
+    "nie będzie obsługiwać tej wersji systemu iOS",
+    "Twój model telefonu nie jest już obsługiwany",
+    "Ustawienia > Ogólne > Uaktualnienia",
+};
+static const char *const kWAI_Phrases_vi[] = {
+    "không hỗ trợ phiên bản iOS cũ",
+    "phiên bản iOS mới nhất",
+    "phiên bản iOS mới hơn",
+    "ngừng hỗ trợ phiên bản iOS này",
+    "không còn hỗ trợ điện thoại của bạn",
+    "Cài đặt > Chung > Cập nhật phần mềm",
+};
+static const char *const kWAI_Phrases_hi[] = {
+    "iOS के पुराने वर्जन को सपोर्ट नहीं करता",
+    "नए iOS वर्जन से अपडेट करें",
+    "iOS के नए वर्जन पर अपडेट करें",
+    "iOS के इस वर्जन को सपोर्ट करना बंद",
+    "आपके फ़ोन में WhatsApp सपोर्ट नहीं करता",
+    "'सेटिंग्ज़' > 'सामान्य' > 'सॉफ़्टवेयर अपडेट'",
+};
+static const char *const kWAI_Phrases_ja[] = {
+    "旧バージョンのiOSは",
+    "最新バージョンのiOSにアップデート",
+    "iOSを新しいバージョンにアップデート",
+    "このバージョンのiOSでは利用できなくなります",
+    "すでにこの端末をサポートしていません",
+    "ソフトウェアアップデート",
+    "ソフトウェア・アップデート",
+};
+static const char *const kWAI_Phrases_ko[] = {
+    "iOS의 이전 버전을 지원하지 않습니다",
+    "iOS 최신버전으로 업데이트",
+    "iOS의 최신 버전으로 업데이트",
+    "현재 iOS 버전을 지원하지 않게 됩니다",
+    "사용중인 휴대전화를 지원하지 않습니다",
+    "설정 > 일반 > 소프트웨어 업데이트",
+};
+static const char *const kWAI_Phrases_zh_Hans[] = {
+    "不再支持旧版 iOS",
+    "更新到最新版本的 iOS",
+    "更新到较新版本的 iOS",
+    "停止支持这个版本的 iOS",
+    "不再支持你的手机",
+    "“设置”>“通用”>“软件更新”",
+};
+static const char *const kWAI_Phrases_zh_Hant[] = {
+    "不再支援較舊版本的 iOS",
+    "更新至最新版本的 iOS",
+    "更新至較新版本的 iOS",
+    "停止支援此版本的 iOS",
+    "不再支援你的手機",
+    "「設定」>「一般」「軟體更新」",
+};
+static const char *const kWAI_Phrases_th[] = {
+    "ไม่รองรับ iOS เวอร์ชันเก่า",
+    "อัปเดต iOS เป็นเวอร์ชันล่าสุด",
+    "อัปเดตโทรศัพท์เป็น iOS เวอร์ชันใหม่กว่า",
+    "ไม่รองรับ iOS เวอร์ชันนี้",
+    "ไม่สนับสนุนโทรศัพท์ของคุณอีกต่อไป",
+    "การตั้งค่า > ทั่วไป > รายการอัปเดตซอฟต์แวร์",
+};
+
+static const WAIOSWarningLocaleEntry kWAI_OSWarningLocales[] = {
+    WAI_LOCALE_ENTRY("en", kWAI_Phrases_en),
+    WAI_LOCALE_ENTRY("tr", kWAI_Phrases_tr),
+    WAI_LOCALE_ENTRY("es", kWAI_Phrases_es),
+    WAI_LOCALE_ENTRY("pt", kWAI_Phrases_pt),
+    WAI_LOCALE_ENTRY("fr", kWAI_Phrases_fr),
+    WAI_LOCALE_ENTRY("de", kWAI_Phrases_de),
+    WAI_LOCALE_ENTRY("it", kWAI_Phrases_it),
+    WAI_LOCALE_ENTRY("ar", kWAI_Phrases_ar),
+    WAI_LOCALE_ENTRY("ru", kWAI_Phrases_ru),
+    WAI_LOCALE_ENTRY("id", kWAI_Phrases_id),
+    WAI_LOCALE_ENTRY("nl", kWAI_Phrases_nl),
+    WAI_LOCALE_ENTRY("pl", kWAI_Phrases_pl),
+    WAI_LOCALE_ENTRY("vi", kWAI_Phrases_vi),
+    WAI_LOCALE_ENTRY("hi", kWAI_Phrases_hi),
+    WAI_LOCALE_ENTRY("ja", kWAI_Phrases_ja),
+    WAI_LOCALE_ENTRY("ko", kWAI_Phrases_ko),
+    WAI_LOCALE_ENTRY("zh-Hans", kWAI_Phrases_zh_Hans),
+    WAI_LOCALE_ENTRY("zh-Hant", kWAI_Phrases_zh_Hant),
+    WAI_LOCALE_ENTRY("th", kWAI_Phrases_th),
+};
+
+static const char *const kWAI_OSNouns[] = {
+    "operating system", "phone's software", "device's software", "your software",
+    "işletim sistemi", "yazılım",
+    "sistema operativo", "sistema operacional",
+    "système d'exploitation", "logiciel",
+    "Betriebssystem", "نظام التشغيل",
+    "операционной системы", "sistem operasi", "perangkat lunak",
+    "besturingssysteem", "system operacyjny", "hệ điều hành",
+    "ऑपरेटिंग सिस्टम", "オペレーティングシステム", "운영 체제",
+    "操作系统", "作業系統", "ระบบปฏิบัติการ",
+};
+
+static const char *const kWAI_UpdateActions[] = {
+    "Software Update", "protect your account", "security update", "continue using WhatsApp",
+    "newer version", "latest version", "outdated",
+    "Yazılım Güncelleme", "hesabınızı korumak", "güvenlik güncellemesi", "kullanmaya devam etmek", "daha yeni bir sürüm",
+    "actualización de software", "proteger tu cuenta", "versión más reciente",
+    "atualização de software", "proteger sua conta", "versão mais recente",
+    "mise à jour logicielle", "protéger votre compte", "version plus récente",
+    "Softwareupdate", "Konto zu schützen", "neuere Version",
+    "aggiornamento software", "proteggere il tuo account", "versione più recente",
+    "تحديث البرنامج", "تحديث البرامج", "لحماية حسابك", "إصدار أحدث",
+    "обновление ПО", "защитить ваш аккаунт", "более новую версию",
+    "pembaruan perangkat lunak", "melindungi akun", "versi terbaru",
+    "software-update", "nieuwe versie", "nieuwste versie",
+    "uaktualnienia", "najnowszej wersji", "nowszej wersji",
+    "cập nhật phần mềm", "phiên bản mới nhất", "phiên bản mới hơn",
+    "सॉफ़्टवेयर अपडेट", "नया वर्जन", "नए वर्जन",
+    "ソフトウェアアップデート", "最新バージョン", "新しいバージョン",
+    "소프트웨어 업데이트", "최신 버전", "최신버전",
+    "软件更新", "最新版本", "较新版本",
+    "軟體更新", "較新版本",
+    "รายการอัปเดตซอฟต์แวร์", "เวอร์ชันล่าสุด", "เวอร์ชันใหม่กว่า",
+};
 
 static NSCache<NSString *, NSNumber *> *waimmortal_osWarningTextCache(void) {
     static NSCache<NSString *, NSNumber *> *cache = nil;
@@ -61,129 +330,35 @@ static NSCache<NSString *, NSNumber *> *waimmortal_osWarningTextCache(void) {
     return cache;
 }
 
-static BOOL waimmortal_textIsOSUpdateWarningUncached(NSString *rawText) {
-    NSString *text = rawText.precomposedStringWithCanonicalMapping ?: rawText;
-    if (waimmortal_containsLiteralCI(text, @"iOS update required") ||
-        waimmortal_containsLiteralCI(text, @"Update your software to protect your account") ||
-        waimmortal_containsLiteralCI(text, @"software to log back in") ||
-        waimmortal_containsLiteralCI(text, @"Update your phone's software") ||
-        waimmortal_containsLiteralCI(text, @"Update your phone to a newer version of iOS") ||
-        waimmortal_containsLiteralCI(text, @"stop supporting this version of iOS") ||
-        waimmortal_containsLiteralCI(text, @"Update to the latest version of iOS") ||
-        waimmortal_containsLiteralCI(text, @"unsupported version of iOS") ||
-        waimmortal_containsLiteralCI(text, @"WhatsApp will stop supporting") ||
-        waimmortal_containsLiteralCI(text, @"no longer supports older versions of iOS") ||
-        waimmortal_containsLiteralCI(text, @"no longer supports your phone") ||
-        waimmortal_containsLiteralCI(text, @"Settings > General > Software Update") ||
-        // Turkish
-        waimmortal_containsLiteralCI(text, @"iOS güncellemesi gerekli") ||
-        waimmortal_containsLiteralCI(text, @"telefonunuzun yazılımını güncelleyin") ||
-        waimmortal_containsLiteralCI(text, @"yazılımınızı güncelleyin") ||
-        waimmortal_containsLiteralCI(text, @"iOS sürümünü desteklemeyi durduracak") ||
-        waimmortal_containsLiteralCI(text, @"Ayarlar > Genel > Yazılım Güncelleme") ||
-        // Spanish
-        waimmortal_containsLiteralCI(text, @"actualización de iOS") ||
-        waimmortal_containsLiteralCI(text, @"dejará de ser compatible con esta versión de iOS") ||
-        waimmortal_containsLiteralCI(text, @"actualiza el software de tu teléfono") ||
-        waimmortal_containsLiteralCI(text, @"Configuración > General > Actualización de software") ||
-        waimmortal_containsLiteralCI(text, @"Ajustes > General > Actualización de software") ||
-        // Portuguese
-        waimmortal_containsLiteralCI(text, @"atualização do iOS") ||
-        waimmortal_containsLiteralCI(text, @"deixará de ser compatível com esta versão do iOS") ||
-        waimmortal_containsLiteralCI(text, @"atualize o software do seu aparelho") ||
-        waimmortal_containsLiteralCI(text, @"Ajustes > Geral > Atualização de Software") ||
-        // French
-        waimmortal_containsLiteralCI(text, @"mise à jour iOS") ||
-        waimmortal_containsLiteralCI(text, @"ne prendra plus en charge cette version d'iOS") ||
-        waimmortal_containsLiteralCI(text, @"mettez à jour le logiciel de votre téléphone") ||
-        waimmortal_containsLiteralCI(text, @"Réglages > Général > Mise à jour logicielle") ||
-        // German
-        waimmortal_containsLiteralCI(text, @"iOS-Update erforderlich") ||
-        waimmortal_containsLiteralCI(text, @"unterstützt diese iOS-Version nicht mehr") ||
-        waimmortal_containsLiteralCI(text, @"aktualisiere die Software deines Telefons") ||
-        waimmortal_containsLiteralCI(text, @"Einstellungen > Allgemein > Softwareupdate") ||
-        // Italian
-        waimmortal_containsLiteralCI(text, @"aggiornamento di iOS") ||
-        waimmortal_containsLiteralCI(text, @"non supporterà più questa versione di iOS") ||
-        waimmortal_containsLiteralCI(text, @"aggiorna il software del telefono") ||
-        waimmortal_containsLiteralCI(text, @"Impostazioni > Generali > Aggiornamento software") ||
-        // Arabic
-        waimmortal_containsLiteralCI(text, @"تحديث نظام iOS") ||
-        waimmortal_containsLiteralCI(text, @"تحديث برنامج هاتفك") ||
-        waimmortal_containsLiteralCI(text, @"سيتوقف واتساب عن دعم") ||
-        waimmortal_containsLiteralCI(text, @"الإعدادات > عام > تحديث البرنامج") ||
-        // Russian
-        waimmortal_containsLiteralCI(text, @"обновление iOS") ||
-        waimmortal_containsLiteralCI(text, @"прекратит поддержку этой версии iOS") ||
-        waimmortal_containsLiteralCI(text, @"обновите ПО") ||
-        waimmortal_containsLiteralCI(text, @"Настройки > Основные > Обновление ПО") ||
-        // Indonesian
-        waimmortal_containsLiteralCI(text, @"pembaruan iOS") ||
-        waimmortal_containsLiteralCI(text, @"tidak lagi mendukung versi iOS") ||
-        waimmortal_containsLiteralCI(text, @"perbarui perangkat lunak ponsel") ||
-        waimmortal_containsLiteralCI(text, @"Pengaturan > Umum > Pembaruan Perangkat Lunak")) {
-        return YES;
+static BOOL waimmortal_textMatchesAnyCString(NSString *text, const char *const *list, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        NSString *needle = [NSString stringWithUTF8String:list[i]];
+        if (needle.length && waimmortal_containsLiteralCI(text, needle)) {
+            return YES;
+        }
     }
-    BOOL mentionsOS = (waimmortal_containsWordCI(text, @"iOS") ||
-                       waimmortal_containsLiteralCI(text, @"operating system") ||
-                       waimmortal_containsLiteralCI(text, @"phone's software") ||
-                       waimmortal_containsLiteralCI(text, @"device's software") ||
-                       waimmortal_containsLiteralCI(text, @"your software") ||
-                       waimmortal_containsLiteralCI(text, @"işletim sistemi") ||
-                       waimmortal_containsLiteralCI(text, @"yazılım") ||
-                       waimmortal_containsLiteralCI(text, @"sistema operativo") ||
-                       waimmortal_containsLiteralCI(text, @"sistema operacional") ||
-                       waimmortal_containsLiteralCI(text, @"système d'exploitation") ||
-                       waimmortal_containsLiteralCI(text, @"logiciel") ||
-                       waimmortal_containsLiteralCI(text, @"Betriebssystem") ||
-                       waimmortal_containsLiteralCI(text, @"نظام التشغيل") ||
-                       waimmortal_containsLiteralCI(text, @"операционной системы") ||
-                       waimmortal_containsLiteralCI(text, @"sistem operasi") ||
-                       waimmortal_containsLiteralCI(text, @"perangkat lunak"));
+    return NO;
+}
+
+static BOOL waimmortal_textIsOSUpdateWarningUncached(NSString *rawText) {
+    NSString *text = waimmortal_normalizeBannerText(rawText);
+    size_t localeCount = sizeof(kWAI_OSWarningLocales) / sizeof(kWAI_OSWarningLocales[0]);
+    for (size_t i = 0; i < localeCount; i++) {
+        if (waimmortal_textMatchesAnyCString(text, kWAI_OSWarningLocales[i].phrases, kWAI_OSWarningLocales[i].count)) {
+            return YES;
+        }
+    }
+    BOOL mentionsOS = waimmortal_containsWordCI(text, @"iOS") ||
+                      waimmortal_textMatchesAnyCString(text, kWAI_OSNouns, sizeof(kWAI_OSNouns) / sizeof(kWAI_OSNouns[0]));
     if (mentionsOS &&
-        (waimmortal_containsLiteralCI(text, @"Software Update") ||
-         waimmortal_containsLiteralCI(text, @"protect your account") ||
-         waimmortal_containsLiteralCI(text, @"security update") ||
-         waimmortal_containsLiteralCI(text, @"continue using WhatsApp") ||
-         waimmortal_containsLiteralCI(text, @"newer version") ||
-         waimmortal_containsLiteralCI(text, @"latest version") ||
-         waimmortal_containsLiteralCI(text, @"outdated") ||
-         waimmortal_containsLiteralCI(text, @"Yazılım Güncelleme") ||
-         waimmortal_containsLiteralCI(text, @"hesabınızı korumak") ||
-         waimmortal_containsLiteralCI(text, @"güvenlik güncellemesi") ||
-         waimmortal_containsLiteralCI(text, @"kullanmaya devam etmek") ||
-         waimmortal_containsLiteralCI(text, @"daha yeni bir sürüm") ||
-         waimmortal_containsLiteralCI(text, @"actualización de software") ||
-         waimmortal_containsLiteralCI(text, @"proteger tu cuenta") ||
-         waimmortal_containsLiteralCI(text, @"versión más reciente") ||
-         waimmortal_containsLiteralCI(text, @"atualização de software") ||
-         waimmortal_containsLiteralCI(text, @"proteger sua conta") ||
-         waimmortal_containsLiteralCI(text, @"versão mais recente") ||
-         waimmortal_containsLiteralCI(text, @"mise à jour logicielle") ||
-         waimmortal_containsLiteralCI(text, @"protéger votre compte") ||
-         waimmortal_containsLiteralCI(text, @"version plus récente") ||
-         waimmortal_containsLiteralCI(text, @"Softwareupdate") ||
-         waimmortal_containsLiteralCI(text, @"Konto zu schützen") ||
-         waimmortal_containsLiteralCI(text, @"neuere Version") ||
-         waimmortal_containsLiteralCI(text, @"aggiornamento software") ||
-         waimmortal_containsLiteralCI(text, @"proteggere il tuo account") ||
-         waimmortal_containsLiteralCI(text, @"versione più recente") ||
-         waimmortal_containsLiteralCI(text, @"تحديث البرنامج") ||
-         waimmortal_containsLiteralCI(text, @"لحماية حسابك") ||
-         waimmortal_containsLiteralCI(text, @"إصدار أحدث") ||
-         waimmortal_containsLiteralCI(text, @"обновление ПО") ||
-         waimmortal_containsLiteralCI(text, @"защитить ваш аккаунт") ||
-         waimmortal_containsLiteralCI(text, @"более новую версию") ||
-         waimmortal_containsLiteralCI(text, @"pembaruan perangkat lunak") ||
-         waimmortal_containsLiteralCI(text, @"melindungi akun") ||
-         waimmortal_containsLiteralCI(text, @"versi terbaru"))) {
+        waimmortal_textMatchesAnyCString(text, kWAI_UpdateActions, sizeof(kWAI_UpdateActions) / sizeof(kWAI_UpdateActions[0]))) {
         return YES;
     }
     return NO;
 }
 
 static BOOL waimmortal_textIsOSUpdateWarning(NSString *text) {
-    if (!text || waimmortal_isProxyObject(text) || ![text isKindOfClass:[NSString class]] || text.length < 10) return NO;
+    if (!text || waimmortal_isProxyObject(text) || ![text isKindOfClass:[NSString class]] || text.length < 6) return NO;
     BOOL canCache = (text.length <= 512);
     if (canCache) {
         NSNumber *cached = [waimmortal_osWarningTextCache() objectForKey:text];
