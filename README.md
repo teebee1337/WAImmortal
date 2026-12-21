@@ -58,7 +58,7 @@ Back up your chats first, then install the matching `.deb` (`iphoneos-arm64` for
 
 ## Building
 
-Requires [Theos](https://theos.dev/). Run inside either `WAImmortal` (Full) or `WAImmortal_Lite` (Lite):
+Requires Theos. Run inside either `WAImmortal` (Full) or `WAImmortal_Lite` (Lite):
 
 ```bash
 # Rootless (iOS 15+, arm64 + arm64e):

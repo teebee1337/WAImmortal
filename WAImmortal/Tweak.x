@@ -151,6 +151,7 @@ static NSString *waimmortal_stringFromJID(id jidObj) {
 
 @interface WAChatStorage : NSObject
 - (void)revokeIncomingMessage:(WAMessage *)message updatedStanzaID:(id)arg2 outOfOrder:(BOOL)arg3 revokeDate:(NSDate *)date deferAction:(id)arg5;
+- (void)revokeIncomingMessage:(WAMessage *)message triggeredByMessageWithID:(id)arg2 onDate:(NSDate *)date outOfOrder:(BOOL)arg4 revokedByAdminUserJID:(id)arg5 deferAction:(id)arg6;
 - (BOOL)canPinChatSession:(id)arg1;
 @end
 
@@ -221,7 +222,6 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
 
 @interface WARootViewController : UIViewController
 - (bool)isBuildExpired;
-- (void)expireBuild;
 @end
 
 @interface WhatsAppAppDelegate : NSObject
@@ -1409,21 +1409,30 @@ static void waimmortal_invokeDeleteExpiredCompletion(id completion) {
     waimmortal_invokeCompletionBlock(completion, YES);
 }
 
+static BOOL waimmortal_shouldBlockIncomingRevoke(WAMessage *message) {
+    if (![WAImmortalSettings sharedSettings].antiRevoke) return NO;
+    @try {
+        if (waimmortal_isFromMeMessage(message)) return NO;
+        waimmortal_markMessageRevoked(message);
+    } @catch (NSException *e) {}
+    return YES;
+}
+
 %hook WAChatStorage
 
 - (void)revokeIncomingMessage:(WAMessage *)message updatedStanzaID:(id)arg2 outOfOrder:(BOOL)arg3 revokeDate:(NSDate *)date deferAction:(id)arg5 {
-    if (![WAImmortalSettings sharedSettings].antiRevoke) {
-        %orig(message, arg2, arg3, date, arg5);
-        return;
+    if (waimmortal_shouldBlockIncomingRevoke(message)) {
+        return; // Prevent deletion from chat database
     }
-    @try {
-        if (waimmortal_isFromMeMessage(message)) {
-            %orig(message, arg2, arg3, date, arg5);
-            return;
-        }
-        waimmortal_markMessageRevoked(message);
-    } @catch (NSException *e) {}
-    return; // Prevent deletion from chat database
+    %orig(message, arg2, arg3, date, arg5);
+}
+
+// WhatsApp 26.x selector (verified identical encoding on WA 26.44.72 and Business 26.46.74)
+- (void)revokeIncomingMessage:(WAMessage *)message triggeredByMessageWithID:(id)arg2 onDate:(NSDate *)date outOfOrder:(BOOL)arg4 revokedByAdminUserJID:(id)arg5 deferAction:(id)arg6 {
+    if (waimmortal_shouldBlockIncomingRevoke(message)) {
+        return; // Prevent deletion from chat database
+    }
+    %orig(message, arg2, date, arg4, arg5, arg6);
 }
 
 - (void)deleteExpiredViewOnceContent:(id)arg1 completion:(id)completion {
@@ -2663,39 +2672,6 @@ static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger 
 
 
 
-@interface MutedOrArchivedArchivedChatsCell : UITableViewCell
-@end
-
-%hook MutedOrArchivedArchivedChatsCell
-
-- (CGSize)systemLayoutSizeFittingSize:(CGSize)targetSize withHorizontalFittingPriority:(UILayoutPriority)h verticalFittingPriority:(UILayoutPriority)v {
-    if ([WAImmortalSettings sharedSettings].archivedChatsPosition > 0) {
-        return CGSizeMake(targetSize.width, 0.0f);
-    }
-    return %orig;
-}
-
-- (CGSize)sizeThatFits:(CGSize)size {
-    if ([WAImmortalSettings sharedSettings].archivedChatsPosition > 0) {
-        return CGSizeMake(size.width, 0.0f);
-    }
-    return %orig;
-}
-
-- (void)layoutSubviews {
-    if ([WAImmortalSettings sharedSettings].archivedChatsPosition > 0) {
-        self.hidden = YES;
-        self.clipsToBounds = YES;
-        return;
-    }
-    if (self.hidden) {
-        self.hidden = NO;
-    }
-    %orig;
-}
-
-%end
-
 static UIViewController *waimmortal_getTopViewController(void);
 
 static __weak UIResponder *gWAICapturedFirstResponder = nil;
@@ -3102,7 +3078,7 @@ static id waimmortal_makeWDSSaveActionGroup(UIView *section) {
     void (^callback)(void) = ^{
         waimmortal_saveStatusFromSection(weakSection);
     };
-    id action = ((id (*)(id, SEL, NSString *, id))objc_msgSend)(actionCls, actionSel, @"Save to Photos", callback);
+    id action = ((id (*)(id, SEL, NSString *, id))objc_msgSend)(actionCls, actionSel, WAI_LOC(@"Save to Photos", @"Fotoğraflara Kaydet"), callback);
     if (!action) return nil;
     id group = [((WDSActionGroupConfiguration *)[groupCls alloc]) initWithActions:@[action]];
     return group;
@@ -3136,7 +3112,7 @@ static id waimmortal_makeWDSSaveActionGroup(UIView *section) {
         @try {
             if ([actionSheet respondsToSelector:@selector(addButtonWithTitle:image:useBoldText:handler:)]) {
                 id selected = arg2 ?: ([self respondsToSelector:@selector(displayedStatus)] ? [self displayedStatus] : nil);
-                [actionSheet addButtonWithTitle:@"Save to Photos" image:nil useBoldText:NO handler:^(id action) {
+                [actionSheet addButtonWithTitle:WAI_LOC(@"Save to Photos", @"Fotoğraflara Kaydet") image:nil useBoldText:NO handler:^(id action) {
                     waimmortal_saveSelectedStatus(selected, nil);
                 }];
             }
@@ -3239,7 +3215,7 @@ static id waimmortal_makeWDSSaveActionGroup(UIView *section) {
             return menu;
         }
         __weak UIView *weakSection = (UIView *)self;
-        UIAction *saveAction = [UIAction actionWithTitle:@"Save to Photos"
+        UIAction *saveAction = [UIAction actionWithTitle:WAI_LOC(@"Save to Photos", @"Fotoğraflara Kaydet")
                                                    image:[UIImage systemImageNamed:@"square.and.arrow.down"]
                                               identifier:nil
                                                  handler:^(__kindof UIAction * _Nonnull action) {
@@ -3565,7 +3541,7 @@ static void waimmortal_updateViewOnceSaveButton(UIViewController *vc, id explici
     if (hasVisibleNavBar && navItem) {
         UIBarButtonItem *pinnedItem = objc_getAssociatedObject(navItem, &kWAINavItemPinnedSaveItemKey);
         if (!pinnedItem) {
-            UIAction *act = [UIAction actionWithTitle:@"Save"
+            UIAction *act = [UIAction actionWithTitle:WAI_LOC(@"Save", @"Kaydet")
                                                 image:[UIImage systemImageNamed:@"square.and.arrow.down"]
                                            identifier:nil
                                               handler:^(__kindof UIAction * _Nonnull action) {
@@ -3574,7 +3550,7 @@ static void waimmortal_updateViewOnceSaveButton(UIViewController *vc, id explici
             }];
             pinnedItem = [[UIBarButtonItem alloc] initWithPrimaryAction:act];
             pinnedItem.tag = kWAIViewOnceSaveBarItemTag;
-            pinnedItem.accessibilityLabel = @"Save View Once Media";
+            pinnedItem.accessibilityLabel = WAI_LOC(@"Save View Once Media", @"Tek Görüntülemelik Medyayı Kaydet");
             objc_setAssociatedObject(navItem, &kWAINavItemPinnedSaveItemKey, pinnedItem, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         NSArray<UIBarButtonItem *> *existing = navItem.rightBarButtonItems ?: @[];
@@ -3621,7 +3597,7 @@ static void waimmortal_updateViewOnceSaveButton(UIViewController *vc, id explici
         btn.tintColor = [UIColor whiteColor];
         btn.layer.cornerRadius = 20.0;
         btn.layer.masksToBounds = YES;
-        btn.accessibilityLabel = @"Save View Once Media";
+        btn.accessibilityLabel = WAI_LOC(@"Save View Once Media", @"Tek Görüntülemelik Medyayı Kaydet");
         [vc.view addSubview:btn];
         UILayoutGuide *safe = vc.view.safeAreaLayoutGuide;
         [NSLayoutConstraint activateConstraints:@[
@@ -4353,7 +4329,7 @@ static void waimmortal_authenticateChat(UIViewController *vc) {
     if (objc_getAssociatedObject(vc, &kWAChatAuthContextKey)) return;
 
     LAContext *context = [[LAContext alloc] init];
-    context.localizedCancelTitle = @"Cancel";
+    context.localizedCancelTitle = WAI_LOC(@"Cancel", @"İptal");
     NSError *authError = nil;
     if (![context canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&authError]) {
         NSLog(@"[WAImmortal] Chat authentication unavailable: %@", authError);
@@ -4372,7 +4348,7 @@ static void waimmortal_authenticateChat(UIViewController *vc) {
     __weak UIViewController *weakVC = vc;
     __weak LAContext *weakContext = context;
     [context evaluatePolicy:LAPolicyDeviceOwnerAuthentication
-            localizedReason:@"Authenticate to unlock this chat"
+            localizedReason:WAI_LOC(@"Authenticate to unlock this chat", @"Bu sohbetin kilidini açmak için doğrulayın")
                       reply:^(BOOL success, NSError * _Nullable error) {
         dispatch_async(dispatch_get_main_queue(), ^{
             UIViewController *strongVC = weakVC;
@@ -4890,7 +4866,7 @@ static void waimmortal_logMissingHooks(void) {
         {"WASettingsViewController", "viewDidLoad", NO},
         {"WAChatListViewController", "shouldShowArchivedChatsRow", NO},
         {"WAChatViewController", "setChatSession:", NO},
-        {"WAChatStorage", "revokeIncomingMessage:updatedStanzaID:outOfOrder:revokeDate:deferAction:", NO},
+        {"WAChatStorage", "revokeIncomingMessage:triggeredByMessageWithID:onDate:outOfOrder:revokedByAdminUserJID:deferAction:", NO},
         {"WAChatStorage", "deleteExpiredViewOnceContent:completion:", NO},
         {"WADecryptedMessagePayloadMessageProcessorRevoke", "shouldQuietlyIgnoreDisallowedRevokeMessageStanza:input:messageToRevoke:messageRevocationSignal:revokeTooOld:revokePayment:pollAddOptionRevoke:", NO},
         {"XMPPConnectionMain", "sendReadReceiptsForMessagesIfNeeded:", NO},
@@ -4908,7 +4884,7 @@ static void waimmortal_logMissingHooks(void) {
         {"WDSMenuConfiguration", "deferredWithTitle:groups:", YES},
         {"WDSActionConfiguration", "actionWithTitle:callback:", YES},
         {"WACallManager", "attemptOutgoingVoiceCallWithParams:completion:", NO},
-        {"WAForwardPickerViewController", "forwardLimit", NO},
+        {"WAMessagePresenterHelper", "forwardLimit", NO},
         {"WABannersManager", "eligibleBannerCell", NO},
         {"WAQuickPromotionsManager", "chooseBestPromotionForSurfaceID:triggerID:", NO},
     };

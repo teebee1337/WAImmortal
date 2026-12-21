@@ -360,14 +360,15 @@ static UIColor *waimmortal_settingsSegmentSelectedColor(void) {
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    switch (section) {
-        case 0: return 7;
-        case 1: return 4;
-        case 2: return 6;
-        case 3: return 2;
-        case 4: return 4; // Status + Spoof Profile + Hide OS Update Banner + Reset to Defaults
-        default: return 0;
+    NSInteger count = 0;
+    for (size_t i = 0; i < kWAIPrefDescriptorCount; i++) {
+        if (kWAIPrefDescriptors[i].section == section) {
+            count++;
+        }
     }
+    if (section == 2) count += 1; // Archived Chats segmented cell
+    if (section == 4) count += 3; // Status + Spoof Profile + Reset to Defaults
+    return count;
 }
 
 NSString *waimmortal_biometryName(void) {
@@ -602,7 +603,16 @@ NSString *waimmortal_biometryName(void) {
         if (![context canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&err]) {
             if (err && err.code == LAErrorPasscodeNotSet) {
                 [self performResetToDefaults];
+                return;
             }
+            NSString *message = (err.localizedDescription.length > 0)
+                ? err.localizedDescription
+                : WAI_LOC(@"Authentication is currently unavailable.", @"Kimlik doğrulama şu anda kullanılamıyor.");
+            UIAlertController *failAlert = [UIAlertController alertControllerWithTitle:WAI_LOC(@"Reset Settings", @"Ayarları Sıfırla")
+                                                                               message:message
+                                                                        preferredStyle:UIAlertControllerStyleAlert];
+            [failAlert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"OK", @"Tamam") style:UIAlertActionStyleDefault handler:nil]];
+            [self presentViewController:failAlert animated:YES completion:nil];
             return;
         }
         [context evaluatePolicy:LAPolicyDeviceOwnerAuthentication localizedReason:WAI_LOC(@"Reset WAImmortal settings", @"WAImmortal ayarlarını sıfırla")

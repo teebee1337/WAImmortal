@@ -16,7 +16,6 @@ extern NSData *waimmortal_coreRewriteSystemVersionData(NSData *data, id pathOrUR
 
 @interface WARootViewController : UIViewController
 - (bool)isBuildExpired;
-- (void)expireBuild;
 @end
 
 @interface WhatsAppAppDelegate : NSObject
@@ -200,10 +199,6 @@ extern NSData *waimmortal_coreRewriteSystemVersionData(NSData *data, id pathOrUR
 
 - (bool)isBuildExpired {
     return NO;
-}
-
-- (void)expireBuild {
-    return;
 }
 
 %end

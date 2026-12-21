@@ -1,5 +1,13 @@
 # Changelog
 
+## 2027.1.2 (2026-12-21 09:48)
+- Removed dead hooks for `MutedOrArchivedArchivedChatsCell` and `WARootViewController.-expireBuild`, added the WhatsApp 26.x `WAChatStorage.-revokeIncomingMessage:triggeredByMessageWithID:onDate:outOfOrder:revokedByAdminUserJID:deferAction:` Anti-Revoke hook (keeping the legacy fallback) and updated `waimmortal_logMissingHooks` to track the live revoke selector and `WAMessagePresenterHelper.-forwardLimit`.
+- Updated `tests/check_hooks.py` to resolve `LC_DYLD_CHAINED_FIXUPS` bind ordinals so cross-image categories targeting `SharedModules.framework` are checked accurately.
+- Derived `WAImmortalSettingsViewController` row counts from `kWAIPrefDescriptors` and added `tests/test_settings.py` (wired into `tests/run.sh`) to verify every descriptor key and type matches `WAImmortalSettings` properties.
+- Shown an error alert when Reset to Defaults cannot evaluate device authentication (for reasons other than no passcode set) instead of failing silently.
+- Localized the remaining English-only strings (`Save to Photos`, `Save`, `Save View Once Media`, `Cancel` on the lock prompt and `Authenticate to unlock this chat`) with `WAI_LOC`.
+- Removed the external Theos URL from `README.md`.
+
 ## 2027.1.1 (2026-12-21 06:47)
 - Avoided eagerly reading `WAChatViewController.inputAccessoryView` and walking extra lock hosts on `viewWillAppear:` when no Chat Lock overlay was shown.
 - Fast-pathed Anti-Revoke cell/container hooks when `antiRevoke` is off or no revoked messages exist yet, skipping reflection, associated-object locks and `WAMessageContainerView`'s duplicate target resolution.

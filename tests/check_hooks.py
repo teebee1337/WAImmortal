@@ -20,6 +20,7 @@ FAT_MAGIC_64 = 0xCAFEBABF
 FAT_CIGAM_64 = 0xBFBABECA
 CPU_TYPE_ARM64 = 0x0100000C
 LC_SEGMENT_64 = 0x19
+LC_DYLD_CHAINED_FIXUPS = 0x80000034
 
 SYSTEM_CLASSES = {
     "NSObject", "NSDictionary", "NSMutableDictionary", "NSArray", "NSMutableArray",
@@ -197,9 +198,56 @@ class MachOObjC:
         self.vm_min = None
         self.vm_max = 0
         self.classes = {}       # name -> (instance_methods set, class_methods set, super_ptr_or_name)
+        self.external_cats = {} # class_name -> (inst_methods set, cls_methods set)
         self.valid = False
         if len(self.data) >= 32:
             self._parse()
+
+    def _parse_bind_ordinals(self):
+        magic, cputype, _sub, _ft, ncmds, _scmds, _flags, _res = struct.unpack_from("<IIIIIIII", self.data, 0)
+        if magic != MH_MAGIC_64 or cputype != CPU_TYPE_ARM64:
+            return []
+        pos = 32
+        fix_off = 0
+        for _ in range(ncmds):
+            if pos + 8 > len(self.data):
+                break
+            cmd, cmdsize = struct.unpack_from("<II", self.data, pos)
+            if cmd == LC_DYLD_CHAINED_FIXUPS and pos + 16 <= len(self.data):
+                fix_off, _fix_sz = struct.unpack_from("<II", self.data, pos + 8)
+                break
+            pos += cmdsize
+        if not fix_off or fix_off + 28 > len(self.data):
+            return []
+        _ver, _starts_off, imports_off, symbols_off, imports_count, imports_format, _sym_fmt = struct.unpack_from("<IIIIIII", self.data, fix_off)
+        sym_base = fix_off + symbols_off
+        imp_base = fix_off + imports_off
+        names = []
+        if imports_format == 1:
+            for i in range(imports_count):
+                if imp_base + (i + 1) * 4 > len(self.data):
+                    break
+                val = struct.unpack_from("<I", self.data, imp_base + i * 4)[0]
+                s0 = sym_base + ((val >> 9) & 0x7FFFFF)
+                s1 = self.data.find(b"\x00", s0)
+                names.append(self.data[s0:s1].decode("utf-8", "ignore") if s1 != -1 else "")
+        elif imports_format == 2:
+            for i in range(imports_count):
+                if imp_base + (i + 1) * 8 > len(self.data):
+                    break
+                val, _add = struct.unpack_from("<Ii", self.data, imp_base + i * 8)
+                s0 = sym_base + ((val >> 9) & 0x7FFFFF)
+                s1 = self.data.find(b"\x00", s0)
+                names.append(self.data[s0:s1].decode("utf-8", "ignore") if s1 != -1 else "")
+        elif imports_format == 3:
+            for i in range(imports_count):
+                if imp_base + (i + 1) * 16 > len(self.data):
+                    break
+                val, _add = struct.unpack_from("<QQ", self.data, imp_base + i * 16)
+                s0 = sym_base + ((val >> 32) & 0xFFFFFFFF)
+                s1 = self.data.find(b"\x00", s0)
+                names.append(self.data[s0:s1].decode("utf-8", "ignore") if s1 != -1 else "")
+        return names
 
     def _decode_ptr(self, val: int) -> int:
         if val == 0 or self.vm_min is None:
@@ -305,7 +353,8 @@ class MachOObjC:
                         cls_methods = self._read_method_list(struct.unpack_from("<Q", self.data, meta_ro_off + 32)[0])
                 raw_classes.append((name, inst_methods, cls_methods, self._decode_ptr(super_ptr)))
 
-        # Also merge categories (__objc_catlist) so category methods are recognized.
+        # Also merge categories (__objc_catlist), resolving chained-fixup bind ordinals for cross-image categories.
+        ordinals = self._parse_bind_ordinals()
         catlist_sects = [v for (seg, sect), v in self.sections.items() if sect == "__objc_catlist"]
         cat_inst = {}
         cat_cls = {}
@@ -316,13 +365,30 @@ class MachOObjC:
                 if cat_off is None or cat_off + 32 > len(self.data):
                     continue
                 _cat_name, cls_ref, inst_ptr, cls_ptr = struct.unpack_from("<QQQQ", self.data, cat_off)
-                cname = ptr_to_name.get(self._decode_ptr(cls_ref))
+                is_external = False
+                cname = None
+                if (cls_ref & (1 << 63)) and ordinals:
+                    ord_idx = cls_ref & 0xFFFFFF
+                    if ord_idx < len(ordinals):
+                        sym = ordinals[ord_idx]
+                        if sym.startswith("_OBJC_CLASS_$_"):
+                            cname = sym[len("_OBJC_CLASS_$_"):]
+                            is_external = True
+                if not cname:
+                    cname = ptr_to_name.get(self._decode_ptr(cls_ref))
                 if not cname:
                     continue
-                if inst_ptr:
-                    cat_inst.setdefault(cname, set()).update(self._read_method_list(inst_ptr))
-                if cls_ptr:
-                    cat_cls.setdefault(cname, set()).update(self._read_method_list(cls_ptr))
+                im = self._read_method_list(inst_ptr) if inst_ptr else set()
+                cm = self._read_method_list(cls_ptr) if cls_ptr else set()
+                if is_external:
+                    ei, ec = self.external_cats.setdefault(cname, (set(), set()))
+                    ei.update(im)
+                    ec.update(cm)
+                else:
+                    if im:
+                        cat_inst.setdefault(cname, set()).update(im)
+                    if cm:
+                        cat_cls.setdefault(cname, set()).update(cm)
 
         for name, inst_methods, cls_methods, super_addr in raw_classes:
             inst_methods.update(cat_inst.get(name, ()))
@@ -376,6 +442,7 @@ class MachOObjC:
 
 def load_ipa_objc_index(path: str):
     classes = {}  # name -> (inst_methods, cls_methods, super_name)
+    pending_cats = []
     parsed_bins = 0
     if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as z:
@@ -402,6 +469,8 @@ def load_ipa_objc_index(path: str):
                                 classes[cname] = (ei, ec, sup)
                         else:
                             classes[cname] = (set(im), set(cm), sup)
+                    if m.external_cats:
+                        pending_cats.append(m.external_cats)
     else:
         with open(path, "rb") as f:
             raw = f.read()
@@ -409,6 +478,15 @@ def load_ipa_objc_index(path: str):
         if m.valid:
             parsed_bins = 1
             classes = m.classes
+            if m.external_cats:
+                pending_cats.append(m.external_cats)
+    for ext_cats in pending_cats:
+        for cname, (im, cm) in ext_cats.items():
+            if cname in classes:
+                classes[cname][0].update(im)
+                classes[cname][1].update(cm)
+            else:
+                classes[cname] = (set(im), set(cm), None)
     return classes, parsed_bins
 
 

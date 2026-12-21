@@ -25,13 +25,16 @@ done
 echo "=== 1. test_sysctl.py ==="
 python3 "$SCRIPT_DIR/test_sysctl.py"
 
+echo "=== 2. test_settings.py ==="
+python3 "$SCRIPT_DIR/test_settings.py"
+
 if [ -n "$IPA_PATH" ]; then
-    echo "=== 2. check_hooks.py ($IPA_PATH) ==="
+    echo "=== 3. check_hooks.py ($IPA_PATH) ==="
     python3 "$SCRIPT_DIR/check_hooks.py" "$IPA_PATH"
 fi
 
 if [ "$BUILD_RUNTIME" -eq 1 ]; then
-    echo "=== 3. Build runtime_checks (arm64) ==="
+    echo "=== 4. Build runtime_checks (arm64) ==="
     THEOS_DIR="${THEOS:-$HOME/theos}"
     TOOLCHAIN="$THEOS_DIR/toolchain/linux/iphone/bin"
     if [ ! -d "$TOOLCHAIN" ]; then
