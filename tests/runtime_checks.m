@@ -834,6 +834,39 @@ static int checkChatLock(id settings) {
     settleMainQueue();
     CHECK(requests == reqBeforeNil && pendingChat.view.subviews.count == 0);
 
+    // Pushed screens above an unlocked chat (contact info / media gallery) must be covered on resign/background,
+    // and the navigation bar must be non-interactive while locked.
+    deferUnlock = NO;
+    WAChatViewController *navChat = [WAChatViewController new];
+    navChat.chatSession = [NSObject new];
+    UINavigationController *chatNav = [[UINavigationController alloc] initWithRootViewController:navChat];
+    UIViewController *contactInfoVC = [UIViewController new];
+    UIWindow *navWindow = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 320, 480)];
+    navWindow.rootViewController = chatNav;
+    [navWindow addSubview:chatNav.view];
+    [navChat loadViewIfNeeded];
+    [navChat viewWillAppear:NO];
+    settleMainQueue();
+    CHECK([navChat.view viewWithTag:888777] == nil && chatNav.navigationBar.userInteractionEnabled);
+    [chatNav pushViewController:contactInfoVC animated:NO];
+    [contactInfoVC loadViewIfNeeded];
+    [navChat viewDidDisappear:NO];
+    [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationWillResignActiveNotification object:nil];
+    settleMainQueue();
+    CHECK([contactInfoVC.view viewWithTag:888777] != nil);
+    NSUInteger reqBeforeNavActive = requests;
+    [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationDidBecomeActiveNotification object:nil];
+    settleMainQueue();
+    CHECK(requests == reqBeforeNavActive && [contactInfoVC.view viewWithTag:888777] == nil);
+    [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationDidEnterBackgroundNotification object:nil];
+    settleMainQueue();
+    CHECK([contactInfoVC.view viewWithTag:888777] != nil && !chatNav.navigationBar.userInteractionEnabled);
+    [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationDidBecomeActiveNotification object:nil];
+    settleMainQueue();
+    CHECK(requests == reqBeforeNavActive + 1 && [contactInfoVC.view viewWithTag:888777] == nil && chatNav.navigationBar.userInteractionEnabled);
+    [chatNav.view removeFromSuperview];
+    navWindow.rootViewController = nil;
+
     // Turning off Chat Lock must still work if the device passcode was later removed.
     available = NO;
     policyError = [NSError errorWithDomain:LAErrorDomain code:LAErrorPasscodeNotSet userInfo:nil];
@@ -843,7 +876,7 @@ static int checkChatLock(id settings) {
     policyError = nil;
 
     [UIView setAnimationsEnabled:YES];
-    puts("PASS Chat Lock relocks on chat change and rejects stale authentication replies");
+    puts("PASS Chat Lock covers pushed screens, disables nav bar while locked and rejects stale authentication replies");
     return 0;
 }
 
@@ -1622,7 +1655,15 @@ static int checkFullFeatures(void) {
     nfdBanner.config = nfdCfg;
     [win addSubview:nfdBanner];
     CHECK(nfdBanner.hidden);
-    puts("PASS banner scan survives NSProxy and scalar -config getters while hiding composed and decomposed OS update banners");
+    // Word-boundary check: "studios" + "latest version" must NOT be mistaken for an iOS warning.
+    WATestBannerConfig *fpCfg = [WATestBannerConfig new];
+    fpCfg.title = @"Photo studios";
+    fpCfg.body = @"Check out the latest version of our app.";
+    WATestBannerView *fpBanner = [[WATestBannerView alloc] initWithFrame:CGRectMake(0, 0, 320, 60)];
+    fpBanner.config = fpCfg;
+    [win addSubview:fpBanner];
+    CHECK(!fpBanner.hidden);
+    puts("PASS banner scan survives NSProxy/scalar -config, respects iOS word boundaries and hides composed/decomposed warnings");
 
     [settings setValue:@1 forKey:@"archivedChatsPosition"];
     WAChatListViewController *chatList = [WAChatListViewController new];

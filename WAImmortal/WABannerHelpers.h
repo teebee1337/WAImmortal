@@ -30,6 +30,27 @@ static inline BOOL waimmortal_containsLiteralCI(NSString *haystack, NSString *ne
     return [haystack rangeOfString:needle options:(NSCaseInsensitiveSearch | NSLiteralSearch)].location != NSNotFound;
 }
 
+static BOOL waimmortal_containsWordCI(NSString *haystack, NSString *word) {
+    NSUInteger len = haystack.length;
+    NSUInteger wordLen = word.length;
+    if (!len || !wordLen || len < wordLen) return NO;
+    NSCharacterSet *alnum = [NSCharacterSet alphanumericCharacterSet];
+    NSRange searchRange = NSMakeRange(0, len);
+    while (searchRange.location < len) {
+        NSRange found = [haystack rangeOfString:word
+                                        options:(NSCaseInsensitiveSearch | NSLiteralSearch)
+                                          range:searchRange];
+        if (found.location == NSNotFound) return NO;
+        BOOL leftOK = (found.location == 0) || ![alnum characterIsMember:[haystack characterAtIndex:found.location - 1]];
+        NSUInteger after = NSMaxRange(found);
+        BOOL rightOK = (after >= len) || ![alnum characterIsMember:[haystack characterAtIndex:after]];
+        if (leftOK && rightOK) return YES;
+        searchRange.location = found.location + 1;
+        searchRange.length = len - searchRange.location;
+    }
+    return NO;
+}
+
 static NSCache<NSString *, NSNumber *> *waimmortal_osWarningTextCache(void) {
     static NSCache<NSString *, NSNumber *> *cache = nil;
     static dispatch_once_t onceToken;
@@ -103,7 +124,7 @@ static BOOL waimmortal_textIsOSUpdateWarningUncached(NSString *rawText) {
         waimmortal_containsLiteralCI(text, @"Pengaturan > Umum > Pembaruan Perangkat Lunak")) {
         return YES;
     }
-    BOOL mentionsOS = (waimmortal_containsLiteralCI(text, @"iOS") ||
+    BOOL mentionsOS = (waimmortal_containsWordCI(text, @"iOS") ||
                        waimmortal_containsLiteralCI(text, @"operating system") ||
                        waimmortal_containsLiteralCI(text, @"phone's software") ||
                        waimmortal_containsLiteralCI(text, @"device's software") ||

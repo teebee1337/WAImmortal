@@ -3106,7 +3106,7 @@ static NSString *waimmortal_imageUTIForData(NSData *data) {
     return nil;
 }
 
-static void waimmortal_finishPhotosSave(BOOL success, NSString *tempPath) {
+static void waimmortal_finishPhotosSaveWithPreviewFlag(BOOL success, NSString *tempPath, BOOL isPreviewFallback) {
     if (tempPath) {
         [[NSFileManager defaultManager] removeItemAtPath:tempPath error:nil];
     }
@@ -3115,7 +3115,11 @@ static void waimmortal_finishPhotosSave(BOOL success, NSString *tempPath) {
         [gen notificationOccurred:success ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeError];
     });
     if (success) {
-        waimmortal_showToastKind(@"Saved to Photos", WAIToastKindSuccess);
+        if (isPreviewFallback) {
+            waimmortal_showToastKind(@"Saved preview image (original file unavailable)", WAIToastKindInfo);
+        } else {
+            waimmortal_showToastKind(@"Saved to Photos", WAIToastKindSuccess);
+        }
         return;
     }
     PHAuthorizationStatus auth;
@@ -3129,6 +3133,10 @@ static void waimmortal_finishPhotosSave(BOOL success, NSString *tempPath) {
     } else {
         waimmortal_showToastKind(@"Couldn't save to Photos", WAIToastKindError);
     }
+}
+
+static void waimmortal_finishPhotosSave(BOOL success, NSString *tempPath) {
+    waimmortal_finishPhotosSaveWithPreviewFlag(success, tempPath, NO);
 }
 
 // Saves the original file when Photos understands it (keeps full quality + metadata), else re-encodes.
@@ -3676,7 +3684,7 @@ static void waimmortal_saveViewOnceFromController(UIViewController *vc, id rawMs
             [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
                 [PHAssetChangeRequest creationRequestForAssetFromImage:rendered];
             } completionHandler:^(BOOL ok, NSError * _Nullable err) {
-                waimmortal_finishPhotosSave(ok, nil);
+                waimmortal_finishPhotosSaveWithPreviewFlag(ok, nil, YES);
             }];
             return;
         }
@@ -4365,20 +4373,72 @@ static void waimmortal_authenticateChat(UIViewController *vc);
 @end
 
 static char kWAChatLockTapTargetKey;
+static char kWAChatDisabledNavBarKey;
+static char kWAChatExtraOverlaysKey;
 
-// The composer bar is the chat's inputAccessoryView, which lives in the keyboard window above our overlay.
-static void waimmortal_setChatAccessoryHidden(UIViewController *vc, BOOL hidden) {
-    UIView *acc = nil;
-    @try { acc = vc.inputAccessoryView; } @catch (NSException *e) {}
-    if (hidden) {
-        if (acc && !acc.hidden) {
-            acc.hidden = YES;
-            objc_setAssociatedObject(vc, &kWAChatHidAccessoryKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+// Collect views pushed or presented above a chat so locking/backgrounding covers contact info and media galleries too.
+static NSArray<UIView *> *waimmortal_extraLockHostsForChat(UIViewController *vc) {
+    if (!vc) return @[];
+    NSMutableArray<UIView *> *hosts = [NSMutableArray array];
+    UINavigationController *nav = vc.navigationController;
+    if (nav) {
+        NSArray<UIViewController *> *stack = nav.viewControllers;
+        NSUInteger idx = [stack indexOfObjectIdenticalTo:vc];
+        if (idx != NSNotFound && idx + 1 < stack.count) {
+            for (NSUInteger i = idx + 1; i < stack.count; i++) {
+                UIView *pushedView = stack[i].viewIfLoaded;
+                if (pushedView && pushedView.window) [hosts addObject:pushedView];
+            }
+            UIView *topView = nav.topViewController.viewIfLoaded;
+            if (topView && ![hosts containsObject:topView] && nav.topViewController != vc) {
+                [hosts addObject:topView];
+            }
         }
-    } else if ([objc_getAssociatedObject(vc, &kWAChatHidAccessoryKey) boolValue]) {
-        objc_setAssociatedObject(vc, &kWAChatHidAccessoryKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        acc.hidden = NO;
+        if (idx != NSNotFound) {
+            UIViewController *presented = nav.presentedViewController;
+            while (presented && !presented.isBeingDismissed) {
+                UIView *pv = presented.viewIfLoaded;
+                if (pv && ![hosts containsObject:pv]) [hosts addObject:pv];
+                presented = presented.presentedViewController;
+            }
+        }
     }
+    UIViewController *presented = vc.presentedViewController;
+    while (presented && !presented.isBeingDismissed) {
+        UIView *pv = presented.viewIfLoaded;
+        if (pv && ![hosts containsObject:pv]) [hosts addObject:pv];
+        presented = presented.presentedViewController;
+    }
+    return hosts;
+}
+
+static BOOL waimmortal_isChatActiveInHierarchy(UIViewController *vc, UIScene *scene) {
+    if (!vc) return NO;
+    UIWindow *chatWindow = vc.viewIfLoaded.window;
+    if (chatWindow && [waimmortal_visibleChatVCs() containsObject:vc]) {
+        return !scene || chatWindow.windowScene == scene;
+    }
+    UINavigationController *nav = vc.navigationController;
+    if (nav) {
+        NSUInteger idx = [nav.viewControllers indexOfObjectIdenticalTo:vc];
+        if (idx != NSNotFound && idx + 1 < nav.viewControllers.count) {
+            UIWindow *navWin = nav.viewIfLoaded.window;
+            if (navWin) return !scene || navWin.windowScene == scene;
+        }
+        if (idx != NSNotFound) {
+            UIViewController *navPresented = nav.presentedViewController;
+            if (navPresented && !navPresented.isBeingDismissed) {
+                UIWindow *npWin = navPresented.viewIfLoaded.window;
+                if (npWin) return !scene || npWin.windowScene == scene;
+            }
+        }
+    }
+    UIViewController *presented = vc.presentedViewController;
+    if (presented && !presented.isBeingDismissed) {
+        UIWindow *pWin = presented.viewIfLoaded.window;
+        if (pWin) return !scene || pWin.windowScene == scene;
+    }
+    return NO;
 }
 
 static NSString *gWAICachedBiometryName = nil;
@@ -4390,28 +4450,10 @@ static NSString *waimmortal_cachedBiometryName(void) {
     return gWAICachedBiometryName;
 }
 
-static void waimmortal_showChatLockOverlayWithMode(UIViewController *vc, BOOL transientCover) {
-    UIView *root = vc.viewIfLoaded;
-    if (!root) return;
-    if (!transientCover) {
-        // Close the keyboard so typed drafts aren't visible while locked
-        UIResponder *fr = waimmortal_currentFirstResponder();
-        if (fr && fr != vc && [fr conformsToProtocol:@protocol(UITextInput)]) {
-            [fr resignFirstResponder];
-        }
-    }
-    waimmortal_setChatAccessoryHidden(vc, YES);
-
-    UIView *existing = [root viewWithTag:kWAIChatLockOverlayTag];
-    if (existing) {
-        existing.alpha = 1.0;
-        [root bringSubviewToFront:existing];
-        return;
-    }
-
+static UIView *waimmortal_makeChatLockOverlayView(UIViewController *chatVC, CGRect bounds) {
     // Use a near-opaque dark backing beneath the blur so app-switcher snapshots never leak chat content
     // even when iOS skips rendering backdrop blur passes during snapshotting.
-    UIView *overlay = [[UIView alloc] initWithFrame:root.bounds];
+    UIView *overlay = [[UIView alloc] initWithFrame:bounds];
     overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     overlay.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.95];
     overlay.accessibilityViewIsModal = YES;
@@ -4439,20 +4481,89 @@ static void waimmortal_showChatLockOverlayWithMode(UIViewController *vc, BOOL tr
     [blurView.contentView addSubview:lbl];
 
     WAImmortalChatLockTapTarget *target = [[WAImmortalChatLockTapTarget alloc] init];
-    target.chatVC = vc;
+    target.chatVC = chatVC;
     objc_setAssociatedObject(overlay, &kWAChatLockTapTargetKey, target, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [overlay addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:target action:@selector(handleTap:)]];
+    return overlay;
+}
 
-    [root addSubview:overlay];
+static void waimmortal_setChatNavBarDisabled(UIViewController *vc, BOOL disabled) {
+    UINavigationBar *navBar = vc.navigationController.navigationBar;
+    if (disabled) {
+        if (navBar && navBar.userInteractionEnabled) {
+            navBar.userInteractionEnabled = NO;
+            objc_setAssociatedObject(vc, &kWAChatDisabledNavBarKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    } else if ([objc_getAssociatedObject(vc, &kWAChatDisabledNavBarKey) boolValue]) {
+        objc_setAssociatedObject(vc, &kWAChatDisabledNavBarKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        navBar.userInteractionEnabled = YES;
+    }
+}
+
+static void waimmortal_attachOverlayToHost(UIView *host, UIViewController *chatVC, NSHashTable<UIView *> *tracked) {
+    if (!host) return;
+    UIView *existing = [host viewWithTag:kWAIChatLockOverlayTag];
+    if (existing) {
+        existing.alpha = 1.0;
+        [host bringSubviewToFront:existing];
+        if (tracked) [tracked addObject:host];
+        return;
+    }
+    UIView *overlay = waimmortal_makeChatLockOverlayView(chatVC, host.bounds);
+    [host addSubview:overlay];
+    if (tracked) [tracked addObject:host];
+}
+
+// The composer bar is the chat's inputAccessoryView, which lives in the keyboard window above our overlay.
+static void waimmortal_setChatAccessoryHidden(UIViewController *vc, BOOL hidden) {
+    UIView *acc = nil;
+    @try { acc = vc.inputAccessoryView; } @catch (NSException *e) {}
+    if (hidden) {
+        if (acc && !acc.hidden) {
+            acc.hidden = YES;
+            objc_setAssociatedObject(vc, &kWAChatHidAccessoryKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    } else if ([objc_getAssociatedObject(vc, &kWAChatHidAccessoryKey) boolValue]) {
+        objc_setAssociatedObject(vc, &kWAChatHidAccessoryKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        acc.hidden = NO;
+    }
+}
+
+static void waimmortal_showChatLockOverlayWithMode(UIViewController *vc, BOOL transientCover) {
+    UIView *root = vc.viewIfLoaded;
+    if (!transientCover) {
+        // Close the keyboard so typed drafts aren't visible while locked
+        UIResponder *fr = waimmortal_currentFirstResponder();
+        if (fr && fr != vc && [fr conformsToProtocol:@protocol(UITextInput)]) {
+            [fr resignFirstResponder];
+        }
+        waimmortal_setChatNavBarDisabled(vc, YES);
+    }
+    waimmortal_setChatAccessoryHidden(vc, YES);
+
+    if (root) {
+        waimmortal_attachOverlayToHost(root, vc, nil);
+    }
+
+    NSArray<UIView *> *extras = waimmortal_extraLockHostsForChat(vc);
+    if (extras.count > 0) {
+        NSHashTable<UIView *> *tracked = objc_getAssociatedObject(vc, &kWAChatExtraOverlaysKey);
+        if (!tracked) {
+            tracked = [NSHashTable weakObjectsHashTable];
+            objc_setAssociatedObject(vc, &kWAChatExtraOverlaysKey, tracked, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        for (UIView *host in extras) {
+            waimmortal_attachOverlayToHost(host, vc, tracked);
+        }
+    }
 }
 
 static void waimmortal_showChatLockOverlay(UIViewController *vc) {
     waimmortal_showChatLockOverlayWithMode(vc, NO);
 }
 
-static void waimmortal_removeChatLockOverlay(UIViewController *vc, BOOL animated) {
-    UIView *v = [vc.viewIfLoaded viewWithTag:kWAIChatLockOverlayTag];
-    waimmortal_setChatAccessoryHidden(vc, NO);
+static void waimmortal_removeOverlayFromHost(UIView *host, BOOL animated) {
+    UIView *v = [host viewWithTag:kWAIChatLockOverlayTag];
     if (!v) return;
     v.tag = 0;
     if (animated) {
@@ -4462,11 +4573,42 @@ static void waimmortal_removeChatLockOverlay(UIViewController *vc, BOOL animated
     }
 }
 
+static void waimmortal_removeChatLockOverlay(UIViewController *vc, BOOL animated) {
+    waimmortal_setChatAccessoryHidden(vc, NO);
+    waimmortal_setChatNavBarDisabled(vc, NO);
+    waimmortal_removeOverlayFromHost(vc.viewIfLoaded, animated);
+    NSHashTable<UIView *> *tracked = objc_getAssociatedObject(vc, &kWAChatExtraOverlaysKey);
+    if (tracked) {
+        for (UIView *host in tracked.allObjects) {
+            waimmortal_removeOverlayFromHost(host, animated);
+        }
+        [tracked removeAllObjects];
+    }
+    for (UIView *host in waimmortal_extraLockHostsForChat(vc)) {
+        waimmortal_removeOverlayFromHost(host, animated);
+    }
+}
+
 static void waimmortal_leaveLockedChat(UIViewController *vc) {
-    if (vc.navigationController && vc.navigationController.viewControllers.count > 1 &&
-        vc.navigationController.topViewController == vc) {
-        [vc.navigationController popViewControllerAnimated:YES];
-    } else if (vc.presentingViewController) {
+    waimmortal_setChatNavBarDisabled(vc, NO);
+    if (vc.presentedViewController && !vc.presentedViewController.isBeingDismissed) {
+        [vc dismissViewControllerAnimated:NO completion:nil];
+    }
+    if (vc.navigationController) {
+        NSArray<UIViewController *> *stack = vc.navigationController.viewControllers;
+        NSUInteger idx = [stack indexOfObjectIdenticalTo:vc];
+        if (idx != NSNotFound) {
+            UIViewController *navPresented = vc.navigationController.presentedViewController;
+            if (navPresented && !navPresented.isBeingDismissed) {
+                [vc.navigationController dismissViewControllerAnimated:NO completion:nil];
+            }
+        }
+        if (idx != NSNotFound && idx > 0) {
+            [vc.navigationController popToViewController:stack[idx - 1] animated:YES];
+            return;
+        }
+    }
+    if (vc.presentingViewController) {
         [vc dismissViewControllerAnimated:YES completion:nil];
     }
     // Otherwise (e.g. iPad split view root) the overlay stays up and can be tapped to retry.
@@ -4478,7 +4620,9 @@ static void waimmortal_authenticateChat(UIViewController *vc) {
         return;
     }
     waimmortal_showChatLockOverlay(vc);
-    UIWindowScene *scene = vc.viewIfLoaded.window.windowScene;
+    UIWindowScene *scene = vc.viewIfLoaded.window.windowScene ?:
+                           vc.navigationController.viewIfLoaded.window.windowScene ?:
+                           vc.presentedViewController.viewIfLoaded.window.windowScene;
     if (scene ? scene.activationState != UISceneActivationStateForegroundActive :
                 [UIApplication sharedApplication].applicationState != UIApplicationStateActive) return;
     if (objc_getAssociatedObject(vc, &kWAChatAuthContextKey)) return;
@@ -4608,22 +4752,23 @@ static void waimmortal_chatLockDidEnterBackground(UIScene *scene) {
     if (![WAImmortalSettings sharedSettings].lockAllChats) return;
     NSString *sceneIdentifier = scene.session.persistentIdentifier;
     for (UIViewController *vc in waimmortal_trackedChatVCs().allObjects) {
-        UIWindow *window = vc.viewIfLoaded.window;
+        UIWindow *window = vc.viewIfLoaded.window ?: vc.navigationController.viewIfLoaded.window;
         if (scene) {
             NSString *chatSceneIdentifier = window ? window.windowScene.session.persistentIdentifier :
                                               objc_getAssociatedObject(vc, &kWAChatSceneIdentifierKey);
             if (chatSceneIdentifier != sceneIdentifier && ![chatSceneIdentifier isEqualToString:sceneIdentifier]) continue;
         }
         waimmortal_invalidateChatApproval(vc);
-        if (window && [waimmortal_visibleChatVCs() containsObject:vc]) waimmortal_showChatLockOverlay(vc);
+        if (waimmortal_isChatActiveInHierarchy(vc, scene)) {
+            waimmortal_showChatLockOverlay(vc);
+        }
     }
 }
 
 static void waimmortal_chatLockWillResignActive(UIScene *scene) {
     if (![WAImmortalSettings sharedSettings].lockAllChats) return;
-    for (UIViewController *vc in waimmortal_visibleChatVCs().allObjects) {
-        UIWindow *window = vc.viewIfLoaded.window;
-        if (window && (!scene || window.windowScene == scene)) {
+    for (UIViewController *vc in waimmortal_trackedChatVCs().allObjects) {
+        if (waimmortal_isChatActiveInHierarchy(vc, scene)) {
             // Cover visually for app-switcher previews without invalidating auth (Face ID also resigns active).
             waimmortal_showChatLockOverlayWithMode(vc, YES);
         }
@@ -4632,9 +4777,8 @@ static void waimmortal_chatLockWillResignActive(UIScene *scene) {
 
 static void waimmortal_chatLockDidBecomeActive(UIScene *scene) {
     if (![WAImmortalSettings sharedSettings].lockAllChats) return;
-    for (UIViewController *vc in waimmortal_visibleChatVCs().allObjects) {
-        UIWindow *window = vc.viewIfLoaded.window;
-        if (!window || (scene && window.windowScene != scene)) continue;
+    for (UIViewController *vc in waimmortal_trackedChatVCs().allObjects) {
+        if (!waimmortal_isChatActiveInHierarchy(vc, scene)) continue;
         if (waimmortal_chatNeedsUnlock(vc)) {
             waimmortal_authenticateChat(vc);
         } else {
