@@ -916,7 +916,10 @@ static void waimmortal_installCoreRuntimeHooks(const char *logTag) {
     if (inlineHook) {
         waimmortal_safelyHookSymbol("WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion, inlineHook, logTag);
         waimmortal_safelyHookSymbol("WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("WABuildHTTPUserAgentString", (void *)&_new_WABuildHTTPUserAgentString, (void **)&_orig_WABuildHTTPUserAgentString, inlineHook, logTag);
         waimmortal_safelyHookSymbol("METAOSGetVersionString", (void *)&_new_METAOSGetVersionString, (void **)&_orig_METAOSGetVersionString, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("WADeferredCheckMethodExistsInClass", (void *)&_new_WADeferredCheckMethodExistsInClass, NULL, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("WAGetIsDeviceJailbroken", (void *)&_new_ReturnNO, NULL, inlineHook, logTag);
         waimmortal_safelyHookSymbol("WADeferredCheckMethodExistsInClassFastCheck", (void *)&_new_ReturnNO, NULL, inlineHook, logTag);
         waimmortal_safelyHookSymbol("METADeviceAppearsJailbroken", (void *)&_new_ReturnNO, NULL, inlineHook, logTag);
         waimmortal_safelyHookSymbol("WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, (void **)&_orig_WADeprecatedPlatformCutOffDate, inlineHook, logTag);

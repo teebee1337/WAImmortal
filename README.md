@@ -69,6 +69,8 @@ make package FINALPACKAGE=1 ROOTFUL=1
 
 # Standalone TrollStore / jailed dylibs (outputs build/WAImmortal.dylib universal + build/WAImmortal_arm64.dylib thin arm64):
 ./build_standalone.sh
+# Build and verify all 4 .debs + 2 universal TrollStore dylibs in one pass:
+./scripts/build_release.sh
 ```
 
 On the [Releases](https://github.com/teebee1337/WAImmortal/releases) page, the universal `build/WAImmortal.dylib` and `build/WAImmortalLite.dylib` outputs are published as `WAImmortal_TrollStore.dylib` and `WAImmortalLite_TrollStore.dylib`.
@@ -87,10 +89,10 @@ Swap in `WAImmortalLite_TrollStore.dylib` for the Lite edition, then install the
 
 ## Testing
 
-Run the host-side `sysctl` unit tests, optional offline hook check against a decrypted WhatsApp IPA, and compile the on-device runtime test harness with `tests/run.sh`:
+Run the host-side `sysctl`, settings descriptor and control packaging checks, optional offline hook check against a decrypted WhatsApp IPA and compile the on-device runtime test harness with `tests/run.sh`:
 
 ```bash
-# Host sysctl checks only:
+# Host checks (sysctl, settings descriptors and control packaging):
 ./tests/run.sh
 
 # Include offline ObjC class/selector checks against a decrypted IPA or Mach-O:

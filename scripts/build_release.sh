@@ -1,0 +1,193 @@
+#!/bin/bash
+# Build and verify all WAImmortal Full & Lite release packages (.debs + TrollStore dylibs).
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+THEOS_DIR="${THEOS:-$HOME/theos}"
+export THEOS="$THEOS_DIR"
+
+TOOLCHAIN="$THEOS_DIR/toolchain/linux/iphone/bin"
+if [ ! -d "$TOOLCHAIN" ]; then
+    TOOLCHAIN="$(dirname "$(ls "$THEOS_DIR"/toolchain/*/iphone/bin/clang 2>/dev/null | head -n 1)")"
+fi
+OTOOL="$TOOLCHAIN/otool"
+LIPO="$TOOLCHAIN/lipo"
+
+VERSION="$(sed -n 's/^#define WAIMMORTAL_VERSION "\([^"]*\)".*/\1/p' "$REPO_ROOT/WAImmortal/WAImmortalShared.h" | tr -d '\r')"
+if [ -z "$VERSION" ]; then
+    echo "ERROR: could not read WAIMMORTAL_VERSION from WAImmortal/WAImmortalShared.h" >&2
+    exit 1
+fi
+
+OUT_DIR="$REPO_ROOT/packages/v$VERSION"
+STAGE_IPA_DIR=""
+SKIP_TESTS=0
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --out)
+            OUT_DIR="$2"
+            shift 2
+            ;;
+        --stage-ipa-inputs)
+            STAGE_IPA_DIR="$2"
+            shift 2
+            ;;
+        --skip-tests)
+            SKIP_TESTS=1
+            shift
+            ;;
+        -h|--help)
+            echo "Usage: ./scripts/build_release.sh [--out DIR] [--stage-ipa-inputs DIR] [--skip-tests]"
+            exit 0
+            ;;
+        *)
+            echo "Unknown argument: $1" >&2
+            exit 1
+            ;;
+    esac
+done
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+if [ "$SKIP_TESTS" -eq 0 ]; then
+    echo "=== 1. Host checks ==="
+    bash "$REPO_ROOT/tests/run.sh"
+fi
+
+echo "=== 2. Preparing clean build copy (v$VERSION) ==="
+cp -r "$REPO_ROOT/WAImmortal" "$TMP_DIR/WAImmortal"
+cp -r "$REPO_ROOT/WAImmortal_Lite" "$TMP_DIR/WAImmortal_Lite"
+rm -rf "$TMP_DIR/WAImmortal/.theos" "$TMP_DIR/WAImmortal/packages" "$TMP_DIR/WAImmortal/build" \
+       "$TMP_DIR/WAImmortal_Lite/.theos" "$TMP_DIR/WAImmortal_Lite/packages" "$TMP_DIR/WAImmortal_Lite/build"
+find "$TMP_DIR" -maxdepth 3 -type f \( -name '*.h' -o -name '*.m' -o -name '*.x' -o -name '*.sh' -o -name 'Makefile' -o -name 'control' -o -name '*.plist' \) -exec sed -i 's/\r$//' {} +
+chmod +x "$TMP_DIR/WAImmortal/build_standalone.sh" "$TMP_DIR/WAImmortal_Lite/build_standalone.sh"
+
+mkdir -p "$OUT_DIR"
+
+echo "=== 3. Building 4 .deb packages ==="
+(cd "$TMP_DIR/WAImmortal" && make clean && make package FINALPACKAGE=1)
+(cd "$TMP_DIR/WAImmortal" && make clean && make package FINALPACKAGE=1 ROOTFUL=1)
+(cd "$TMP_DIR/WAImmortal_Lite" && make clean && make package FINALPACKAGE=1)
+(cd "$TMP_DIR/WAImmortal_Lite" && make clean && make package FINALPACKAGE=1 ROOTFUL=1)
+
+FULL_RL="$TMP_DIR/WAImmortal/packages/com.turkbro.waimmortal_${VERSION}_iphoneos-arm64.deb"
+FULL_RF="$TMP_DIR/WAImmortal/packages/com.turkbro.waimmortal_${VERSION}_iphoneos-arm.deb"
+LITE_RL="$TMP_DIR/WAImmortal_Lite/packages/com.turkbro.waimmortal.lite_${VERSION}_iphoneos-arm64.deb"
+LITE_RF="$TMP_DIR/WAImmortal_Lite/packages/com.turkbro.waimmortal.lite_${VERSION}_iphoneos-arm.deb"
+
+for f in "$FULL_RL" "$FULL_RF" "$LITE_RL" "$LITE_RF"; do
+    test -f "$f"
+    cp -f "$f" "$OUT_DIR/"
+done
+
+echo "=== 4. Building standalone TrollStore dylibs ==="
+(cd "$TMP_DIR/WAImmortal" && ./build_standalone.sh)
+(cd "$TMP_DIR/WAImmortal_Lite" && ./build_standalone.sh)
+
+cp -f "$TMP_DIR/WAImmortal/build/WAImmortal.dylib" "$OUT_DIR/WAImmortal_TrollStore.dylib"
+cp -f "$TMP_DIR/WAImmortal_Lite/build/WAImmortalLite.dylib" "$OUT_DIR/WAImmortalLite_TrollStore.dylib"
+
+if [ -n "$STAGE_IPA_DIR" ]; then
+    mkdir -p "$STAGE_IPA_DIR"
+    cp -f "$TMP_DIR/WAImmortal/build/WAImmortal_arm64.dylib" "$STAGE_IPA_DIR/WAImmortal_arm64.dylib"
+    cp -f "$TMP_DIR/WAImmortal_Lite/build/WAImmortalLite_arm64.dylib" "$STAGE_IPA_DIR/WAImmortalLite_arm64.dylib"
+fi
+
+verify_deb() {
+    local deb="$1"
+    local expected_pkg="$2"
+    local expected_peer="$3"
+    local expected_arch="$4"
+    local expected_dylib="$5"
+    local expected_scheme="$6" # rootless or rootful
+
+    echo "Verifying $(basename "$deb")..."
+    local info contents
+    info="$(dpkg-deb -I "$deb")"
+    contents="$(dpkg-deb -c "$deb")"
+
+    echo "$info" | grep -q "^ Package: ${expected_pkg}$" || { echo "FAIL: Package mismatch in $deb" >&2; exit 1; }
+    echo "$info" | grep -q "^ Version: ${VERSION}$" || { echo "FAIL: Version mismatch in $deb" >&2; exit 1; }
+    echo "$info" | grep -q "^ Architecture: ${expected_arch}$" || { echo "FAIL: Architecture mismatch in $deb" >&2; exit 1; }
+    echo "$info" | grep -q "^ Depends: .*mobilesubstrate" || { echo "FAIL: Depends missing mobilesubstrate in $deb" >&2; exit 1; }
+    if echo "$info" | grep -qi "^ Depends: .*ellekit"; then
+        echo "FAIL: Depends must not reference ellekit in $deb" >&2
+        exit 1
+    fi
+    echo "$info" | grep -q "^ Conflicts: ${expected_peer}$" || { echo "FAIL: Conflicts mismatch in $deb" >&2; exit 1; }
+    echo "$info" | grep -q "^ Replaces: ${expected_peer}$" || { echo "FAIL: Replaces mismatch in $deb" >&2; exit 1; }
+
+    local prefix expected_minos
+    if [ "$expected_scheme" = "rootless" ]; then
+        prefix="var/jb/Library/MobileSubstrate/DynamicLibraries"
+        expected_minos="15.0"
+    else
+        prefix="Library/MobileSubstrate/DynamicLibraries"
+        expected_minos="14.0"
+        if echo "$contents" | grep -q "var/jb"; then
+            echo "FAIL: rootful package contains var/jb path: $deb" >&2
+            exit 1
+        fi
+    fi
+
+    echo "$contents" | grep -qE "(^|[[:space:]]|\./)${prefix}/${expected_dylib}\.dylib$" || { echo "FAIL: missing dylib path in $deb" >&2; exit 1; }
+    echo "$contents" | grep -qE "(^|[[:space:]]|\./)${prefix}/${expected_dylib}\.plist$" || { echo "FAIL: missing plist path in $deb" >&2; exit 1; }
+
+    local extract_dir="$TMP_DIR/verify_$(basename "$deb" .deb)"
+    mkdir -p "$extract_dir"
+    dpkg-deb -x "$deb" "$extract_dir"
+    local dylib_path="$extract_dir/${prefix}/${expected_dylib}.dylib"
+    test -f "$dylib_path"
+
+    local lipo_out otool_l otool_load
+    lipo_out="$("$LIPO" -info "$dylib_path")"
+    echo "$lipo_out" | grep -q "arm64" && echo "$lipo_out" | grep -q "arm64e" || { echo "FAIL: missing arm64/arm64e slices in $deb ($lipo_out)" >&2; exit 1; }
+
+    otool_l="$("$OTOOL" -L "$dylib_path")"
+    if [ "$expected_scheme" = "rootful" ]; then
+        echo "$otool_l" | grep -q "/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate" || { echo "FAIL: unexpected substrate linkage in rootful $deb" >&2; exit 1; }
+        if echo "$otool_l" | grep -q "/var/jb"; then
+            echo "FAIL: rootful dylib links /var/jb in $deb" >&2
+            exit 1
+        fi
+    fi
+
+    otool_load="$("$OTOOL" -l "$dylib_path")"
+    echo "$otool_load" | grep -q "minos ${expected_minos}" || { echo "FAIL: expected minos ${expected_minos} in $deb" >&2; exit 1; }
+}
+
+verify_standalone() {
+    local dylib="$1"
+    local thin="$2"
+    local expected_name="$3"
+
+    echo "Verifying $(basename "$dylib")..."
+    local lipo_out otool_l thin_out
+    lipo_out="$("$LIPO" -info "$dylib")"
+    echo "$lipo_out" | grep -q "arm64" && echo "$lipo_out" | grep -q "arm64e" || { echo "FAIL: standalone dylib missing arm64/arm64e ($lipo_out)" >&2; exit 1; }
+
+    otool_l="$("$OTOOL" -L "$dylib")"
+    echo "$otool_l" | grep -q "@rpath/${expected_name}" || { echo "FAIL: wrong install_name in $dylib" >&2; exit 1; }
+    if echo "$otool_l" | grep -qiE "CydiaSubstrate|/var/jb"; then
+        echo "FAIL: standalone dylib must not link CydiaSubstrate or /var/jb ($dylib)" >&2
+        exit 1
+    fi
+
+    thin_out="$("$LIPO" -info "$thin")"
+    echo "$thin_out" | grep -q "Non-fat file:.*is architecture: arm64" || { echo "FAIL: thin arm64 dylib check failed ($thin_out)" >&2; exit 1; }
+}
+
+echo "=== 5. Verifying all built artifacts ==="
+verify_deb "$OUT_DIR/com.turkbro.waimmortal_${VERSION}_iphoneos-arm64.deb" "com.turkbro.waimmortal" "com.turkbro.waimmortal.lite" "iphoneos-arm64" "WAImmortal" "rootless"
+verify_deb "$OUT_DIR/com.turkbro.waimmortal_${VERSION}_iphoneos-arm.deb" "com.turkbro.waimmortal" "com.turkbro.waimmortal.lite" "iphoneos-arm" "WAImmortal" "rootful"
+verify_deb "$OUT_DIR/com.turkbro.waimmortal.lite_${VERSION}_iphoneos-arm64.deb" "com.turkbro.waimmortal.lite" "com.turkbro.waimmortal" "iphoneos-arm64" "WAImmortalLite" "rootless"
+verify_deb "$OUT_DIR/com.turkbro.waimmortal.lite_${VERSION}_iphoneos-arm.deb" "com.turkbro.waimmortal.lite" "com.turkbro.waimmortal" "iphoneos-arm" "WAImmortalLite" "rootful"
+verify_standalone "$OUT_DIR/WAImmortal_TrollStore.dylib" "$TMP_DIR/WAImmortal/build/WAImmortal_arm64.dylib" "WAImmortal.dylib"
+verify_standalone "$OUT_DIR/WAImmortalLite_TrollStore.dylib" "$TMP_DIR/WAImmortal_Lite/build/WAImmortalLite_arm64.dylib" "WAImmortalLite.dylib"
+
+echo "=== PASS: All 6 release artifacts verified in $OUT_DIR ==="
+ls -lh "$OUT_DIR"
+sha256sum "$OUT_DIR"/*.deb "$OUT_DIR"/*.dylib

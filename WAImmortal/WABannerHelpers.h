@@ -58,7 +58,12 @@ static BOOL waimmortal_containsWordCI(NSString *haystack, NSString *word) {
 
 static NSString *waimmortal_normalizeBannerText(NSString *rawText) {
     NSString *text = rawText.precomposedStringWithCanonicalMapping ?: rawText;
-    if ([text rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"\u00A0\u2018\u2019\u200E\u200F"]].location != NSNotFound) {
+    static NSCharacterSet *specialChars = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        specialChars = [NSCharacterSet characterSetWithCharactersInString:@"\u00A0\u2018\u2019\u200E\u200F"];
+    });
+    if ([text rangeOfCharacterFromSet:specialChars].location != NSNotFound) {
         NSMutableString *clean = [text mutableCopy];
         [clean replaceOccurrencesOfString:@"\u00A0" withString:@" " options:0 range:NSMakeRange(0, clean.length)];
         [clean replaceOccurrencesOfString:@"\u2019" withString:@"'" options:0 range:NSMakeRange(0, clean.length)];
@@ -330,10 +335,50 @@ static NSCache<NSString *, NSNumber *> *waimmortal_osWarningTextCache(void) {
     return cache;
 }
 
-static BOOL waimmortal_textMatchesAnyCString(NSString *text, const char *const *list, size_t count) {
+static NSArray<NSString *> *waimmortal_buildNSStringArray(const char *const *list, size_t count) {
+    NSMutableArray<NSString *> *arr = [NSMutableArray arrayWithCapacity:count];
     for (size_t i = 0; i < count; i++) {
-        NSString *needle = [NSString stringWithUTF8String:list[i]];
-        if (needle.length && waimmortal_containsLiteralCI(text, needle)) {
+        NSString *s = [NSString stringWithUTF8String:list[i]];
+        if (s.length) [arr addObject:s];
+    }
+    return [arr copy];
+}
+
+static NSArray<NSString *> *waimmortal_allOSWarningPhrases(void) {
+    static NSArray<NSString *> *phrases = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSMutableArray<NSString *> *all = [NSMutableArray array];
+        size_t localeCount = sizeof(kWAI_OSWarningLocales) / sizeof(kWAI_OSWarningLocales[0]);
+        for (size_t i = 0; i < localeCount; i++) {
+            [all addObjectsFromArray:waimmortal_buildNSStringArray(kWAI_OSWarningLocales[i].phrases, kWAI_OSWarningLocales[i].count)];
+        }
+        phrases = [all copy];
+    });
+    return phrases;
+}
+
+static NSArray<NSString *> *waimmortal_osNounPhrases(void) {
+    static NSArray<NSString *> *phrases = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        phrases = waimmortal_buildNSStringArray(kWAI_OSNouns, sizeof(kWAI_OSNouns) / sizeof(kWAI_OSNouns[0]));
+    });
+    return phrases;
+}
+
+static NSArray<NSString *> *waimmortal_updateActionPhrases(void) {
+    static NSArray<NSString *> *phrases = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        phrases = waimmortal_buildNSStringArray(kWAI_UpdateActions, sizeof(kWAI_UpdateActions) / sizeof(kWAI_UpdateActions[0]));
+    });
+    return phrases;
+}
+
+static BOOL waimmortal_textMatchesAnyString(NSString *text, NSArray<NSString *> *list) {
+    for (NSString *needle in list) {
+        if (waimmortal_containsLiteralCI(text, needle)) {
             return YES;
         }
     }
@@ -342,16 +387,12 @@ static BOOL waimmortal_textMatchesAnyCString(NSString *text, const char *const *
 
 static BOOL waimmortal_textIsOSUpdateWarningUncached(NSString *rawText) {
     NSString *text = waimmortal_normalizeBannerText(rawText);
-    size_t localeCount = sizeof(kWAI_OSWarningLocales) / sizeof(kWAI_OSWarningLocales[0]);
-    for (size_t i = 0; i < localeCount; i++) {
-        if (waimmortal_textMatchesAnyCString(text, kWAI_OSWarningLocales[i].phrases, kWAI_OSWarningLocales[i].count)) {
-            return YES;
-        }
+    if (waimmortal_textMatchesAnyString(text, waimmortal_allOSWarningPhrases())) {
+        return YES;
     }
     BOOL mentionsOS = waimmortal_containsWordCI(text, @"iOS") ||
-                      waimmortal_textMatchesAnyCString(text, kWAI_OSNouns, sizeof(kWAI_OSNouns) / sizeof(kWAI_OSNouns[0]));
-    if (mentionsOS &&
-        waimmortal_textMatchesAnyCString(text, kWAI_UpdateActions, sizeof(kWAI_UpdateActions) / sizeof(kWAI_UpdateActions[0]))) {
+                      waimmortal_textMatchesAnyString(text, waimmortal_osNounPhrases());
+    if (mentionsOS && waimmortal_textMatchesAnyString(text, waimmortal_updateActionPhrases())) {
         return YES;
     }
     return NO;
@@ -553,4 +594,31 @@ static void waimmortal_collapseOSUpdateTableHeader(UITableView *tv) {
         // Reassign so UITableView recalculates reserved header height instead of leaving a blank gap.
         tv.tableHeaderView = header;
     }
+}
+
+static BOOL waimmortal_isBlockedExpiryOrDeprecationVCClassName(NSString *className) {
+    if (!className.length) return NO;
+    return [className containsString:@"WAExpired"] ||
+           [className containsString:@"BuildExpired"] ||
+           [className containsString:@"OSDeprecated"] ||
+           [className containsString:@"PlatformDeprecated"] ||
+           [className containsString:@"UnsupportedOS"] ||
+           [className containsString:@"DeviceNotSupported"] ||
+           [className containsString:@"JailbrokenDeviceNotSupported"];
+}
+
+static BOOL waimmortal_shouldBlockPresentedViewController(UIViewController *vc, BOOL hideOSUpdateBanner) {
+    if (!vc) return NO;
+    NSString *className = NSStringFromClass([vc class]);
+    if (waimmortal_isBlockedExpiryOrDeprecationVCClassName(className)) {
+        return YES;
+    }
+    if (hideOSUpdateBanner && [vc isKindOfClass:[UIAlertController class]]) {
+        UIAlertController *alert = (UIAlertController *)vc;
+        NSString *combined = [NSString stringWithFormat:@"%@ %@", alert.title ?: @"", alert.message ?: @""];
+        if (waimmortal_textIsOSUpdateWarning(combined)) {
+            return YES;
+        }
+    }
+    return NO;
 }

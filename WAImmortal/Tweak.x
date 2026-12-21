@@ -1983,27 +1983,9 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
 }
 
 - (void)presentViewController:(UIViewController *)viewControllerToPresent animated:(BOOL)flag completion:(void (^)(void))completion {
-    if (viewControllerToPresent) {
-        NSString *className = NSStringFromClass([viewControllerToPresent class]);
-        if ([className containsString:@"WAExpired"] ||
-            [className containsString:@"BuildExpired"] ||
-            [className containsString:@"OSDeprecated"] ||
-            [className containsString:@"PlatformDeprecated"] ||
-            [className containsString:@"UnsupportedOS"] ||
-            [className containsString:@"DeviceNotSupported"] ||
-            [className containsString:@"JailbrokenDeviceNotSupported"]) {
-            if (completion) completion();
-            return;
-        }
-        if ([WAImmortalSettings sharedSettings].hideOSUpdateBanner &&
-            [viewControllerToPresent isKindOfClass:[UIAlertController class]]) {
-            UIAlertController *alert = (UIAlertController *)viewControllerToPresent;
-            NSString *combined = [NSString stringWithFormat:@"%@ %@", alert.title ?: @"", alert.message ?: @""];
-            if (waimmortal_textIsOSUpdateWarning(combined)) {
-                if (completion) completion();
-                return;
-            }
-        }
+    if (waimmortal_shouldBlockPresentedViewController(viewControllerToPresent, [WAImmortalSettings sharedSettings].hideOSUpdateBanner)) {
+        if (completion) completion();
+        return;
     }
     %orig(viewControllerToPresent, flag, completion);
 }
