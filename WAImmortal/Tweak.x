@@ -983,6 +983,7 @@ static void waimmortal_handleOutgoingMessageSent(id msg, id sender) {
 static const NSInteger kWAIRevokedBadgeTag = 88412;
 static char kWAIRevokedBadgeKey;
 static NSHashTable<UIView *> *gWAITrackedMessageCells = nil;
+static atomic_bool gWAIHasShownAnyRevokedBadge = false;
 
 static NSString *waimmortal_revokedMessageKey(id message) {
     if (!message || waimmortal_isProxyObject(message)) return nil;
@@ -1088,7 +1089,7 @@ static UIView *waimmortal_cachedRevokedBadge(UIView *host) {
 }
 
 static void waimmortal_hideRevokedBadgeOnView(UIView *view) {
-    if (!view || ![NSThread isMainThread]) return;
+    if (!view || ![NSThread isMainThread] || !atomic_load(&gWAIHasShownAnyRevokedBadge)) return;
     UIView *target = waimmortal_resolveRevokedBadgeTarget(view);
     UIView *host = waimmortal_badgeHostForTarget(target);
     UIView *badge = waimmortal_cachedRevokedBadge(host);
@@ -1131,32 +1132,39 @@ static UIView *waimmortal_createRevokedBadgeView(void) {
     return pill;
 }
 
-static void waimmortal_updateRevokedBadgeForView(UIView *view) {
+static void waimmortal_updateRevokedBadgeWithTarget(UIView *view, UIView *preResolvedTarget) {
     if (!view || ![NSThread isMainThread]) return;
-    UIView *target = waimmortal_resolveRevokedBadgeTarget(view);
+
+    BOOL antiRevokeOn = [WAImmortalSettings sharedSettings].antiRevoke;
+    size_t revokedCount = 0;
+    if (antiRevokeOn) {
+        waimmortal_ensureRevokedLoaded();
+        revokedCount = waimmortal_revokedStoreCount();
+    }
+    if (!antiRevokeOn || revokedCount == 0) {
+        if (!atomic_load(&gWAIHasShownAnyRevokedBadge)) {
+            if ([view isKindOfClass:[UITableViewCell class]]) {
+                [waimmortal_trackedMessageCells() addObject:view];
+            }
+            return;
+        }
+        UIView *target = preResolvedTarget ?: waimmortal_resolveRevokedBadgeTarget(view);
+        if (!target) return;
+        UIView *host = waimmortal_badgeHostForTarget(target);
+        UIView *badge = waimmortal_cachedRevokedBadge(host);
+        if (badge) badge.hidden = YES;
+        if (target == view) {
+            [waimmortal_trackedMessageCells() addObject:target];
+        }
+        return;
+    }
+
+    UIView *target = preResolvedTarget ?: waimmortal_resolveRevokedBadgeTarget(view);
     if (!target) return;
 
     UIView *host = waimmortal_badgeHostForTarget(target);
     if (!host) return;
     UIView *badge = waimmortal_cachedRevokedBadge(host);
-
-    BOOL antiRevokeOn = [WAImmortalSettings sharedSettings].antiRevoke;
-    if (!antiRevokeOn) {
-        if (badge) badge.hidden = YES;
-        if (target == view) {
-            [waimmortal_trackedMessageCells() addObject:target];
-        }
-        return;
-    }
-
-    waimmortal_ensureRevokedLoaded();
-    if (waimmortal_revokedStoreCount() == 0) {
-        if (badge) badge.hidden = YES;
-        if (target == view) {
-            [waimmortal_trackedMessageCells() addObject:target];
-        }
-        return;
-    }
 
     [waimmortal_trackedMessageCells() addObject:target];
 
@@ -1168,6 +1176,7 @@ static void waimmortal_updateRevokedBadgeForView(UIView *view) {
         badge = waimmortal_createRevokedBadgeView();
         objc_setAssociatedObject(host, &kWAIRevokedBadgeKey, badge, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [host addSubview:badge];
+        atomic_store(&gWAIHasShownAnyRevokedBadge, true);
     }
     badge.hidden = NO;
 
@@ -1215,6 +1224,10 @@ static void waimmortal_updateRevokedBadgeForView(UIView *view) {
 
     badge.frame = CGRectMake(floor(bx), floor(by), bw, bh);
     [host bringSubviewToFront:badge];
+}
+
+static void waimmortal_updateRevokedBadgeForView(UIView *view) {
+    waimmortal_updateRevokedBadgeWithTarget(view, nil);
 }
 
 static void waimmortal_refreshTrackedMessageCells(void) {
@@ -1268,8 +1281,14 @@ static void waimmortal_refreshTrackedMessageCells(void) {
 
 - (void)layoutSubviews {
     %orig;
-    if (waimmortal_resolveRevokedBadgeTarget(self) == self) {
-        waimmortal_updateRevokedBadgeForView(self);
+    if (!atomic_load(&gWAIHasShownAnyRevokedBadge)) {
+        if (![WAImmortalSettings sharedSettings].antiRevoke) return;
+        waimmortal_ensureRevokedLoaded();
+        if (waimmortal_revokedStoreCount() == 0) return;
+    }
+    UIView *target = waimmortal_resolveRevokedBadgeTarget(self);
+    if (target == self) {
+        waimmortal_updateRevokedBadgeWithTarget(self, target);
     }
 }
 
@@ -1945,7 +1964,7 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
         uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         if (lastChatListScanNs != 0 && nowNs - lastChatListScanNs < 500000000ULL) return;
         lastChatListScanNs = nowNs;
-        if (s.hideMetaAIButton && self.navigationController) {
+        if (s.hideMetaAIButton && self.navigationController && self.navigationController.topViewController == self) {
             scanAndHideMetaAI(self.navigationController.view, 0);
         }
         if (s.hideOSUpdateBanner) {
@@ -4212,6 +4231,9 @@ static void waimmortal_attachOverlayToHost(UIView *host, UIViewController *chatV
 
 // The composer bar is the chat's inputAccessoryView, which lives in the keyboard window above our overlay.
 static void waimmortal_setChatAccessoryHidden(UIViewController *vc, BOOL hidden) {
+    if (!hidden && ![objc_getAssociatedObject(vc, &kWAChatHidAccessoryKey) boolValue]) {
+        return;
+    }
     UIView *acc = nil;
     @try { acc = vc.inputAccessoryView; } @catch (NSException *e) {}
     if (hidden) {
@@ -4219,7 +4241,7 @@ static void waimmortal_setChatAccessoryHidden(UIViewController *vc, BOOL hidden)
             acc.hidden = YES;
             objc_setAssociatedObject(vc, &kWAChatHidAccessoryKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-    } else if ([objc_getAssociatedObject(vc, &kWAChatHidAccessoryKey) boolValue]) {
+    } else {
         objc_setAssociatedObject(vc, &kWAChatHidAccessoryKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         acc.hidden = NO;
     }
@@ -4270,10 +4292,17 @@ static void waimmortal_removeOverlayFromHost(UIView *host, BOOL animated) {
 }
 
 static void waimmortal_removeChatLockOverlay(UIViewController *vc, BOOL animated) {
-    waimmortal_setChatAccessoryHidden(vc, NO);
-    waimmortal_setChatNavBarDisabled(vc, NO);
-    waimmortal_removeOverlayFromHost(vc.viewIfLoaded, animated);
+    BOOL hidAcc = [objc_getAssociatedObject(vc, &kWAChatHidAccessoryKey) boolValue];
+    BOOL disabledNav = [objc_getAssociatedObject(vc, &kWAChatDisabledNavBarKey) boolValue];
     NSHashTable<UIView *> *tracked = objc_getAssociatedObject(vc, &kWAChatExtraOverlaysKey);
+    UIView *root = vc.viewIfLoaded;
+    BOOL hasRootOverlay = (root && [root viewWithTag:kWAIChatLockOverlayTag] != nil);
+    if (!hidAcc && !disabledNav && !tracked.count && !hasRootOverlay) {
+        return;
+    }
+    if (hidAcc) waimmortal_setChatAccessoryHidden(vc, NO);
+    if (disabledNav) waimmortal_setChatNavBarDisabled(vc, NO);
+    if (hasRootOverlay) waimmortal_removeOverlayFromHost(root, animated);
     if (tracked) {
         for (UIView *host in tracked.allObjects) {
             waimmortal_removeOverlayFromHost(host, animated);

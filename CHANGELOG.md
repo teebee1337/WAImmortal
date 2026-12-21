@@ -1,5 +1,11 @@
 # Changelog
 
+## 2027.1.1 (2026-12-21 06:47)
+- Avoided eagerly reading `WAChatViewController.inputAccessoryView` and walking extra lock hosts on `viewWillAppear:` when no Chat Lock overlay was shown.
+- Fast-pathed Anti-Revoke cell/container hooks when `antiRevoke` is off or no revoked messages exist yet, skipping reflection, associated-object locks and `WAMessageContainerView`'s duplicate target resolution.
+- Fast-rejected paths without `"SystemVersion.plist"` before calling `stringByStandardizingPath` in `NSDictionary`/`NSData` hooks.
+- Skipped the `WAChatListViewController` Meta AI navigation-stack scan when another view controller (such as a pushed chat) is on top.
+
 ## 2027.1.0 (2026-12-21 06:32)
 - Switched version numbering from `2027-HOHO.x` to `2027.1.0` so package managers upgrade cleanly from all `2027-HOHO.*` releases without requiring a Debian epoch.
 - Refactored `WAImmortal/Settings.m` to a single descriptor table (`kWAIPrefDescriptors`) driving keys, defaults, load, save, row layout and switch handling, and added a **Reset to Defaults** row (with confirmation and biometric check when Lock All Chats is enabled).

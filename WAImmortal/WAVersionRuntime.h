@@ -629,7 +629,7 @@ static BOOL waimmortal_isSystemVersionPath(id pathOrURL) {
     } else if ([pathOrURL isKindOfClass:[NSString class]]) {
         p = (NSString *)pathOrURL;
     }
-    if (!p.length) return NO;
+    if (!p.length || [p rangeOfString:@"SystemVersion.plist" options:(NSCaseInsensitiveSearch | NSLiteralSearch)].location == NSNotFound) return NO;
     return [[p stringByStandardizingPath] isEqualToString:@"/System/Library/CoreServices/SystemVersion.plist"];
 }
 
