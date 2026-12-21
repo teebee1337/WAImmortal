@@ -31,6 +31,9 @@
 
 @end
 
+extern NSString *const WAImmortalSettingsChangedNotification;
+extern NSString *const WAImmortalSettingsChangedKeyUserInfoKey;
+
 extern NSString *waimmortal_activeNetworkOSVersion(void);
 extern NSString *waimmortal_activeNetworkOSBuild(void);
 extern NSString *waimmortal_activeRuntimeOSVersion(void);

@@ -249,6 +249,8 @@
 @interface WATestCallParams : NSObject
 @property BOOL video;
 @property (strong) id groupJID;
+@property (strong) id peerJIDs;
+@property (copy) NSString *callRandomID;
 @end
 @implementation WATestCallParams
 @end
@@ -280,7 +282,10 @@
     UIWindow *_keyWindow;
 }
 @synthesize keyWindow = _keyWindow;
++ (NSString *)_defaultContentSizeCategory { return UIContentSizeCategoryLarge; }
 - (NSSet *)connectedScenes { return [NSSet set]; }
+- (void)beginIgnoringInteractionEvents {}
+- (void)endIgnoringInteractionEvents {}
 - (UIWindow *)keyWindow {
     if (self.restoreApplication) self.restoreApplication();
     return _keyWindow;
@@ -955,11 +960,120 @@ static int checkCallConfirm(id settings) {
     CHECK(manager.starts == 2 && completions == 6 && !result);
     presenter.prompt = nil;
 
+    // Confirming Group A must NOT bypass Group B of the same call type.
+    WATestCallParams *groupAParams = [WATestCallParams new];
+    groupAParams.video = YES;
+    groupAParams.groupJID = @"group-a";
+    WATestCallParams *groupBParams = [WATestCallParams new];
+    groupBParams.video = YES;
+    groupBParams.groupJID = @"group-b";
+    method_setImplementation(sharedApplication, fixtureApplication);
+    [manager attemptOutgoingVoiceCallWithParams:groupAParams completion:completion];
+    settleMainQueue();
+    method_setImplementation(sharedApplication, originalApplication);
+    CHECK([presenter.prompt.title isEqualToString:@"Confirm Group Video Call"]);
+    UIAlertAction *confirmGroupA = presenter.prompt.actions.firstObject;
+    void (^confirmGroupAAction)(UIAlertAction *) = [confirmGroupA valueForKey:@"handler"];
+    presenter.prompt = nil;
+    confirmGroupAAction(confirmGroupA);
+    CHECK(manager.starts == 3 && completions == 7 && result);
+    method_setImplementation(sharedApplication, fixtureApplication);
+    [manager attemptOutgoingVoiceCallWithParams:groupBParams completion:completion];
+    settleMainQueue();
+    method_setImplementation(sharedApplication, originalApplication);
+    CHECK(presenter.prompt != nil && [presenter.prompt.title isEqualToString:@"Confirm Group Video Call"]);
+    UIAlertAction *cancelGroupB = presenter.prompt.actions.lastObject;
+    void (^cancelGroupBAction)(UIAlertAction *) = [cancelGroupB valueForKey:@"handler"];
+    presenter.prompt = nil;
+    cancelGroupBAction(cancelGroupB);
+    CHECK(manager.starts == 3 && completions == 8 && !result);
+
+    // Confirming Contact A must NOT bypass Contact B of the same voice type, nor a different callRandomID, nor survive backgrounding.
+    WATestCallParams *aliceParams = [WATestCallParams new];
+    aliceParams.video = NO;
+    aliceParams.peerJIDs = @[@"alice@s.whatsapp.net"];
+    aliceParams.callRandomID = @"rid-1";
+    WATestCallParams *bobParams = [WATestCallParams new];
+    bobParams.video = NO;
+    bobParams.peerJIDs = @[@"bob@s.whatsapp.net"];
+    bobParams.callRandomID = @"rid-1";
+    WATestCallParams *aliceNewCall = [WATestCallParams new];
+    aliceNewCall.video = NO;
+    aliceNewCall.peerJIDs = @[@"alice@s.whatsapp.net"];
+    aliceNewCall.callRandomID = @"rid-2";
+    method_setImplementation(sharedApplication, fixtureApplication);
+    [manager attemptOutgoingVoiceCallWithParams:aliceParams completion:completion];
+    settleMainQueue();
+    method_setImplementation(sharedApplication, originalApplication);
+    CHECK(presenter.prompt != nil);
+    UIAlertAction *confirmAlice = presenter.prompt.actions.firstObject;
+    void (^confirmAliceAction)(UIAlertAction *) = [confirmAlice valueForKey:@"handler"];
+    presenter.prompt = nil;
+    confirmAliceAction(confirmAlice);
+    CHECK(manager.starts == 4 && completions == 9 && result);
+
+    method_setImplementation(sharedApplication, fixtureApplication);
+    [manager attemptOutgoingVoiceCallWithParams:bobParams completion:completion];
+    settleMainQueue();
+    method_setImplementation(sharedApplication, originalApplication);
+    CHECK(presenter.prompt != nil);
+    UIAlertAction *cancelBob = presenter.prompt.actions.lastObject;
+    void (^cancelBobAction)(UIAlertAction *) = [cancelBob valueForKey:@"handler"];
+    presenter.prompt = nil;
+    cancelBobAction(cancelBob);
+    CHECK(manager.starts == 4 && completions == 10 && !result);
+
+    method_setImplementation(sharedApplication, fixtureApplication);
+    [manager attemptOutgoingVoiceCallWithParams:aliceParams completion:completion];
+    settleMainQueue();
+    method_setImplementation(sharedApplication, originalApplication);
+    CHECK(presenter.prompt != nil);
+    UIAlertAction *confirmAlice2 = presenter.prompt.actions.firstObject;
+    void (^confirmAlice2Action)(UIAlertAction *) = [confirmAlice2 valueForKey:@"handler"];
+    presenter.prompt = nil;
+    confirmAlice2Action(confirmAlice2);
+    CHECK(manager.starts == 5 && completions == 11 && result);
+
+    method_setImplementation(sharedApplication, fixtureApplication);
+    [manager attemptOutgoingVoiceCallWithParams:aliceNewCall completion:completion];
+    settleMainQueue();
+    method_setImplementation(sharedApplication, originalApplication);
+    CHECK(presenter.prompt != nil);
+    UIAlertAction *cancelAliceNew = presenter.prompt.actions.lastObject;
+    void (^cancelAliceNewAction)(UIAlertAction *) = [cancelAliceNew valueForKey:@"handler"];
+    presenter.prompt = nil;
+    cancelAliceNewAction(cancelAliceNew);
+    CHECK(manager.starts == 5 && completions == 12 && !result);
+
+    // Backgrounding must clear any armed bypass window.
+    method_setImplementation(sharedApplication, fixtureApplication);
+    [manager attemptOutgoingVoiceCallWithParams:aliceParams completion:completion];
+    settleMainQueue();
+    method_setImplementation(sharedApplication, originalApplication);
+    UIAlertAction *confirmAlice3 = presenter.prompt.actions.firstObject;
+    void (^confirmAlice3Action)(UIAlertAction *) = [confirmAlice3 valueForKey:@"handler"];
+    presenter.prompt = nil;
+    confirmAlice3Action(confirmAlice3);
+    CHECK(manager.starts == 6 && completions == 13 && result);
+    [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationDidEnterBackgroundNotification object:nil];
+    [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationDidBecomeActiveNotification object:nil];
+    settleMainQueue();
+    method_setImplementation(sharedApplication, fixtureApplication);
+    [manager attemptOutgoingVoiceCallWithParams:aliceParams completion:completion];
+    settleMainQueue();
+    method_setImplementation(sharedApplication, originalApplication);
+    CHECK(presenter.prompt != nil);
+    UIAlertAction *cancelAfterBG = presenter.prompt.actions.lastObject;
+    void (^cancelAfterBGAction)(UIAlertAction *) = [cancelAfterBG valueForKey:@"handler"];
+    presenter.prompt = nil;
+    cancelAfterBGAction(cancelAfterBG);
+    CHECK(manager.starts == 6 && completions == 14 && !result);
+
     imp_removeBlock(fixtureApplication);
     [settings setValue:@NO forKey:@"callConfirm"];
     [manager attemptOutgoingVoiceCallWithParams:params completion:completion];
-    CHECK(manager.starts == 3 && completions == 7 && result);
-    puts("PASS Call Guard group video label, async grace window, dismissing modal skip and completion on cancel or missing presenter");
+    CHECK(manager.starts == 7 && completions == 15 && result);
+    puts("PASS Call Guard isolates recipients, groups, callRandomID, background clears and dismissing modal skip");
     return 0;
 }
 
@@ -1115,9 +1229,38 @@ static int checkManualReceipts(id settings) {
     return 0;
 }
 
-@interface WAChatListViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
+@interface WATestReloadTableView : UITableView
+@property NSUInteger reloadCount;
+@end
+@implementation WATestReloadTableView
+- (void)reloadData {
+    self.reloadCount++;
+    [super reloadData];
+}
+@end
+
+@interface WAAIFloatingActionButton : UIView
+@end
+@implementation WAAIFloatingActionButton
+@end
+
+@interface WASettingsViewController : UIViewController
 @property (nonatomic, strong) UITableView *tableView;
+@end
+@implementation WASettingsViewController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.tableView = [[UITableView alloc] initWithFrame:CGRectMake(0, 0, 320, 480) style:UITableViewStyleGrouped];
+    [self.view addSubview:self.tableView];
+}
+@end
+
+@interface WAChatListViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
+@property (nonatomic, strong) WATestReloadTableView *tableView;
+@property BOOL hasArchived;
+@property NSUInteger metaAISetupCount;
 - (BOOL)shouldShowArchivedChatsRow;
+- (void)setupMetaAIFloatingButton;
 @end
 @interface WATestCallInfoViewController : UIViewController
 @end
@@ -1136,10 +1279,15 @@ static int checkManualReceipts(id settings) {
 @implementation WAUpdatesOnlyViewController
 @end
 @implementation WAChatListViewController
-- (BOOL)shouldShowArchivedChatsRow { return YES; }
+- (instancetype)init {
+    if ((self = [super init])) _hasArchived = YES;
+    return self;
+}
+- (BOOL)shouldShowArchivedChatsRow { return self.hasArchived; }
+- (void)setupMetaAIFloatingButton { self.metaAISetupCount++; }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.tableView = [[UITableView alloc] initWithFrame:CGRectMake(0, 0, 320, 480) style:UITableViewStylePlain];
+    self.tableView = [[WATestReloadTableView alloc] initWithFrame:CGRectMake(0, 0, 320, 480) style:UITableViewStylePlain];
     self.tableView.dataSource = self;
     self.tableView.delegate = self;
     [self.view addSubview:self.tableView];
@@ -1457,8 +1605,136 @@ static int checkFullFeatures(void) {
     CHECK([chatList tableView:chatList.tableView viewForHeaderInSection:19].tag == 0);
     ((void (*)(id, SEL))objc_msgSend)(chatList, NSSelectorFromString(@"waimmortal_updateArchivedFooter"));
     CHECK(chatList.tableView.tableFooterView == origFooter);
+
+    // Replacing native footer while Bottom mode is active must restore the LATEST native footer, not the older one.
+    [settings setValue:@1 forKey:@"archivedChatsPosition"];
+    ((void (*)(id, SEL))objc_msgSend)(chatList, NSSelectorFromString(@"waimmortal_updateArchivedFooter"));
+    CHECK(chatList.tableView.tableFooterView.tag == 998877);
+    UIView *newerFooter = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 40)];
+    newerFooter.tag = 66666;
+    chatList.tableView.tableFooterView = newerFooter;
+    ((void (*)(id, SEL))objc_msgSend)(chatList, NSSelectorFromString(@"waimmortal_updateArchivedFooter"));
+    CHECK(chatList.tableView.tableFooterView.tag == 998877);
     [settings setValue:@0 forKey:@"archivedChatsPosition"];
-    puts("PASS Archived trailing empty section header suppression and footer restore work without UITableView recursion");
+    ((void (*)(id, SEL))objc_msgSend)(chatList, NSSelectorFromString(@"waimmortal_updateArchivedFooter"));
+    CHECK(chatList.tableView.tableFooterView == newerFooter);
+
+    // A second chat list instance must keep independent archived state (no leaking from chatList).
+    [settings setValue:@1 forKey:@"archivedChatsPosition"];
+    WAChatListViewController *emptyChatList = [WAChatListViewController new];
+    emptyChatList.hasArchived = NO;
+    [emptyChatList loadViewIfNeeded];
+    ((void (*)(id, SEL))objc_msgSend)(emptyChatList, NSSelectorFromString(@"waimmortal_updateArchivedFooter"));
+    CHECK(emptyChatList.tableView.tableFooterView.tag != 998877);
+    [settings setValue:@0 forKey:@"archivedChatsPosition"];
+    puts("PASS Archived per-controller state, trailing empty header suppression and latest native footer restore");
+
+    // Selective settings notifications: unrelated key must not reload chat list; archivedChatsPosition must reload.
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil userInfo:@{@"key": @"archivedChatsPosition"}];
+    settleMainQueue();
+    chatList.tableView.reloadCount = 0;
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil userInfo:@{@"key": @"sendHaptics"}];
+    settleMainQueue();
+    CHECK(chatList.tableView.reloadCount == 0);
+    [settings setValue:@1 forKey:@"archivedChatsPosition"];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil userInfo:@{@"key": @"archivedChatsPosition"}];
+    settleMainQueue();
+    CHECK(chatList.tableView.reloadCount == 1);
+    [settings setValue:@0 forKey:@"archivedChatsPosition"];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil userInfo:@{@"key": @"archivedChatsPosition"}];
+    settleMainQueue();
+    puts("PASS Selective settings notifications skip unrelated chat-list reloads");
+
+    // Meta AI hiding must restore original visibility/alpha/interaction and run skipped setup once when disabled.
+    WAAIFloatingActionButton *metaBtn = [[WAAIFloatingActionButton alloc] initWithFrame:CGRectMake(250, 400, 52, 52)];
+    metaBtn.hidden = NO;
+    metaBtn.alpha = 0.85;
+    metaBtn.userInteractionEnabled = YES;
+    [chatList.view addSubview:metaBtn];
+    [settings setValue:@YES forKey:@"hideMetaAIButton"];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil userInfo:@{@"key": @"hideMetaAIButton"}];
+    settleMainQueue();
+    CHECK(metaBtn.hidden && metaBtn.alpha == 0.0 && !metaBtn.userInteractionEnabled);
+    [chatList setupMetaAIFloatingButton];
+    CHECK(chatList.metaAISetupCount == 0);
+    [settings setValue:@NO forKey:@"hideMetaAIButton"];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil userInfo:@{@"key": @"hideMetaAIButton"}];
+    settleMainQueue();
+    CHECK(!metaBtn.hidden && fabs(metaBtn.alpha - 0.85) < 0.01 && metaBtn.userInteractionEnabled);
+    CHECK(chatList.metaAISetupCount == 1);
+    [metaBtn removeFromSuperview];
+    puts("PASS Hide Meta AI toggle restores original view state and replays skipped setup once");
+
+    // Settings footer must preserve WhatsApp's native footer, stay idempotent and re-wrap if WhatsApp replaces it.
+    WASettingsViewController *waSettings = [WASettingsViewController new];
+    [waSettings loadViewIfNeeded];
+    UIView *waNativeFooter1 = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 40)];
+    waNativeFooter1.tag = 44444;
+    waSettings.tableView.tableFooterView = waNativeFooter1;
+    SEL setupSel = NSSelectorFromString(@"waimmortal_setupSettingsUI");
+    ((void (*)(id, SEL))objc_msgSend)(waSettings, setupSel);
+    UIView *wrapped1 = waSettings.tableView.tableFooterView;
+    CHECK(wrapped1.tag == 99912 && [wrapped1.subviews containsObject:waNativeFooter1]);
+    CHECK(fabs(wrapped1.frame.size.height - 125.0) < 0.5);
+    ((void (*)(id, SEL))objc_msgSend)(waSettings, setupSel);
+    CHECK(waSettings.tableView.tableFooterView == wrapped1);
+    NSUInteger buttonCount = 0;
+    for (UIView *sub in wrapped1.subviews) {
+        if ([sub isKindOfClass:[UIButton class]]) buttonCount++;
+    }
+    CHECK(buttonCount == 1 && fabs(wrapped1.frame.size.height - 125.0) < 0.5);
+    UIView *waNativeFooter2 = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 30)];
+    waNativeFooter2.tag = 44445;
+    waSettings.tableView.tableFooterView = waNativeFooter2;
+    ((void (*)(id, SEL))objc_msgSend)(waSettings, setupSel);
+    UIView *wrapped2 = waSettings.tableView.tableFooterView;
+    CHECK(wrapped2.tag == 99912 && [wrapped2.subviews containsObject:waNativeFooter2] && fabs(wrapped2.frame.size.height - 115.0) < 0.5);
+    puts("PASS Settings footer preserves native footer, stays idempotent and wraps replacements");
+
+    // Shake while a UITextInput is active must be ignored even when applicationSupportsShakeToEdit is NO;
+    // shaking with no active text input must still present WAImmortal Settings.
+    {
+        [settings setValue:@YES forKey:@"shakeToOpen"];
+        UIWindow *shakeWin = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 320, 480)];
+        WATestCallPresenter *shakeRoot = [WATestCallPresenter new];
+        shakeWin.rootViewController = shakeRoot;
+        UITextField *tf = [[UITextField alloc] initWithFrame:CGRectZero];
+        [shakeRoot.view addSubview:tf];
+        WATestLegacyApplication *shakeApp = [WATestLegacyApplication new];
+        shakeApp.keyWindow = shakeWin;
+        Method sharedAppM = class_getClassMethod(UIApplication.class, @selector(sharedApplication));
+        IMP origSharedApp = method_getImplementation(sharedAppM);
+        Method keyWinM = class_getInstanceMethod(UIWindow.class, @selector(isKeyWindow));
+        IMP origKeyWin = method_getImplementation(keyWinM);
+        __block UIResponder *activeResponder = tf;
+        IMP fakeSharedApp = imp_implementationWithBlock(^id(id cls) { return shakeApp; });
+        IMP fakeKeyWin = imp_implementationWithBlock(^BOOL(id w) { return YES; });
+        class_addMethod(WATestLegacyApplication.class, @selector(applicationState), imp_implementationWithBlock(^UIApplicationState(id a) { return UIApplicationStateActive; }), "q@:");
+        class_addMethod(WATestLegacyApplication.class, @selector(applicationSupportsShakeToEdit), imp_implementationWithBlock(^BOOL(id a) { return NO; }), "B@:");
+        class_replaceMethod(WATestLegacyApplication.class, @selector(sendAction:to:from:forEvent:), imp_implementationWithBlock(^BOOL(id a, SEL act, id target, id sender, id event) {
+            if (activeResponder && act == NSSelectorFromString(@"waimmortal_captureFirstResponder:")) {
+                ((void (*)(id, SEL, id))objc_msgSend)(activeResponder, act, sender);
+                return YES;
+            }
+            if (!activeResponder && act == NSSelectorFromString(@"waimmortal_captureFirstResponder:")) {
+                method_setImplementation(sharedAppM, origSharedApp);
+            }
+            return NO;
+        }), "B@::@@@");
+        shakeWin.hidden = NO;
+        method_setImplementation(sharedAppM, fakeSharedApp);
+        method_setImplementation(keyWinM, fakeKeyWin);
+        [shakeWin motionEnded:UIEventSubtypeMotionShake withEvent:nil];
+        CHECK(shakeRoot.prompt == nil);
+        activeResponder = nil;
+        [shakeWin motionEnded:UIEventSubtypeMotionShake withEvent:nil];
+        method_setImplementation(sharedAppM, origSharedApp);
+        method_setImplementation(keyWinM, origKeyWin);
+        CHECK(shakeRoot.prompt != nil);
+        imp_removeBlock(fakeSharedApp);
+        imp_removeBlock(fakeKeyWin);
+        puts("PASS Shake to Open is ignored while typing even with Shake to Undo disabled and opens elsewhere");
+    }
 
     // Pushing a *Call* VC inside the Chats navigation stack must not misclassify Chats as the Calls tab.
     [settings setValue:@YES forKey:@"hideChannelsTab"];

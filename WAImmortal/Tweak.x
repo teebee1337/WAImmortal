@@ -264,6 +264,76 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
 
 %end
 
+@interface WAImmortalSettingsFooterContainerView : UIView
+@property (nonatomic, strong, readonly) UIView *nativeFooter;
+@property (nonatomic, strong, readonly) UIButton *cardButton;
+- (instancetype)initWithWidth:(CGFloat)width nativeFooter:(UIView *)nativeFooter cardButton:(UIButton *)cardButton;
+- (CGFloat)updateLayoutForWidth:(CGFloat)width isRTL:(BOOL)isRTL;
+@end
+
+@implementation WAImmortalSettingsFooterContainerView {
+    UIView *_nativeFooter;
+    UIButton *_cardButton;
+    BOOL _lastIsRTL;
+}
+
+- (instancetype)initWithWidth:(CGFloat)width nativeFooter:(UIView *)nativeFooter cardButton:(UIButton *)cardButton {
+    self = [super initWithFrame:CGRectMake(0, 0, width, 85.0)];
+    if (self) {
+        self.tag = 99912;
+        self.backgroundColor = [UIColor clearColor];
+        self.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        _nativeFooter = nativeFooter;
+        _cardButton = cardButton;
+        _lastIsRTL = NO;
+        if (_nativeFooter) {
+            [self addSubview:_nativeFooter];
+        }
+        [self addSubview:_cardButton];
+        [self updateLayoutForWidth:width isRTL:NO];
+    }
+    return self;
+}
+
+- (CGFloat)updateLayoutForWidth:(CGFloat)width isRTL:(BOOL)isRTL {
+    CGFloat w = width > 0 ? width : self.bounds.size.width;
+    if (w <= 0) w = [UIScreen mainScreen].bounds.size.width;
+    CGFloat nativeH = 0.0;
+    if (_nativeFooter) {
+        CGRect nf = _nativeFooter.frame;
+        nativeH = nf.size.height;
+        if (nativeH < 0.0) nativeH = 0.0;
+        nf.origin = CGPointZero;
+        nf.size.width = w;
+        if (fabs(_nativeFooter.frame.origin.x - nf.origin.x) > 0.5 ||
+            fabs(_nativeFooter.frame.origin.y - nf.origin.y) > 0.5 ||
+            fabs(_nativeFooter.frame.size.width - nf.size.width) > 0.5) {
+            _nativeFooter.frame = nf;
+        }
+    }
+    CGFloat btnW = MAX(0.0, w - 32.0);
+    CGFloat btnY = nativeH + 12.0;
+    CGFloat btnH = 54.0;
+    _cardButton.frame = CGRectMake(16.0, btnY, btnW, btnH);
+    _lastIsRTL = isRTL;
+    CGFloat totalH = btnY + btnH + 19.0;
+    if (fabs(self.frame.size.width - w) > 0.5 || fabs(self.frame.size.height - totalH) > 0.5) {
+        CGRect f = self.frame;
+        f.size.width = w;
+        f.size.height = totalH;
+        self.frame = f;
+    }
+    return totalH;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    BOOL isRTL = ([UIView userInterfaceLayoutDirectionForSemanticContentAttribute:self.semanticContentAttribute] == UIUserInterfaceLayoutDirectionRightToLeft);
+    [self updateLayoutForWidth:self.bounds.size.width isRTL:isRTL];
+}
+
+@end
+
 // -------------------------------------------------------------
 // 2. WhatsApp In-App Settings Injection (Top Bar & Table Card)
 // -------------------------------------------------------------
@@ -319,81 +389,95 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
             }
         }
 
-        // 2. Table Footer Card (Bottom of Settings list)
+        // 2. Table Footer Card (Bottom of Settings list, preserving any native footer)
         if ([self respondsToSelector:@selector(tableView)]) {
             UITableView *tv = [self tableView];
-            if (tv && (!tv.tableFooterView || tv.tableFooterView.tag != 99912)) {
+            if (tv) {
                 CGFloat width = tv.bounds.size.width > 0 ? tv.bounds.size.width : [UIScreen mainScreen].bounds.size.width;
                 BOOL isRTL = ([UIView userInterfaceLayoutDirectionForSemanticContentAttribute:tv.semanticContentAttribute] == UIUserInterfaceLayoutDirectionRightToLeft);
-                UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, 85)];
-                footer.tag = 99912;
-                footer.backgroundColor = [UIColor clearColor];
-
-                UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
-                CGFloat btnW = width - 32;
-                btn.frame = CGRectMake(16, 12, btnW, 54);
-                btn.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-                if (@available(iOS 13.0, *)) {
-                    btn.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+                if ([tv.tableFooterView isKindOfClass:[WAImmortalSettingsFooterContainerView class]]) {
+                    WAImmortalSettingsFooterContainerView *existingContainer = (WAImmortalSettingsFooterContainerView *)tv.tableFooterView;
+                    CGFloat oldH = existingContainer.frame.size.height;
+                    CGFloat newH = [existingContainer updateLayoutForWidth:width isRTL:isRTL];
+                    if (fabs(newH - oldH) > 0.5) {
+                        tv.tableFooterView = existingContainer;
+                    }
                 } else {
-                    btn.backgroundColor = [UIColor whiteColor];
+                    UIView *nativeFooter = tv.tableFooterView;
+                    if (nativeFooter.tag == 99912) {
+                        nativeFooter = nil;
+                    } else if (nativeFooter) {
+                        // Detach from UITableView before reparenting so setTableFooterView: doesn't remove it from container.
+                        tv.tableFooterView = nil;
+                    }
+
+                    UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+                    CGFloat btnW = MAX(0.0, width - 32.0);
+                    btn.frame = CGRectMake(16, 12, btnW, 54);
+                    btn.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+                    if (@available(iOS 13.0, *)) {
+                        btn.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+                    } else {
+                        btn.backgroundColor = [UIColor whiteColor];
+                    }
+                    btn.layer.cornerRadius = 12;
+                    btn.clipsToBounds = YES;
+
+                    // Shield Icon
+                    UIImageView *icon = [[UIImageView alloc] initWithFrame:CGRectMake(isRTL ? (btnW - 38) : 14, 15, 24, 24)];
+                    icon.autoresizingMask = isRTL ? UIViewAutoresizingFlexibleLeftMargin : UIViewAutoresizingFlexibleRightMargin;
+                    if (@available(iOS 13.0, *)) {
+                        icon.image = [UIImage systemImageNamed:@"shield.lefthalf.filled"];
+                        icon.tintColor = [UIColor systemGreenColor];
+                    }
+                    [btn addSubview:icon];
+
+                    // Title Label
+                    UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(isRTL ? 32 : 48, 8, MAX(0.0, btnW - 80), 20)];
+                    titleLbl.text = @"WAImmortal Settings";
+                    titleLbl.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+                    titleLbl.textAlignment = isRTL ? NSTextAlignmentRight : NSTextAlignmentLeft;
+                    titleLbl.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+                    if (@available(iOS 13.0, *)) {
+                        titleLbl.textColor = [UIColor labelColor];
+                    } else {
+                        titleLbl.textColor = [UIColor blackColor];
+                    }
+                    [btn addSubview:titleLbl];
+
+                    // Subtitle Label
+                    UILabel *subLbl = [[UILabel alloc] initWithFrame:CGRectMake(isRTL ? 32 : 48, 29, MAX(0.0, btnW - 80), 16)];
+                    subLbl.text = @"Privacy, stealth, media & bypass options";
+                    subLbl.font = [UIFont systemFontOfSize:12];
+                    subLbl.textAlignment = isRTL ? NSTextAlignmentRight : NSTextAlignmentLeft;
+                    subLbl.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+                    if (@available(iOS 13.0, *)) {
+                        subLbl.textColor = [UIColor secondaryLabelColor];
+                    } else {
+                        subLbl.textColor = [UIColor grayColor];
+                    }
+                    [btn addSubview:subLbl];
+
+                    // Chevron Arrow
+                    UIImageView *arrow = [[UIImageView alloc] initWithFrame:CGRectMake(isRTL ? 12 : (btnW - 24), 19, 12, 16)];
+                    arrow.autoresizingMask = isRTL ? UIViewAutoresizingFlexibleRightMargin : UIViewAutoresizingFlexibleLeftMargin;
+                    if (@available(iOS 13.0, *)) {
+                        UIImage *chev = [UIImage systemImageNamed:@"chevron.right"];
+                        arrow.image = isRTL ? [chev imageFlippedForRightToLeftLayoutDirection] : chev;
+                        arrow.tintColor = [UIColor tertiaryLabelColor];
+                    }
+                    [btn addSubview:arrow];
+
+                    __weak WASettingsViewController *weakSelf = self;
+                    btn.accessibilityLabel = @"WAImmortal Settings";
+                    [btn addTarget:weakSelf action:@selector(waimmortal_settingsCardTouchDown:) forControlEvents:UIControlEventTouchDown];
+                    [btn addTarget:weakSelf action:@selector(waimmortal_settingsCardTouchUp:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+                    [btn addTarget:weakSelf action:@selector(waimmortal_openSettingsModal) forControlEvents:UIControlEventTouchUpInside];
+
+                    WAImmortalSettingsFooterContainerView *container = [[WAImmortalSettingsFooterContainerView alloc] initWithWidth:width nativeFooter:nativeFooter cardButton:btn];
+                    [container updateLayoutForWidth:width isRTL:isRTL];
+                    tv.tableFooterView = container;
                 }
-                btn.layer.cornerRadius = 12;
-                btn.clipsToBounds = YES;
-
-                // Shield Icon
-                UIImageView *icon = [[UIImageView alloc] initWithFrame:CGRectMake(isRTL ? (btnW - 38) : 14, 15, 24, 24)];
-                icon.autoresizingMask = isRTL ? UIViewAutoresizingFlexibleLeftMargin : UIViewAutoresizingFlexibleRightMargin;
-                if (@available(iOS 13.0, *)) {
-                    icon.image = [UIImage systemImageNamed:@"shield.lefthalf.filled"];
-                    icon.tintColor = [UIColor systemGreenColor];
-                }
-                [btn addSubview:icon];
-
-                // Title Label
-                UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(isRTL ? 32 : 48, 8, btnW - 80, 20)];
-                titleLbl.text = @"WAImmortal Settings";
-                titleLbl.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
-                titleLbl.textAlignment = isRTL ? NSTextAlignmentRight : NSTextAlignmentLeft;
-                titleLbl.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-                if (@available(iOS 13.0, *)) {
-                    titleLbl.textColor = [UIColor labelColor];
-                } else {
-                    titleLbl.textColor = [UIColor blackColor];
-                }
-                [btn addSubview:titleLbl];
-
-                // Subtitle Label
-                UILabel *subLbl = [[UILabel alloc] initWithFrame:CGRectMake(isRTL ? 32 : 48, 29, btnW - 80, 16)];
-                subLbl.text = @"Privacy, stealth, media & bypass options";
-                subLbl.font = [UIFont systemFontOfSize:12];
-                subLbl.textAlignment = isRTL ? NSTextAlignmentRight : NSTextAlignmentLeft;
-                subLbl.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-                if (@available(iOS 13.0, *)) {
-                    subLbl.textColor = [UIColor secondaryLabelColor];
-                } else {
-                    subLbl.textColor = [UIColor grayColor];
-                }
-                [btn addSubview:subLbl];
-
-                // Chevron Arrow
-                UIImageView *arrow = [[UIImageView alloc] initWithFrame:CGRectMake(isRTL ? 12 : (btnW - 24), 19, 12, 16)];
-                arrow.autoresizingMask = isRTL ? UIViewAutoresizingFlexibleRightMargin : UIViewAutoresizingFlexibleLeftMargin;
-                if (@available(iOS 13.0, *)) {
-                    UIImage *chev = [UIImage systemImageNamed:@"chevron.right"];
-                    arrow.image = isRTL ? [chev imageFlippedForRightToLeftLayoutDirection] : chev;
-                    arrow.tintColor = [UIColor tertiaryLabelColor];
-                }
-                [btn addSubview:arrow];
-
-                __weak WASettingsViewController *weakSelf = self;
-                btn.accessibilityLabel = @"WAImmortal Settings";
-                [btn addTarget:weakSelf action:@selector(waimmortal_settingsCardTouchDown:) forControlEvents:UIControlEventTouchDown];
-                [btn addTarget:weakSelf action:@selector(waimmortal_settingsCardTouchUp:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
-                [btn addTarget:weakSelf action:@selector(waimmortal_openSettingsModal) forControlEvents:UIControlEventTouchUpInside];
-
-                [footer addSubview:btn];
-                tv.tableFooterView = footer;
             }
         }
     } @catch (NSException *e) {
@@ -1757,12 +1841,67 @@ static BOOL waimmortal_isInsideProtectedContainer(UIView *v) {
     return NO;
 }
 
+@interface WAImmortalHiddenViewState : NSObject
+@property (nonatomic) BOOL hidden;
+@property (nonatomic) CGFloat alpha;
+@property (nonatomic) BOOL userInteractionEnabled;
+@end
+
+@implementation WAImmortalHiddenViewState
+@end
+
+static char kWAIHiddenViewStateKey;
+static NSHashTable<UIView *> *gWAIHiddenMetaAIViews = nil;
+static NSHashTable<UIViewController *> *gWAITrackedChatListVCs = nil;
+static NSHashTable<UIViewController *> *gWAISkippedMetaAISetupVCs = nil;
+
+static NSHashTable<UIView *> *waimmortal_hiddenMetaAIViews(void) {
+    if (!gWAIHiddenMetaAIViews) gWAIHiddenMetaAIViews = [NSHashTable weakObjectsHashTable];
+    return gWAIHiddenMetaAIViews;
+}
+
+static NSHashTable<UIViewController *> *waimmortal_trackedChatListVCs(void) {
+    if (!gWAITrackedChatListVCs) gWAITrackedChatListVCs = [NSHashTable weakObjectsHashTable];
+    return gWAITrackedChatListVCs;
+}
+
+static NSHashTable<UIViewController *> *waimmortal_skippedMetaAISetupVCs(void) {
+    if (!gWAISkippedMetaAISetupVCs) gWAISkippedMetaAISetupVCs = [NSHashTable weakObjectsHashTable];
+    return gWAISkippedMetaAISetupVCs;
+}
+
 static void waimmortal_hideViewCompletely(UIView *v) {
-    if (!v.hidden || v.userInteractionEnabled) {
+    if (!v || ![NSThread isMainThread]) return;
+    if (!objc_getAssociatedObject(v, &kWAIHiddenViewStateKey)) {
+        WAImmortalHiddenViewState *state = [WAImmortalHiddenViewState new];
+        state.hidden = v.hidden;
+        state.alpha = v.alpha;
+        state.userInteractionEnabled = v.userInteractionEnabled;
+        objc_setAssociatedObject(v, &kWAIHiddenViewStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [waimmortal_hiddenMetaAIViews() addObject:v];
+    if (!v.hidden || v.alpha > 0.0f || v.userInteractionEnabled) {
         v.hidden = YES;
         v.alpha = 0.0;
         v.userInteractionEnabled = NO;
     }
+}
+
+static void waimmortal_restoreHiddenMetaAIViews(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ waimmortal_restoreHiddenMetaAIViews(); });
+        return;
+    }
+    for (UIView *v in waimmortal_hiddenMetaAIViews().allObjects) {
+        WAImmortalHiddenViewState *state = objc_getAssociatedObject(v, &kWAIHiddenViewStateKey);
+        if (state) {
+            v.hidden = state.hidden;
+            v.alpha = state.alpha;
+            v.userInteractionEnabled = state.userInteractionEnabled;
+            objc_setAssociatedObject(v, &kWAIHiddenViewStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    [waimmortal_hiddenMetaAIViews() removeAllObjects];
 }
 
 static void scanAndHideMetaAI(UIView *v, int depth) {
@@ -1785,6 +1924,28 @@ static void scanAndHideMetaAI(UIView *v, int depth) {
 
     for (UIView *child in v.subviews) {
         scanAndHideMetaAI(child, depth + 1);
+    }
+}
+
+static void waimmortal_updateMetaAIVisibility(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ waimmortal_updateMetaAIVisibility(); });
+        return;
+    }
+    if ([WAImmortalSettings sharedSettings].hideMetaAIButton) {
+        for (UIViewController *vc in waimmortal_trackedChatListVCs().allObjects) {
+            UIView *root = vc.navigationController.viewIfLoaded ?: vc.viewIfLoaded;
+            if (root) scanAndHideMetaAI(root, 0);
+        }
+        return;
+    }
+    waimmortal_restoreHiddenMetaAIViews();
+    NSArray<UIViewController *> *skipped = waimmortal_skippedMetaAISetupVCs().allObjects;
+    [waimmortal_skippedMetaAISetupVCs() removeAllObjects];
+    for (UIViewController *vc in skipped) {
+        if ([vc respondsToSelector:@selector(setupMetaAIFloatingButton)]) {
+            ((void (*)(id, SEL))objc_msgSend)(vc, @selector(setupMetaAIFloatingButton));
+        }
     }
 }
 
@@ -2461,10 +2622,25 @@ static UITableView *waimmortal_findTableView(UIView *view) {
 - (void)waimmortal_handleSettingsChanged:(NSNotification *)note;
 @end
 
-static BOOL gUserHasArchivedChats = NO;
-static BOOL gArchivedChatsChecked = NO;
+typedef NS_ENUM(NSInteger, WAIArchivedState) {
+    WAIArchivedStateUnknown = 0,
+    WAIArchivedStateEmpty = 1,
+    WAIArchivedStateAvailable = 2,
+};
+
+static char kWAIArchivedStateKey;
 static char kWAIOrigChatListFooterKey;
 static char kWAILastArchivedPosKey;
+
+static WAIArchivedState waimmortal_archivedStateForVC(UIViewController *vc) {
+    NSNumber *state = vc ? objc_getAssociatedObject(vc, &kWAIArchivedStateKey) : nil;
+    return state ? (WAIArchivedState)state.integerValue : WAIArchivedStateUnknown;
+}
+
+static void waimmortal_setArchivedStateForVC(UIViewController *vc, WAIArchivedState state) {
+    if (!vc) return;
+    objc_setAssociatedObject(vc, &kWAIArchivedStateKey, @(state), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 
 static BOOL waimmortal_isMainChatListVC(UIViewController *vc) {
     return vc && [NSStringFromClass([vc class]) isEqualToString:@"WAChatListViewController"];
@@ -2513,17 +2689,20 @@ static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger 
 - (void)viewDidLoad {
     %orig;
     if (!waimmortal_isMainChatListVC(self)) return;
+    [waimmortal_trackedChatListVCs() addObject:self];
     objc_setAssociatedObject(self, &kWAILastArchivedPosKey, @([WAImmortalSettings sharedSettings].archivedChatsPosition), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [[NSNotificationCenter defaultCenter] removeObserver:self name:@"WAImmortalSettingsChangedNotification" object:nil];
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:WAImmortalSettingsChangedNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(waimmortal_handleSettingsChanged:)
-                                                 name:@"WAImmortalSettingsChangedNotification"
+                                                 name:WAImmortalSettingsChangedNotification
                                                object:nil];
 }
 
 %new
 - (void)waimmortal_handleSettingsChanged:(NSNotification *)note {
     if (!waimmortal_isMainChatListVC(self)) return;
+    NSString *changedKey = note.userInfo[WAImmortalSettingsChangedKeyUserInfoKey];
+    if (changedKey.length > 0 && ![changedKey isEqualToString:@"archivedChatsPosition"]) return;
     NSInteger currentPos = [WAImmortalSettings sharedSettings].archivedChatsPosition;
     NSNumber *lastPos = objc_getAssociatedObject(self, &kWAILastArchivedPosKey);
     if (lastPos && lastPos.integerValue == currentPos) return;
@@ -2540,8 +2719,10 @@ static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger 
 
 - (void)setupMetaAIFloatingButton {
     if ([WAImmortalSettings sharedSettings].hideMetaAIButton) {
+        [waimmortal_skippedMetaAISetupVCs() addObject:self];
         return;
     }
+    [waimmortal_skippedMetaAISetupVCs() removeObject:self];
     %orig;
 }
 
@@ -2550,8 +2731,7 @@ static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger 
     if (!waimmortal_isMainChatListVC(self)) {
         return origVal;
     }
-    gUserHasArchivedChats = origVal;
-    gArchivedChatsChecked = YES;
+    waimmortal_setArchivedStateForVC(self, origVal ? WAIArchivedStateAvailable : WAIArchivedStateEmpty);
     if ([WAImmortalSettings sharedSettings].archivedChatsPosition > 0) {
         return NO;
     }
@@ -2600,7 +2780,8 @@ static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger 
     }
     if (!tv || tv.bounds.size.width <= 0.0f) return;
 
-    if (s.archivedChatsPosition == 1 && !gArchivedChatsChecked) {
+    WAIArchivedState state = waimmortal_archivedStateForVC(self);
+    if (s.archivedChatsPosition == 1 && state == WAIArchivedStateUnknown) {
         SEL rowSel = @selector(shouldShowArchivedChatsRow);
         Method rowMethod = class_getInstanceMethod([self class], rowSel);
         if (rowMethod && method_getNumberOfArguments(rowMethod) == 2) {
@@ -2610,14 +2791,14 @@ static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger 
                 (void)((BOOL (*)(id, SEL))objc_msgSend)(self, rowSel);
             }
         }
+        state = waimmortal_archivedStateForVC(self);
     }
 
-    if (s.archivedChatsPosition == 1 && gUserHasArchivedChats) {
+    if (s.archivedChatsPosition == 1 && state == WAIArchivedStateAvailable) {
         if (!tv.tableFooterView || tv.tableFooterView.tag != 998877) {
             UIView *existingFooter = tv.tableFooterView;
-            if (existingFooter && objc_getAssociatedObject(tv, &kWAIOrigChatListFooterKey) == nil) {
-                objc_setAssociatedObject(tv, &kWAIOrigChatListFooterKey, existingFooter, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
+            // Always capture the latest non-WAImmortal footer (or clear stale ref if WhatsApp removed it).
+            objc_setAssociatedObject(tv, &kWAIOrigChatListFooterKey, existingFooter, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             WAImmortalArchivedFooterView *footer = [[WAImmortalArchivedFooterView alloc] initWithFrame:CGRectMake(0, 0, tv.bounds.size.width, 54.0f)];
             __weak typeof(self) weakSelf = self;
             footer.tapHandler = ^{
@@ -2717,10 +2898,9 @@ static UIResponder *waimmortal_currentFirstResponder(void) {
         }
     }
 
-    // While typing, iOS uses shake for "Undo Typing"; don't stack our sheet on top of that alert
+    // Ignore shake while any text input is active, regardless of Shake to Undo setting.
     UIResponder *fr = waimmortal_currentFirstResponder();
-    if (fr && [fr conformsToProtocol:@protocol(UITextInput)] &&
-        [UIApplication sharedApplication].applicationSupportsShakeToEdit) {
+    if (fr && [fr conformsToProtocol:@protocol(UITextInput)]) {
         return;
     }
 
@@ -4384,6 +4564,8 @@ static __thread int tWAICallBypassDepth = 0;
 static os_unfair_lock gWAICallBypassLock = OS_UNFAIR_LOCK_INIT;
 static uint64_t gWAICallBypassUntilNs = 0;
 static uint32_t gWAICallBypassKind = 0;
+static NSString *gWAICallBypassID = nil;
+static NSString *gWAICallBypassTarget = nil;
 static const uint64_t kWAICallBypassGraceNs = 1500000000ULL;
 static __weak UIAlertController *gWAICallPrompt;
 static atomic_bool gWAIAppIsActive;
@@ -4392,36 +4574,85 @@ static uint32_t waimmortal_callBypassKind(BOOL isVideo, BOOL isGroup) {
     return (isVideo ? 1U : 0U) | (isGroup ? 2U : 0U);
 }
 
-static void waimmortal_armCallBypassWindow(BOOL isVideo, BOOL isGroup) {
+static NSString *waimmortal_callRandomIDString(id rawID) {
+    if (!rawID || waimmortal_isProxyObject(rawID)) return nil;
+    if ([rawID isKindOfClass:[NSString class]]) {
+        return ((NSString *)rawID).length > 0 ? (NSString *)rawID : nil;
+    }
+    if ([rawID isKindOfClass:[NSUUID class]]) {
+        return ((NSUUID *)rawID).UUIDString;
+    }
+    return nil;
+}
+
+static NSString *waimmortal_normalizeCallTarget(id groupJID, id recipients) {
+    if (groupJID && !waimmortal_isProxyObject(groupJID)) {
+        NSString *g = waimmortal_stringFromJID(groupJID);
+        if (g.length > 0) return [@"g:" stringByAppendingString:g];
+    }
+    if (!recipients || waimmortal_isProxyObject(recipients)) return nil;
+    if ([recipients isKindOfClass:[NSArray class]] ||
+        [recipients isKindOfClass:[NSSet class]] ||
+        [recipients isKindOfClass:[NSOrderedSet class]]) {
+        NSMutableSet<NSString *> *uniq = [NSMutableSet set];
+        for (id item in recipients) {
+            NSString *s = waimmortal_stringFromJID(item);
+            if (s.length > 0) [uniq addObject:s];
+        }
+        if (uniq.count == 0) return nil;
+        NSArray<NSString *> *sorted = [uniq.allObjects sortedArrayUsingSelector:@selector(compare:)];
+        return [@"p:" stringByAppendingString:[sorted componentsJoinedByString:@","]];
+    }
+    NSString *single = waimmortal_stringFromJID(recipients);
+    return single.length > 0 ? [@"p:" stringByAppendingString:single] : nil;
+}
+
+static void waimmortal_armCallBypassWindow(BOOL isVideo, BOOL isGroup, NSString *callID, NSString *targetKey) {
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     os_unfair_lock_lock(&gWAICallBypassLock);
     gWAICallBypassUntilNs = now + kWAICallBypassGraceNs;
     gWAICallBypassKind = waimmortal_callBypassKind(isVideo, isGroup);
+    gWAICallBypassID = callID.length > 0 ? [callID copy] : nil;
+    gWAICallBypassTarget = targetKey.length > 0 ? [targetKey copy] : nil;
     os_unfair_lock_unlock(&gWAICallBypassLock);
 }
 
 static void waimmortal_clearCallBypassWindow(void) {
     os_unfair_lock_lock(&gWAICallBypassLock);
     gWAICallBypassUntilNs = 0;
+    gWAICallBypassKind = 0;
+    gWAICallBypassID = nil;
+    gWAICallBypassTarget = nil;
     os_unfair_lock_unlock(&gWAICallBypassLock);
 }
 
-static BOOL waimmortal_isInsideCallBypassWindow(BOOL isVideo, BOOL isGroup) {
+static BOOL waimmortal_isInsideCallBypassWindow(BOOL isVideo, BOOL isGroup, NSString *callID, NSString *targetKey) {
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     uint32_t kind = waimmortal_callBypassKind(isVideo, isGroup);
+    BOOL active = NO;
     os_unfair_lock_lock(&gWAICallBypassLock);
-    BOOL active = (gWAICallBypassUntilNs != 0 && now < gWAICallBypassUntilNs && gWAICallBypassKind == kind);
+    if (gWAICallBypassUntilNs != 0 && now < gWAICallBypassUntilNs && gWAICallBypassKind == kind) {
+        BOOL hasCommonID = (callID.length > 0 && gWAICallBypassID.length > 0);
+        BOOL hasCommonTarget = (targetKey.length > 0 && gWAICallBypassTarget.length > 0);
+        if (hasCommonID || hasCommonTarget) {
+            BOOL idOK = !hasCommonID || [callID isEqualToString:gWAICallBypassID];
+            BOOL targetOK = !hasCommonTarget || [targetKey isEqualToString:gWAICallBypassTarget];
+            active = (idOK && targetOK);
+        }
+    }
     os_unfair_lock_unlock(&gWAICallBypassLock);
     return active;
 }
 
-static BOOL waimmortal_interceptOutgoingCall(BOOL isVideo, BOOL isGroup, void (^proceed)(void), void (^cancel)(void)) {
+static BOOL waimmortal_interceptOutgoingCall(BOOL isVideo, BOOL isGroup, NSString *callID, NSString *targetKey, void (^proceed)(void), void (^cancel)(void)) {
     if (![WAImmortalSettings sharedSettings].callConfirm) return NO;
     if (tWAICallBypassDepth > 0) return NO;
-    if (waimmortal_isInsideCallBypassWindow(isVideo, isGroup)) return NO;
+    if (waimmortal_isInsideCallBypassWindow(isVideo, isGroup, callID, targetKey)) return NO;
     // Calls started from CallKit / Siri / Recents while WhatsApp isn't in front were already chosen deliberately
     if (!atomic_load(&gWAIAppIsActive)) return NO;
 
+    NSString *callIDCopy = [callID copy];
+    NSString *targetKeyCopy = [targetKey copy];
     void (^proceedCopy)(void) = [proceed copy];
     dispatch_async(dispatch_get_main_queue(), ^{
         UIViewController *top = waimmortal_getTopViewController();
@@ -4436,7 +4667,7 @@ static BOOL waimmortal_interceptOutgoingCall(BOOL isVideo, BOOL isGroup, void (^
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"Call" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
             gWAICallPrompt = nil;
-            waimmortal_armCallBypassWindow(isVideo, isGroup);
+            waimmortal_armCallBypassWindow(isVideo, isGroup, callIDCopy, targetKeyCopy);
             tWAICallBypassDepth++;
             @try { proceedCopy(); }
             @finally { tWAICallBypassDepth--; }
@@ -4492,7 +4723,8 @@ static void (^waimmortal_makeCallCancelBlock(id completion))(void) {
     void (^proceed)(void) = ^{
         %orig(contactJIDs, arg2, isVideo, arg4);
     };
-    if (waimmortal_interceptOutgoingCall(isVideo, arg4 != nil, proceed, nil)) return;
+    NSString *target = waimmortal_normalizeCallTarget(arg4, contactJIDs);
+    if (waimmortal_interceptOutgoingCall(isVideo, arg4 != nil, nil, target, proceed, nil)) return;
     %orig(contactJIDs, arg2, isVideo, arg4);
 }
 
@@ -4501,7 +4733,11 @@ static void (^waimmortal_makeCallCancelBlock(id completion))(void) {
         %orig(params, completion);
     };
     void (^cancel)(void) = waimmortal_makeCallCancelBlock(completion);
-    if (waimmortal_interceptOutgoingCall(waimmortal_paramsIsVideo(params), waimmortal_paramsIsGroup(params), proceed, cancel)) return;
+    NSString *callID = waimmortal_callRandomIDString(waimmortal_safeObjectProperty(params, NSSelectorFromString(@"callRandomID")));
+    id groupJID = waimmortal_safeObjectProperty(params, @selector(groupJID));
+    id peers = waimmortal_safeObjectProperty(params, @selector(peerJIDs)) ?: waimmortal_safeObjectProperty(params, NSSelectorFromString(@"contactJIDs"));
+    NSString *target = waimmortal_normalizeCallTarget(groupJID, peers);
+    if (waimmortal_interceptOutgoingCall(waimmortal_paramsIsVideo(params), waimmortal_paramsIsGroup(params), callID, target, proceed, cancel)) return;
     %orig(params, completion);
 }
 
@@ -4510,7 +4746,7 @@ static void (^waimmortal_makeCallCancelBlock(id completion))(void) {
     void (^proceed)(void) = ^{
         %orig(to, src, video, from, acct, ts, rid, nfm, deeplink);
     };
-    if (waimmortal_interceptOutgoingCall(video, NO, proceed, nil)) return;
+    if (waimmortal_interceptOutgoingCall(video, NO, waimmortal_callRandomIDString(rid), waimmortal_normalizeCallTarget(nil, to), proceed, nil)) return;
     %orig(to, src, video, from, acct, ts, rid, nfm, deeplink);
 }
 
@@ -4519,7 +4755,7 @@ static void (^waimmortal_makeCallCancelBlock(id completion))(void) {
         %orig(to, src, video, from, acct, ts, rid, nfm, deeplink, foa, completion);
     };
     void (^cancel)(void) = waimmortal_makeCallCancelBlock(completion);
-    if (waimmortal_interceptOutgoingCall(video, NO, proceed, cancel)) return;
+    if (waimmortal_interceptOutgoingCall(video, NO, waimmortal_callRandomIDString(rid), waimmortal_normalizeCallTarget(nil, to), proceed, cancel)) return;
     %orig(to, src, video, from, acct, ts, rid, nfm, deeplink, foa, completion);
 }
 
@@ -4527,7 +4763,7 @@ static void (^waimmortal_makeCallCancelBlock(id completion))(void) {
     void (^proceed)(void) = ^{
         %orig(to, src, video, from, acct, noAB, ts);
     };
-    if (waimmortal_interceptOutgoingCall(video, NO, proceed, nil)) return;
+    if (waimmortal_interceptOutgoingCall(video, NO, nil, waimmortal_normalizeCallTarget(nil, to), proceed, nil)) return;
     %orig(to, src, video, from, acct, noAB, ts);
 }
 
@@ -4536,7 +4772,7 @@ static void (^waimmortal_makeCallCancelBlock(id completion))(void) {
         %orig(to, src, video, from, acct, noAB, ts, rid, sourceView, completion);
     };
     void (^cancel)(void) = waimmortal_makeCallCancelBlock(completion);
-    if (waimmortal_interceptOutgoingCall(video, NO, proceed, cancel)) return;
+    if (waimmortal_interceptOutgoingCall(video, NO, waimmortal_callRandomIDString(rid), waimmortal_normalizeCallTarget(nil, to), proceed, cancel)) return;
     %orig(to, src, video, from, acct, noAB, ts, rid, sourceView, completion);
 }
 
@@ -4545,7 +4781,7 @@ static void (^waimmortal_makeCallCancelBlock(id completion))(void) {
     void (^proceed)(void) = ^{
         %orig(to, src, video, acct, ts);
     };
-    if (waimmortal_interceptOutgoingCall(video, YES, proceed, nil)) return;
+    if (waimmortal_interceptOutgoingCall(video, YES, nil, waimmortal_normalizeCallTarget(nil, to), proceed, nil)) return;
     %orig(to, src, video, acct, ts);
 }
 
@@ -4554,7 +4790,7 @@ static void (^waimmortal_makeCallCancelBlock(id completion))(void) {
         %orig(to, src, video, group, acct, voiceChat, muted, ts, completion);
     };
     void (^cancel)(void) = waimmortal_makeCallCancelBlock(completion);
-    if (waimmortal_interceptOutgoingCall(video, YES, proceed, cancel)) return;
+    if (waimmortal_interceptOutgoingCall(video, YES, nil, waimmortal_normalizeCallTarget(group, to), proceed, cancel)) return;
     %orig(to, src, video, group, acct, voiceChat, muted, ts, completion);
 }
 
@@ -4563,7 +4799,7 @@ static void (^waimmortal_makeCallCancelBlock(id completion))(void) {
         %orig(to, src, video, group, acct, noAB, voiceChat, muted, ts, rid, completion);
     };
     void (^cancel)(void) = waimmortal_makeCallCancelBlock(completion);
-    if (waimmortal_interceptOutgoingCall(video, YES, proceed, cancel)) return;
+    if (waimmortal_interceptOutgoingCall(video, YES, waimmortal_callRandomIDString(rid), waimmortal_normalizeCallTarget(group, to), proceed, cancel)) return;
     %orig(to, src, video, group, acct, noAB, voiceChat, muted, ts, rid, completion);
 }
 
@@ -4742,15 +4978,27 @@ static BOOL waimmortal_anyOtherSceneActive(UIScene *excludedScene) {
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
         NSOperationQueue *mainQueue = [NSOperationQueue mainQueue];
         gWAIChatLockWasEnabled = [WAImmortalSettings sharedSettings].lockAllChats;
-        [nc addObserverForName:@"WAImmortalSettingsChangedNotification" object:nil queue:mainQueue usingBlock:^(NSNotification * _Nonnull note) {
-            if (gActiveTabBarController) {
-                waimmortal_updateTabsForController(gActiveTabBarController);
+        [nc addObserverForName:WAImmortalSettingsChangedNotification object:nil queue:mainQueue usingBlock:^(NSNotification * _Nonnull note) {
+            NSString *changedKey = note.userInfo[WAImmortalSettingsChangedKeyUserInfoKey];
+            BOOL all = (changedKey.length == 0);
+            if (all || [changedKey isEqualToString:@"hideChannelsTab"] || [changedKey isEqualToString:@"hideCommunitiesTab"]) {
+                if (gActiveTabBarController) {
+                    waimmortal_updateTabsForController(gActiveTabBarController);
+                }
             }
-            waimmortal_chatLockSettingsChanged();
-            waimmortal_refreshTrackedMessageCells();
+            if (all || [changedKey isEqualToString:@"lockAllChats"]) {
+                waimmortal_chatLockSettingsChanged();
+            }
+            if (all || [changedKey isEqualToString:@"antiRevoke"]) {
+                waimmortal_refreshTrackedMessageCells();
+            }
+            if (all || [changedKey isEqualToString:@"hideMetaAIButton"]) {
+                waimmortal_updateMetaAIVisibility();
+            }
         }];
         [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:mainQueue usingBlock:^(NSNotification * _Nonnull note) {
             atomic_store(&gWAIAppIsActive, NO);
+            waimmortal_clearCallBypassWindow();
             waimmortal_chatLockDidEnterBackground(nil);
             waimmortal_flushRevokedStoreIfNeeded();
         }];
@@ -4768,7 +5016,10 @@ static BOOL waimmortal_anyOtherSceneActive(UIScene *excludedScene) {
             waimmortal_chatLockWillResignActive(note.object);
         }];
         [nc addObserverForName:UISceneDidEnterBackgroundNotification object:nil queue:mainQueue usingBlock:^(NSNotification *note) {
-            if (!waimmortal_anyOtherSceneActive(note.object)) atomic_store(&gWAIAppIsActive, NO);
+            if (!waimmortal_anyOtherSceneActive(note.object)) {
+                atomic_store(&gWAIAppIsActive, NO);
+                waimmortal_clearCallBypassWindow();
+            }
             waimmortal_chatLockDidEnterBackground(note.object);
             waimmortal_flushRevokedStoreIfNeeded();
         }];

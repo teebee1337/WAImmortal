@@ -4,6 +4,14 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+NSString *const WAImmortalSettingsChangedNotification = @"WAImmortalSettingsChangedNotification";
+NSString *const WAImmortalSettingsChangedKeyUserInfoKey = @"key";
+
+static void waimmortal_postSettingsChanged(NSString *key) {
+    NSDictionary *info = key.length ? @{WAImmortalSettingsChangedKeyUserInfoKey: key} : nil;
+    [[NSNotificationCenter defaultCenter] postNotificationName:WAImmortalSettingsChangedNotification object:nil userInfo:info];
+}
+
 // Settings live in their own preferences domain inside WhatsApp's container
 // (Library/Preferences/com.turkbro.waimmortal.plist) instead of WhatsApp's standardUserDefaults.
 static NSString *const kWAImmortalSuiteName = @"com.turkbro.waimmortal";
@@ -411,7 +419,7 @@ NSString *waimmortal_biometryName(void) {
         if (!enabling && error && error.code == LAErrorPasscodeNotSet) {
             settings.lockAllChats = NO;
             [settings saveSettings];
-            [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil];
+            waimmortal_postSettingsChanged(@"lockAllChats");
             return;
         }
         [sender setOn:settings.lockAllChats animated:YES];
@@ -426,7 +434,7 @@ NSString *waimmortal_biometryName(void) {
     if (enabling) {
         settings.lockAllChats = YES;
         [settings saveSettings];
-        [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil];
+        waimmortal_postSettingsChanged(@"lockAllChats");
         return;
     }
     [sender setOn:YES animated:NO];
@@ -439,7 +447,7 @@ NSString *waimmortal_biometryName(void) {
                 settings.lockAllChats = NO;
                 [settings saveSettings];
                 [sender setOn:NO animated:YES];
-                [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil];
+                waimmortal_postSettingsChanged(@"lockAllChats");
             }
         });
     }];
@@ -447,36 +455,37 @@ NSString *waimmortal_biometryName(void) {
 
 - (void)switchChanged:(UISwitch *)sender {
     WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
+    NSString *changedKey = nil;
     switch (sender.tag) {
-        case 100: s.antiViewOnce = sender.isOn; break;
-        case 101: s.anonymousStatus = sender.isOn; break;
-        case 102: s.manualBlueTicks = sender.isOn; break;
-        case 103: s.disableTyping = sender.isOn; break;
-        case 104: s.antiRevoke = sender.isOn; break;
-        case 105: s.freezeLastSeen = sender.isOn; break;
-        case 106: s.stealthVoiceNotes = sender.isOn; break;
-        case 200: s.hideMetaAIButton = sender.isOn; break;
-        case 201: s.hideChannelsTab = sender.isOn; break;
-        case 202: s.hideCommunitiesTab = sender.isOn; break;
-        case 203: s.sendHaptics = sender.isOn; break;
-        case 204: s.shakeToOpen = sender.isOn; break;
-        case 300: s.voiceNoteExporter = sender.isOn; break;
-        case 301: s.statusDownloader = sender.isOn; break;
-        case 400: s.callConfirm = sender.isOn; break;
-        case 401: s.unlimitedPinnedChats = sender.isOn; break;
-        case 402: s.bypassForwardLimit = sender.isOn; break;
+        case 100: s.antiViewOnce = sender.isOn; changedKey = @"antiViewOnce"; break;
+        case 101: s.anonymousStatus = sender.isOn; changedKey = @"anonymousStatus"; break;
+        case 102: s.manualBlueTicks = sender.isOn; changedKey = @"manualBlueTicks"; break;
+        case 103: s.disableTyping = sender.isOn; changedKey = @"disableTyping"; break;
+        case 104: s.antiRevoke = sender.isOn; changedKey = @"antiRevoke"; break;
+        case 105: s.freezeLastSeen = sender.isOn; changedKey = @"freezeLastSeen"; break;
+        case 106: s.stealthVoiceNotes = sender.isOn; changedKey = @"stealthVoiceNotes"; break;
+        case 200: s.hideMetaAIButton = sender.isOn; changedKey = @"hideMetaAIButton"; break;
+        case 201: s.hideChannelsTab = sender.isOn; changedKey = @"hideChannelsTab"; break;
+        case 202: s.hideCommunitiesTab = sender.isOn; changedKey = @"hideCommunitiesTab"; break;
+        case 203: s.sendHaptics = sender.isOn; changedKey = @"sendHaptics"; break;
+        case 204: s.shakeToOpen = sender.isOn; changedKey = @"shakeToOpen"; break;
+        case 300: s.voiceNoteExporter = sender.isOn; changedKey = @"voiceNoteExporter"; break;
+        case 301: s.statusDownloader = sender.isOn; changedKey = @"statusDownloader"; break;
+        case 400: s.callConfirm = sender.isOn; changedKey = @"callConfirm"; break;
+        case 401: s.unlimitedPinnedChats = sender.isOn; changedKey = @"unlimitedPinnedChats"; break;
+        case 402: s.bypassForwardLimit = sender.isOn; changedKey = @"bypassForwardLimit"; break;
         case 404: [self changeChatLock:sender]; return;
-        case 500: s.hideOSUpdateBanner = sender.isOn; break;
+        case 500: s.hideOSUpdateBanner = sender.isOn; changedKey = @"hideOSUpdateBanner"; break;
     }
     [s saveSettings];
-    [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil];
+    waimmortal_postSettingsChanged(changedKey);
 }
 
 - (void)spoofProfileChanged:(UISegmentedControl *)sender {
     WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
     s.spoofProfile = (sender.selectedSegmentIndex == 1) ? 1 : 0;
     [s saveSettings];
-    [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil];
+    waimmortal_postSettingsChanged(@"spoofProfile");
 
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Restart Required"
                                                                    message:@"Spoof Profile changes apply after WhatsApp restarts. Restart WhatsApp now?"
@@ -494,7 +503,7 @@ NSString *waimmortal_biometryName(void) {
     NSInteger idx = sender.selectedSegmentIndex;
     s.archivedChatsPosition = (idx >= 0 && idx <= 2) ? idx : 0;
     [s saveSettings];
-    [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil];
+    waimmortal_postSettingsChanged(@"archivedChatsPosition");
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
