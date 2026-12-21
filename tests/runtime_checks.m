@@ -1535,6 +1535,16 @@ static int checkFullFeatures(void) {
     UITableViewController *settingsVC = [settingsVCClass new];
     [settingsVC loadViewIfNeeded];
     CHECK([[settingsVC tableView:settingsVC.tableView titleForHeaderInSection:0] isEqualToString:@"Privacy"]);
+    // Dark mode uses neutral charcoal instead of pitch-black OLED backgrounds.
+    {
+        UITraitCollection *darkTraits = [UITraitCollection traitCollectionWithUserInterfaceStyle:UIUserInterfaceStyleDark];
+        UIColor *bgDark = [settingsVC.tableView.backgroundColor resolvedColorWithTraitCollection:darkTraits];
+        UITableViewCell *rowDark = [settingsVC tableView:settingsVC.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
+        UIColor *cardDark = [rowDark.backgroundColor resolvedColorWithTraitCollection:darkTraits];
+        CGFloat br = 0, bg = 0, bb = 0, ba = 0, cr = 0, cg = 0, cb = 0, ca = 0;
+        CHECK([bgDark getRed:&br green:&bg blue:&bb alpha:&ba] && br > 0.08 && bg > 0.08 && bb > 0.08);
+        CHECK([cardDark getRed:&cr green:&cg blue:&cb alpha:&ca] && cr > br && cg > bg && cb > bb);
+    }
     CHECK([[settingsVC tableView:settingsVC.tableView titleForHeaderInSection:1] isEqualToString:@"Calls & Chats"]);
     CHECK([[settingsVC tableView:settingsVC.tableView titleForHeaderInSection:2] isEqualToString:@"Interface"]);
     UITableViewCell *lockCell = [settingsVC tableView:settingsVC.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:3 inSection:1]];

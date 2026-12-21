@@ -144,6 +144,42 @@ static void waimmortal_migrateLegacySettings(void) {
 // -------------------------------------------------------------
 // In-App Settings Table View Controller
 // -------------------------------------------------------------
+static UIColor *waimmortal_settingsBackgroundColor(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
+        if (traits.userInterfaceStyle == UIUserInterfaceStyleDark) {
+            return [UIColor colorWithRed:0.118 green:0.118 blue:0.125 alpha:1.0]; // #1E1E20 charcoal
+        }
+        return [UIColor systemGroupedBackgroundColor];
+    }];
+}
+
+static UIColor *waimmortal_settingsCardColor(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
+        if (traits.userInterfaceStyle == UIUserInterfaceStyleDark) {
+            return [UIColor colorWithRed:0.161 green:0.161 blue:0.173 alpha:1.0]; // #29292C elevated charcoal
+        }
+        return [UIColor secondarySystemGroupedBackgroundColor];
+    }];
+}
+
+static UIColor *waimmortal_settingsSeparatorColor(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
+        if (traits.userInterfaceStyle == UIUserInterfaceStyleDark) {
+            return [UIColor colorWithRed:0.227 green:0.227 blue:0.243 alpha:1.0]; // #3A3A3E
+        }
+        return [UIColor separatorColor];
+    }];
+}
+
+static UIColor *waimmortal_settingsSegmentSelectedColor(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
+        if (traits.userInterfaceStyle == UIUserInterfaceStyleDark) {
+            return [UIColor colorWithRed:0.282 green:0.282 blue:0.302 alpha:1.0]; // #48484D
+        }
+        return [UIColor whiteColor];
+    }];
+}
+
 @interface WAImmortalSegmentedCell : UITableViewCell
 @property (nonatomic, strong, readonly) UILabel *titleLabel;
 @property (nonatomic, strong, readonly) UILabel *subtitleLabel;
@@ -160,6 +196,7 @@ static void waimmortal_migrateLegacySettings(void) {
     self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
     if (self) {
         self.selectionStyle = UITableViewCellSelectionStyleNone;
+        self.backgroundColor = waimmortal_settingsCardColor();
         _titleLabel = [[UILabel alloc] init];
         _titleLabel.numberOfLines = 0;
         _titleLabel.adjustsFontForContentSizeCategory = YES;
@@ -174,6 +211,8 @@ static void waimmortal_migrateLegacySettings(void) {
         _subtitleLabel.textColor = [UIColor secondaryLabelColor];
 
         _segmentedControl = [[UISegmentedControl alloc] init];
+        _segmentedControl.backgroundColor = waimmortal_settingsBackgroundColor();
+        _segmentedControl.selectedSegmentTintColor = waimmortal_settingsSegmentSelectedColor();
 
         _stack = [[UIStackView alloc] initWithArrangedSubviews:@[_titleLabel, _subtitleLabel, _segmentedControl]];
         _stack.axis = UILayoutConstraintAxisVertical;
@@ -226,7 +265,19 @@ static void waimmortal_migrateLegacySettings(void) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"WAImmortal";
+    self.view.backgroundColor = waimmortal_settingsBackgroundColor();
+    self.tableView.backgroundColor = waimmortal_settingsBackgroundColor();
+    self.tableView.separatorColor = waimmortal_settingsSeparatorColor();
     self.navigationController.navigationBar.prefersLargeTitles = YES;
+    UINavigationBarAppearance *navBarAppearance = [[UINavigationBarAppearance alloc] init];
+    [navBarAppearance configureWithOpaqueBackground];
+    navBarAppearance.backgroundColor = waimmortal_settingsBackgroundColor();
+    navBarAppearance.shadowColor = waimmortal_settingsSeparatorColor();
+    UINavigationBarAppearance *scrollEdgeAppearance = [navBarAppearance copy];
+    scrollEdgeAppearance.shadowColor = [UIColor clearColor];
+    self.navigationItem.standardAppearance = navBarAppearance;
+    self.navigationItem.compactAppearance = navBarAppearance;
+    self.navigationItem.scrollEdgeAppearance = scrollEdgeAppearance;
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 64.0;
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(dismissSelf)];
@@ -351,6 +402,7 @@ NSString *waimmortal_biometryName(void) {
     if (!cell) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellID];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.backgroundColor = waimmortal_settingsCardColor();
         cell.textLabel.numberOfLines = 0;
         cell.textLabel.adjustsFontForContentSizeCategory = YES;
         cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
