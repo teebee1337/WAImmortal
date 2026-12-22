@@ -364,7 +364,7 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
         if (!hasShield && (existing.count > 0 || allowEmptyLeft)) {
             UIImage *img = nil;
             if (@available(iOS 13.0, *)) {
-                img = [UIImage systemImageNamed:@"shield.lefthalf.filled"];
+                img = [UIImage systemImageNamed:@"shield.lefthalf.filled"] ?: [UIImage systemImageNamed:@"shield.lefthalf.fill"];
             }
             UIBarButtonItem *shieldBtn = [[UIBarButtonItem alloc] initWithImage:img style:UIBarButtonItemStylePlain target:self action:@selector(waimmortal_openSettingsModal)];
             shieldBtn.tag = 99911;
@@ -430,7 +430,7 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
                     icon.isAccessibilityElement = NO;
                     icon.autoresizingMask = isRTL ? UIViewAutoresizingFlexibleLeftMargin : UIViewAutoresizingFlexibleRightMargin;
                     if (@available(iOS 13.0, *)) {
-                        icon.image = [UIImage systemImageNamed:@"shield.lefthalf.filled"];
+                        icon.image = [UIImage systemImageNamed:@"shield.lefthalf.filled"] ?: [UIImage systemImageNamed:@"shield.lefthalf.fill"];
                         icon.tintColor = [UIColor systemGreenColor];
                     }
                     [btn addSubview:icon];
@@ -533,6 +533,7 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
 // -------------------------------------------------------------
 @interface WAImmortalPendingReceipt : NSObject
 @property (nonatomic, weak) NSManagedObjectContext *context;
+@property (nonatomic, weak) NSPersistentStoreCoordinator *coordinator;
 @property (nonatomic, strong) NSManagedObjectID *objectID;
 @property (nonatomic, strong) id legacyMessage;
 @property (nonatomic, copy) NSString *jid;
@@ -610,6 +611,7 @@ static WAImmortalPendingReceipt *waimmortal_pendingReceipt(id message, NSString 
         NSManagedObject *managed = message;
         if (!managed.managedObjectContext || managed.objectID.isTemporaryID) return nil;
         entry.context = managed.managedObjectContext;
+        entry.coordinator = managed.managedObjectContext.persistentStoreCoordinator;
         entry.objectID = managed.objectID;
     } else {
         entry.legacyMessage = message;
@@ -664,7 +666,7 @@ static void waimmortal_sendReceiptBatch(XMPPConnectionMain *connection, NSArray<
     }
 }
 
-static void waimmortal_flushPendingReceipts(XMPPConnectionMain *connection, NSString *jid) {
+static void waimmortal_flushPendingReceiptsWithContext(XMPPConnectionMain *connection, NSString *jid, NSManagedObjectContext *fallbackContext) {
     if (!connection) return;
     NSMutableArray<WAImmortalPendingReceipt *> *all = [NSMutableArray array];
     @synchronized (waimmortal_receiptsLock()) {
@@ -681,10 +683,30 @@ static void waimmortal_flushPendingReceipts(XMPPConnectionMain *connection, NSSt
     }
     if (!all.count) return;
 
+    NSMapTable<NSPersistentStoreCoordinator *, NSManagedObjectContext *> *liveByPSC =
+        [NSMapTable weakToWeakObjectsMapTable];
+    if (fallbackContext && fallbackContext.persistentStoreCoordinator &&
+        (fallbackContext.concurrencyType == NSPrivateQueueConcurrencyType ||
+         fallbackContext.concurrencyType == NSMainQueueConcurrencyType)) {
+        [liveByPSC setObject:fallbackContext forKey:fallbackContext.persistentStoreCoordinator];
+    }
+    for (WAImmortalPendingReceipt *entry in all) {
+        NSManagedObjectContext *ctx = entry.context;
+        if (ctx && ctx.persistentStoreCoordinator &&
+            (ctx.concurrencyType == NSPrivateQueueConcurrencyType ||
+             ctx.concurrencyType == NSMainQueueConcurrencyType) &&
+            ![liveByPSC objectForKey:ctx.persistentStoreCoordinator]) {
+            [liveByPSC setObject:ctx forKey:ctx.persistentStoreCoordinator];
+        }
+    }
+
     NSMapTable<NSManagedObjectContext *, NSMutableArray *> *byContext = [NSMapTable strongToStrongObjectsMapTable];
     NSMutableArray *other = [NSMutableArray array];
     for (WAImmortalPendingReceipt *entry in all) {
         NSManagedObjectContext *context = entry.context;
+        if (!context && entry.objectID && entry.coordinator) {
+            context = [liveByPSC objectForKey:entry.coordinator];
+        }
         if (!context ||
             (context.concurrencyType != NSPrivateQueueConcurrencyType &&
              context.concurrencyType != NSMainQueueConcurrencyType)) {
@@ -709,6 +731,10 @@ static void waimmortal_flushPendingReceipts(XMPPConnectionMain *connection, NSSt
         }
     }
     if (other.count) waimmortal_sendReceiptBatch(connection, other, nil);
+}
+
+static void waimmortal_flushPendingReceipts(XMPPConnectionMain *connection, NSString *jid) {
+    waimmortal_flushPendingReceiptsWithContext(connection, jid, nil);
 }
 
 static void waimmortal_flushAllPendingReceipts(void) {
@@ -756,8 +782,8 @@ static XMPPConnectionMain *waimmortal_receiptConnection(id sender, id message, N
             NSArray<WAImmortalPendingReceipt *> *entries = waimmortal_connectionChats(connection, NO)[jid];
             if (!entries.count) continue;
             for (WAImmortalPendingReceipt *entry in entries) {
-                if (context && (entry.context == context ||
-                                (psc && entry.context.persistentStoreCoordinator == psc))) {
+                NSPersistentStoreCoordinator *entryPSC = entry.context.persistentStoreCoordinator ?: entry.coordinator;
+                if (context && (entry.context == context || (psc && entryPSC == psc))) {
                     sameAccount = YES;
                     break;
                 }
@@ -945,7 +971,9 @@ static void waimmortal_handleOutgoingMessageSent(id msg, id sender) {
 
     NSString *jid = waimmortal_stringFromJID(waimmortal_safeObjectProperty(msg, @selector(chatJID)));
     if (jid.length && !waimmortal_isStatusJID(jid)) {
-        waimmortal_flushPendingReceipts(waimmortal_receiptConnection(sender, msg, jid), jid);
+        NSManagedObjectContext *replyContext = [msg isKindOfClass:[NSManagedObject class]] ?
+            [(NSManagedObject *)msg managedObjectContext] : nil;
+        waimmortal_flushPendingReceiptsWithContext(waimmortal_receiptConnection(sender, msg, jid), jid, replyContext);
     }
 }
 
@@ -1271,11 +1299,13 @@ static void waimmortal_refreshTrackedMessageCells(void) {
 
 - (void)setCellData:(id)cellData bindingProps:(id)props alwaysHighlighted:(BOOL)highlighted highlightedWords:(id)words {
     %orig(cellData, props, highlighted, words);
+    if ([NSThread isMainThread]) [waimmortal_trackedMessageCells() addObject:self];
     waimmortal_updateRevokedBadgeForView(self);
 }
 
 - (void)updateContainerViewWithCellData:(id)cellData bindingProps:(id)props {
     %orig(cellData, props);
+    if ([NSThread isMainThread]) [waimmortal_trackedMessageCells() addObject:self];
     waimmortal_updateRevokedBadgeForView(self);
 }
 
@@ -2883,6 +2913,29 @@ static void waimmortal_finishPhotosSave(BOOL success, NSString *tempPath) {
     waimmortal_finishPhotosSaveWithPreviewFlag(success, tempPath, NO);
 }
 
+static BOOL waimmortal_isVideoExtension(NSString *ext) {
+    if (!ext.length) return NO;
+    NSString *lower = [ext lowercaseString];
+    return [lower isEqualToString:@"mp4"] || [lower isEqualToString:@"mov"] ||
+           [lower isEqualToString:@"m4v"] || [lower isEqualToString:@"3gp"];
+}
+
+static BOOL waimmortal_isVideoHeaderData(NSData *data) {
+    if (data.length < 12) return NO;
+    const uint8_t *b = (const uint8_t *)data.bytes;
+    if (b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p') {
+        if ((b[8] == 'm' && b[9] == 'p' && b[10] == '4') ||
+            (b[8] == 'i' && b[9] == 's' && b[10] == 'o') ||
+            (b[8] == 'M' && b[9] == '4' && b[10] == 'V') ||
+            (b[8] == 'q' && b[9] == 't' && b[10] == ' ') ||
+            (b[8] == '3' && b[9] == 'g' && b[10] == 'p') ||
+            (b[8] == 'a' && b[9] == 'v' && b[10] == 'c')) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 // Saves the original file when Photos understands it (keeps full quality + metadata), else re-encodes.
 static void waimmortal_saveMediaFileToPhotos(NSString *mediaPath) {
     if (!mediaPath.length) {
@@ -2891,20 +2944,28 @@ static void waimmortal_saveMediaFileToPhotos(NSString *mediaPath) {
     }
     NSString *pathCopy = [mediaPath copy];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSData *data = [NSData dataWithContentsOfFile:pathCopy options:NSDataReadingMappedIfSafe error:nil];
-        NSString *imageUTI = waimmortal_imageUTIForData(data);
-        UIImage *img = imageUTI ? nil : (data.length > 0 ? [UIImage imageWithData:data] : nil);
-        if (!imageUTI && !img) {
-            img = [UIImage imageWithContentsOfFile:pathCopy];
-        }
-
+        NSString *ext = [pathCopy.pathExtension lowercaseString];
+        NSData *data = nil;
+        NSString *imageUTI = nil;
+        UIImage *img = nil;
         NSURL *videoURL = nil;
         NSString *tempVideoPath = nil;
-        if (!imageUTI && !img) {
-            NSString *ext = [pathCopy.pathExtension lowercaseString];
-            if ([ext isEqualToString:@"mp4"] || [ext isEqualToString:@"mov"] || [ext isEqualToString:@"m4v"]) {
-                videoURL = [NSURL fileURLWithPath:pathCopy];
-            } else {
+
+        if (waimmortal_isVideoExtension(ext)) {
+            videoURL = [NSURL fileURLWithPath:pathCopy];
+        } else {
+            data = [NSData dataWithContentsOfFile:pathCopy options:NSDataReadingMappedIfSafe error:nil];
+            BOOL isVideo = waimmortal_isVideoHeaderData(data);
+            if (!isVideo) {
+                imageUTI = waimmortal_imageUTIForData(data);
+                if (!imageUTI) {
+                    img = data.length > 0 ? [UIImage imageWithData:data] : nil;
+                    if (!img) {
+                        img = [UIImage imageWithContentsOfFile:pathCopy];
+                    }
+                }
+            }
+            if (!imageUTI && !img) {
                 tempVideoPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
                     [NSString stringWithFormat:@"waimmortal_status_%@.mp4", [NSUUID UUID].UUIDString]];
                 if ([[NSFileManager defaultManager] copyItemAtPath:pathCopy toPath:tempVideoPath error:nil]) {
@@ -4256,10 +4317,21 @@ static UIView *waimmortal_makeChatLockOverlayView(UIViewController *chatVC, CGRe
     return overlay;
 }
 
+@interface WAImmortalWeakNavBar : NSObject
+@property (nonatomic, weak) UINavigationBar *navBar;
+@end
+
+@implementation WAImmortalWeakNavBar
+@end
+
 static void waimmortal_setChatNavBarDisabled(UIViewController *vc, BOOL disabled) {
-    UINavigationBar *navBar = vc.navigationController.navigationBar;
     if (disabled) {
+        UINavigationBar *navBar = vc.navigationController.navigationBar;
         if (!navBar) return;
+        WAImmortalWeakNavBar *existingBox = objc_getAssociatedObject(vc, &kWAChatDisabledNavBarKey);
+        if (existingBox && existingBox.navBar && existingBox.navBar != navBar) {
+            waimmortal_setChatNavBarDisabled(vc, NO);
+        }
         NSHashTable<UIViewController *> *holders = objc_getAssociatedObject(navBar, &kWANavBarLockHoldersKey);
         if (!holders) {
             holders = [NSHashTable weakObjectsHashTable];
@@ -4268,10 +4340,15 @@ static void waimmortal_setChatNavBarDisabled(UIViewController *vc, BOOL disabled
         if (holders.allObjects.count > 0 || navBar.userInteractionEnabled) {
             [holders addObject:vc];
             navBar.userInteractionEnabled = NO;
-            objc_setAssociatedObject(vc, &kWAChatDisabledNavBarKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            WAImmortalWeakNavBar *box = [WAImmortalWeakNavBar new];
+            box.navBar = navBar;
+            objc_setAssociatedObject(vc, &kWAChatDisabledNavBarKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-    } else if ([objc_getAssociatedObject(vc, &kWAChatDisabledNavBarKey) boolValue]) {
+    } else {
+        WAImmortalWeakNavBar *box = objc_getAssociatedObject(vc, &kWAChatDisabledNavBarKey);
+        if (!box) return;
         objc_setAssociatedObject(vc, &kWAChatDisabledNavBarKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        UINavigationBar *navBar = box.navBar ?: vc.navigationController.navigationBar;
         if (!navBar) return;
         NSHashTable<UIViewController *> *holders = objc_getAssociatedObject(navBar, &kWANavBarLockHoldersKey);
         [holders removeObject:vc];
@@ -4359,7 +4436,7 @@ static void waimmortal_removeOverlayFromHost(UIView *host, BOOL animated) {
 
 static void waimmortal_removeChatLockOverlay(UIViewController *vc, BOOL animated) {
     BOOL hidAcc = [objc_getAssociatedObject(vc, &kWAChatHidAccessoryKey) boolValue];
-    BOOL disabledNav = [objc_getAssociatedObject(vc, &kWAChatDisabledNavBarKey) boolValue];
+    BOOL disabledNav = (objc_getAssociatedObject(vc, &kWAChatDisabledNavBarKey) != nil);
     NSHashTable<UIView *> *tracked = objc_getAssociatedObject(vc, &kWAChatExtraOverlaysKey);
     UIView *root = vc.viewIfLoaded;
     BOOL hasRootOverlay = (root && [root viewWithTag:kWAIChatLockOverlayTag] != nil);
@@ -4528,6 +4605,7 @@ static void waimmortal_authenticateChat(UIViewController *vc) {
     [waimmortal_visibleChatVCs() removeObject:self];
     if ([self isMovingFromParentViewController] || [self isBeingDismissed]) {
         waimmortal_invalidateChatApproval(self);
+        waimmortal_removeChatLockOverlay(self, NO);
     }
 }
 

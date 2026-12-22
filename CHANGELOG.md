@@ -1,13 +1,15 @@
 # Changelog
 
-## 2027.1.3 (2026-12-22 09:35)
+## 2027.1.3 (2026-12-23 01:43)
 - Added `NSDictionary` and `NSData` `initWithContentsOf*:` hooks in `CoreHooks.x` so `SystemVersion.plist` reads through initializer paths are also rewritten, and resolved `_orig_WASystemVersion` / `_orig_WASystemVersionFromOSVersion` via `dlsym` before inline hooking.
+- Hardened `JailedHook.m` and `WAVersionRuntime.h`: added `arm64e` PAC re-signing (`ptrauth_auth_and_resign`) when rebinding `__auth_got` slots, followed same-image `B` thunks with deduplication for replacement-only inline hooks (`WAIsPlatformDeprecated` / `WAShouldShowPlatformDeprecationNags`), skipped `BRAA`/`BRAB` tail-branch thunks, synced `_orig_fopen_darwin_extsn` when `fopen$DARWIN_EXTSN` aliases `fopen`, hooked 0-arg `RegistrationAttestationManagerImpl -prepare`, and added `WAGraphQLHTTPUserAgent +wamoSubStyleUserAgentWithAbProperties:`.
+- Tracked `WAMessageContainerView` on cell binding even before the first revoked message so live Anti-Revoke badges appear immediately on non-table-cell hosts, and short-circuited video files in `waimmortal_saveMediaFileToPhotos` to avoid redundant `UIImage` decode passes and `hevc` `ftyp` misclassification.
 - Extended Unlimited Pinned Chats to block oldest-pin eviction across `WAChatStorage`, `WAMutableChatSession`, `WAAppStateSyncService` and `WAPinChatDelegate`.
-- Flushed queued manual read receipts across tracked XMPP connections when Manual Blue Ticks is disabled.
-- Sized `WAImmortalArchivedFooterView` to its preferred Dynamic Type height and fixed double-scaled toast font sizing.
-- Excluded WAImmortal Settings sheets from Chat Lock extra overlays, kept the lock overlay up when a locked chat cannot pop or dismiss and switched Chat Lock settings updates to lock all active tracked chats.
-- Skipped starting a background task in `waimmortal_flushRevokedStoreIfNeeded` when the Anti-Revoke store is not dirty.
-- Generated `.theos/CoreHooks.m` atomically in a `before-all::` target in `WAImmortal_Lite/Makefile`.
+- Flushed queued manual read receipts across tracked XMPP connections when Manual Blue Ticks is disabled, and retained each entry's `NSPersistentStoreCoordinator` so queued receipts still match and flush if their transient `NSManagedObjectContext` deallocates before reply.
+- Sized `WAImmortalArchivedFooterView` to its preferred Dynamic Type height, fixed double-scaled toast font sizing, and added an iOS 14 SF Symbol fallback (`shield.lefthalf.fill`) for the Settings shield icon.
+- Excluded WAImmortal Settings sheets from Chat Lock extra overlays, kept the lock overlay up when a locked chat cannot pop or dismiss, switched Chat Lock settings updates to lock all active tracked chats, and tracked locked `UINavigationBar` instances via weak holders with `viewDidDisappear:` cleanup so detached chats never leave navigation bars unresponsive.
+- Skipped starting a background task in `waimmortal_flushRevokedStoreIfNeeded` when the Anti-Revoke store is not dirty, and added bounded retry on write failure.
+- Generated `.theos/CoreHooks.m` atomically in a `before-all::` target in `WAImmortal_Lite/Makefile` and expanded `tests/runtime_checks.m` with regression coverage for detached Chat Lock nav-bar recovery and Manual Blue Ticks coordinator fallback.
 
 ## 2027.1.2 (2026-12-22 01:39)
 - Changed `Depends:` in `WAImmortal/control` and `WAImmortal_Lite/control` from `ellekit` to `mobilesubstrate` so rootful iOS 14 jailbreaks (Taurine/libhooker, unc0ver/Substitute, checkra1n) install cleanly alongside rootless ElleKit (which declares `Provides: mobilesubstrate`). Set base `Architecture: iphoneos-arm` so `ROOTFUL=1` builds need no manual `control` edit while rootless builds auto-emit `iphoneos-arm64`, updated package descriptions for iOS 14+ and added `tests/test_control.py`.

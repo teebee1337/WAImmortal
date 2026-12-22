@@ -118,6 +118,24 @@ static NSString *waimmortal_rewriteUserAgentString(NSString *ua) {
 
 typedef void (*WAHookFnPtr)(void *, void *, void **);
 
+static BOOL waimmortal_isShortARM64Stub(const uint32_t *insnPtr, int *outIdx, uint32_t *outInsn) {
+    // ARM64 inline trampolines patch up to 16 bytes (4 instructions). Skip 4-byte B thunks
+    // and <16-byte functions that return or tail-branch in instructions 0..2.
+    for (int i = 0; i < 3; i++) {
+        uint32_t insn = 0;
+        memcpy(&insn, insnPtr + i, sizeof(insn));
+        if ((insn & 0xFC000000) == 0x14000000 ||
+            (insn & 0xFFFFFC1F) == 0xD61F0000 ||
+            (insn & 0xFEFFF800) == 0xD61F0800 ||
+            insn == 0xD65F03C0 || insn == 0xD65F0BFF || insn == 0xD65F0FFF) {
+            if (outIdx) *outIdx = i;
+            if (outInsn) *outInsn = insn;
+            return YES;
+        }
+    }
+    return NO;
+}
+
 static void waimmortal_safelyHookSymbol(const char *name, void *replacement, void **orig, WAHookFnPtr hookFn, const char *logTag) {
     if (!hookFn) return;
     void *sym = dlsym(RTLD_DEFAULT, name);
@@ -136,20 +154,51 @@ static void waimmortal_safelyHookSymbol(const char *name, void *replacement, voi
     const uint32_t *insnPtr = (const uint32_t *)sym;
 #endif
     if ((uintptr_t)insnPtr % sizeof(uint32_t)) return;
-    // ARM64 inline trampolines patch up to 16 bytes (4 instructions). Skip 4-byte B thunks
-    // and <16-byte functions that return or tail-branch in instructions 0..2.
-    for (int i = 0; i < 3; i++) {
-        uint32_t insn = 0;
-        memcpy(&insn, insnPtr + i, sizeof(insn));
-        if ((insn & 0xFC000000) == 0x14000000 ||
-            (insn & 0xFFFFFC1F) == 0xD61F0000 ||
-            insn == 0xD65F03C0 || insn == 0xD65F0BFF || insn == 0xD65F0FFF) {
-            NSLog(@"[%s] Skipping short ARM64 stub at %s (insn[%d]=0x%08x)", logTag, name, i, insn);
+
+    void *targetSym = sym;
+    const uint32_t *targetInsnPtr = insnPtr;
+    uint32_t insn0 = 0;
+    memcpy(&insn0, insnPtr, sizeof(insn0));
+    // For replacement-only hooks (orig == NULL), follow a single same-image unconditional B thunk
+    // (e.g., WAIsPlatformDeprecated / WAShouldShowPlatformDeprecationNags -> shared body).
+    if (!orig && (insn0 & 0xFC000000) == 0x14000000) {
+        int32_t imm26 = (int32_t)(insn0 & 0x03FFFFFFU);
+        if (imm26 & 0x02000000) imm26 -= 0x04000000;
+        const uint32_t *branchTarget = insnPtr + imm26;
+        Dl_info srcInfo, dstInfo;
+        if (dladdr(insnPtr, &srcInfo) != 0 && dladdr(branchTarget, &dstInfo) != 0 &&
+            srcInfo.dli_fbase != NULL && srcInfo.dli_fbase == dstInfo.dli_fbase) {
+            targetInsnPtr = branchTarget;
+#if __has_feature(ptrauth_calls)
+            targetSym = ptrauth_sign_unauthenticated((void *)branchTarget, ptrauth_key_asia, 0);
+#else
+            targetSym = (void *)branchTarget;
+#endif
+        }
+    }
+
+    static uintptr_t hookedTargets[64];
+    static size_t hookedCount = 0;
+    uintptr_t targetAddr = (uintptr_t)targetInsnPtr;
+    for (size_t i = 0; i < hookedCount; i++) {
+        if (hookedTargets[i] == targetAddr) {
+            NSLog(@"[%s] Skipping already-hooked alias %s", logTag, name);
             return;
         }
     }
-    hookFn(sym, replacement, orig);
-    NSLog(@"[%s] Successfully hooked symbol %s", logTag, name);
+
+    int stubIdx = 0;
+    uint32_t stubInsn = 0;
+    if (waimmortal_isShortARM64Stub(targetInsnPtr, &stubIdx, &stubInsn)) {
+        NSLog(@"[%s] Skipping short ARM64 stub at %s (insn[%d]=0x%08x)", logTag, name, stubIdx, stubInsn);
+        return;
+    }
+
+    if (hookedCount < sizeof(hookedTargets) / sizeof(hookedTargets[0])) {
+        hookedTargets[hookedCount++] = targetAddr;
+    }
+    hookFn(targetSym, replacement, orig);
+    NSLog(@"[%s] Successfully hooked symbol %s%s", logTag, name, (targetInsnPtr != insnPtr) ? " (via thunk)" : "");
 }
 
 static Method waimmortal_resolveInstanceMethod(Class cls, SEL sel) {
@@ -318,6 +367,24 @@ static void waimmortal_installRegistrationAndIntegrityHooks(const char *logTag) 
         if (!regAttestCls) continue;
         SEL clearCacheSel = NSSelectorFromString(@"clearCache");
 
+        SEL prep0Sel = NSSelectorFromString(@"prepare");
+        Method pm0 = waimmortal_resolveInstanceMethod(regAttestCls, prep0Sel);
+        if (pm0 && method_getNumberOfArguments(pm0) == 2) {
+            char ret[16] = {0};
+            method_getReturnType(pm0, ret, sizeof(ret));
+            if (ret[0] == 'v') {
+                IMP orig = method_getImplementation(pm0);
+                IMP hook = imp_implementationWithBlock(^(id receiver) {
+                    waimmortal_initSpoofConfig();
+                    if (gShouldSpoofNetwork) {
+                        waimmortal_invokeZeroArgVoidIfPresent(receiver, clearCacheSel);
+                    }
+                    ((void (*)(id, SEL))orig)(receiver, prep0Sel);
+                });
+                class_replaceMethod(regAttestCls, prep0Sel, hook, method_getTypeEncoding(pm0));
+            }
+        }
+
         SEL prepSel = NSSelectorFromString(@"prepareWithCompletion:");
         Method pm = waimmortal_resolveInstanceMethod(regAttestCls, prepSel);
         if (pm && method_getNumberOfArguments(pm) == 3) {
@@ -434,7 +501,8 @@ static void waimmortal_installRegistrationAndIntegrityHooks(const char *logTag) 
             @"facebookStyleUserAgentWithUnprocessedLanguageWithAbProperties:",
             @"waffleStyleUserAgentWithAbProperties:",
             @"inAppSupportStyleUserAgentWithAbProperties:",
-            @"pitaStyleUserAgentWithAbProperties:"
+            @"pitaStyleUserAgentWithAbProperties:",
+            @"wamoSubStyleUserAgentWithAbProperties:"
         ];
         for (NSString *s in sels) {
             SEL sel = NSSelectorFromString(s);
@@ -923,6 +991,8 @@ static void waimmortal_installCoreRuntimeHooks(const char *logTag) {
         waimmortal_safelyHookSymbol("fopen", (void *)&_new_fopen, (void **)&_orig_fopen, inlineHook, logTag);
         if (fopenExtsnSym && fopenExtsnSym != fopenSym) {
             waimmortal_safelyHookSymbol("fopen$DARWIN_EXTSN", (void *)&_new_fopen_darwin_extsn, (void **)&_orig_fopen_darwin_extsn, inlineHook, logTag);
+        } else {
+            _orig_fopen_darwin_extsn = _orig_fopen;
         }
         waimmortal_safelyHookSymbol("CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile, inlineHook, logTag);
         waimmortal_safelyHookSymbol("WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion, inlineHook, logTag);

@@ -10,6 +10,9 @@
 #include <mach-o/loader.h>
 #include <mach-o/nlist.h>
 #include <os/lock.h>
+#if __has_feature(ptrauth_calls)
+#include <ptrauth.h>
+#endif
 
 #ifdef WAIMMORTAL_JAILED
 void MSHookMessageEx(Class _class, SEL message, IMP hook, IMP *old) {
@@ -68,7 +71,9 @@ static void perform_rebinding_with_section(struct rebindings_entry *rebindings,
                                            uint32_t strsize,
                                            const uint32_t *indirect_symtab,
                                            uint32_t nindirectsyms,
-                                           int is_data_const) {
+                                           int is_data_const,
+                                           int is_auth_got) {
+    (void)is_auth_got;
     if (section->reserved1 >= nindirectsyms) return;
     uint32_t *indirect_symbol_indices = (uint32_t *)(indirect_symtab + section->reserved1);
     void **indirect_symbol_bindings = (void **)((uintptr_t)slide + section->addr);
@@ -102,10 +107,17 @@ static void perform_rebinding_with_section(struct rebindings_entry *rebindings,
         while (cur) {
             for (size_t j = 0; j < cur->rebindings_nel; j++) {
                 if (strcmp(&symbol_name[1], cur->rebindings[j].name) == 0) {
+                    void *orig_val = indirect_symbol_bindings[i];
+#if __has_feature(ptrauth_calls)
+                    if (is_auth_got && orig_val != NULL) {
+                        orig_val = ptrauth_auth_and_resign(orig_val, ptrauth_key_asia, &indirect_symbol_bindings[i],
+                                                           ptrauth_key_function_pointer, 0);
+                    }
+#endif
                     if (cur->rebindings[j].replaced != NULL &&
                         *(cur->rebindings[j].replaced) == NULL &&
-                        indirect_symbol_bindings[i] != cur->rebindings[j].replacement) {
-                        *(cur->rebindings[j].replaced) = indirect_symbol_bindings[i];
+                        orig_val != cur->rebindings[j].replacement) {
+                        *(cur->rebindings[j].replaced) = orig_val;
                     }
                     vm_address_t page = trunc_page((vm_address_t)&indirect_symbol_bindings[i]);
                     if (page != last_rw_page) {
@@ -124,7 +136,14 @@ static void perform_rebinding_with_section(struct rebindings_entry *rebindings,
                         }
                         last_rw_page = page;
                     }
-                    indirect_symbol_bindings[i] = cur->rebindings[j].replacement;
+                    void *new_val = cur->rebindings[j].replacement;
+#if __has_feature(ptrauth_calls)
+                    if (is_auth_got && new_val != NULL) {
+                        new_val = ptrauth_auth_and_resign(new_val, ptrauth_key_function_pointer, 0,
+                                                          ptrauth_key_asia, &indirect_symbol_bindings[i]);
+                    }
+#endif
+                    indirect_symbol_bindings[i] = new_val;
                     goto symbol_loop;
                 }
             }
@@ -223,10 +242,11 @@ static void rebind_symbols_for_image(struct rebindings_entry *rebindings,
                     (const struct section_64 *)(cur + sizeof(struct segment_command_64)) + j;
                 uint32_t type = sect->flags & SECTION_TYPE;
                 if (type == S_LAZY_SYMBOL_POINTERS || type == S_NON_LAZY_SYMBOL_POINTERS) {
+                    int is_auth_got = (strncmp(sect->sectname, "__auth_got", sizeof(sect->sectname)) == 0);
                     perform_rebinding_with_section(rebindings, sect, slide, symtab, symtab_cmd->nsyms,
                                                    strtab, symtab_cmd->strsize,
                                                    indirect_symtab, dysymtab_cmd->nindirectsyms,
-                                                   is_data_const);
+                                                   is_data_const, is_auth_got);
                 }
             }
         }

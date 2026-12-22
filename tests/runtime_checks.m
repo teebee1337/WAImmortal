@@ -218,10 +218,12 @@
 @interface WAChatViewController : UIViewController
 @property (strong) id chatSession;
 @property (strong) UIView *mockAccessory;
+@property BOOL mockMovingFromParent;
 @end
 @implementation WAChatViewController
 - (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; }
 - (void)viewDidDisappear:(BOOL)animated { [super viewDidDisappear:animated]; }
+- (BOOL)isMovingFromParentViewController { return self.mockMovingFromParent || [super isMovingFromParentViewController]; }
 - (UIView *)inputAccessoryView { return self.mockAccessory; }
 @end
 
@@ -867,16 +869,56 @@ static int checkChatLock(id settings) {
     [chatNav.view removeFromSuperview];
     navWindow.rootViewController = nil;
 
-    // Turning off Chat Lock must still work if the device passcode was later removed.
+    // Detaching a locked chat from its navigation controller must still re-enable the navigation bar:
+    // both via viewDidDisappear: (moving from parent) and when Chat Lock is turned off after detach.
+    deferUnlock = YES;
+    UIViewController *rootChatList = [UIViewController new];
+    UINavigationController *detachNav = [[UINavigationController alloc] initWithRootViewController:rootChatList];
+    UIWindow *detachWindow = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 320, 480)];
+    detachWindow.rootViewController = detachNav;
+    [detachWindow addSubview:detachNav.view];
+
+    WAChatViewController *poppedLockedChat = [WAChatViewController new];
+    poppedLockedChat.chatSession = [NSObject new];
+    [detachNav pushViewController:poppedLockedChat animated:NO];
+    [poppedLockedChat loadViewIfNeeded];
+    [poppedLockedChat viewWillAppear:NO];
+    settleMainQueue();
+    CHECK([poppedLockedChat.view viewWithTag:888777] != nil && !detachNav.navigationBar.userInteractionEnabled);
+    [detachNav popViewControllerAnimated:NO];
+    CHECK(poppedLockedChat.navigationController == nil);
+    poppedLockedChat.mockMovingFromParent = YES;
+    [poppedLockedChat viewDidDisappear:NO];
+    CHECK([poppedLockedChat.view viewWithTag:888777] == nil && detachNav.navigationBar.userInteractionEnabled);
+    pendingUnlock = nil;
+
+    WAChatViewController *orphanedLockedChat = [WAChatViewController new];
+    orphanedLockedChat.chatSession = [NSObject new];
+    [detachNav pushViewController:orphanedLockedChat animated:NO];
+    [orphanedLockedChat loadViewIfNeeded];
+    [orphanedLockedChat viewWillAppear:NO];
+    settleMainQueue();
+    CHECK([orphanedLockedChat.view viewWithTag:888777] != nil && !detachNav.navigationBar.userInteractionEnabled);
+    [detachNav setViewControllers:@[rootChatList] animated:NO];
+    CHECK(orphanedLockedChat.navigationController == nil && !detachNav.navigationBar.userInteractionEnabled);
+    pendingUnlock = nil;
+    deferUnlock = NO;
+
+    // Turning off Chat Lock must still work if the device passcode was later removed,
+    // and must re-enable a nav bar whose locked chat is already detached.
     available = NO;
     policyError = [NSError errorWithDomain:LAErrorDomain code:LAErrorPasscodeNotSet userInfo:nil];
     toggle.on = NO;
     changeLock(presenter, change, toggle);
+    settleMainQueue();
     CHECK(!toggle.isOn && ![[settings valueForKey:@"lockAllChats"] boolValue]);
+    CHECK([orphanedLockedChat.view viewWithTag:888777] == nil && detachNav.navigationBar.userInteractionEnabled);
+    [detachNav.view removeFromSuperview];
+    detachWindow.rootViewController = nil;
     policyError = nil;
 
     [UIView setAnimationsEnabled:YES];
-    puts("PASS Chat Lock covers pushed screens, disables nav bar while locked and rejects stale authentication replies");
+    puts("PASS Chat Lock covers pushed screens, restores detached nav bars and rejects stale authentication replies");
     return 0;
 }
 
@@ -1244,6 +1286,44 @@ static int checkManualReceipts(id settings) {
     CHECK(!other.submitted.count);
     [settings setValue:@NO forKey:@"manualBlueTicks"];
 
+    // Queued receipts whose transient MOC deallocates before reply must still match and flush
+    // via a sibling MOC on the same NSPersistentStoreCoordinator.
+    NSPersistentStoreCoordinator *coordStore = [[NSPersistentStoreCoordinator alloc] initWithManagedObjectModel:model];
+    CHECK([coordStore addPersistentStoreWithType:NSInMemoryStoreType configuration:nil URL:nil options:nil error:nil]);
+    XMPPConnectionMain *coordConn = [XMPPConnectionMain new];
+    coordConn.loggedIn = YES;
+    WAMessageSender *coordSender = [WAMessageSender new];
+    [settings setValue:@YES forKey:@"manualBlueTicks"];
+    __block NSManagedObjectID *transientMsgID = nil;
+    __weak NSManagedObjectContext *weakTransientCtx = nil;
+    @autoreleasepool {
+        NSManagedObjectContext *transientCtx = [[NSManagedObjectContext alloc] initWithConcurrencyType:NSPrivateQueueConcurrencyType];
+        transientCtx.persistentStoreCoordinator = coordStore;
+        weakTransientCtx = transientCtx;
+        __block WATestReceiptMessage *incoming = nil;
+        __block BOOL saved = NO;
+        [transientCtx performBlockAndWait:^{
+            incoming = [[WATestReceiptMessage alloc] initWithEntity:entity insertIntoManagedObjectContext:transientCtx];
+            incoming.chatJID = @"transient-chat";
+            saved = [transientCtx save:nil];
+            transientMsgID = incoming.objectID;
+        }];
+        CHECK(saved && transientMsgID && !transientMsgID.isTemporaryID);
+        [coordConn sendReadReceiptsForMessagesIfNeeded:@[incoming]];
+        incoming = nil;
+    }
+    settleMainQueue();
+    CHECK(weakTransientCtx == nil && !coordConn.submitted.count);
+    NSManagedObjectContext *replyCtx = [[NSManagedObjectContext alloc] initWithConcurrencyType:NSMainQueueConcurrencyType];
+    replyCtx.persistentStoreCoordinator = coordStore;
+    WATestReceiptMessage *replyMsg = [[WATestReceiptMessage alloc] initWithEntity:entity insertIntoManagedObjectContext:replyCtx];
+    replyMsg.chatJID = @"transient-chat";
+    CHECK([replyCtx save:nil]);
+    [coordSender sendMessage:replyMsg];
+    settleMainQueue();
+    CHECK([coordConn.submitted isEqualToArray:@[transientMsgID]]);
+    [settings setValue:@NO forKey:@"manualBlueTicks"];
+
     // Legacy confinement-queue contexts must not crash when flushing receipts.
     [settings setValue:@YES forKey:@"manualBlueTicks"];
 #pragma clang diagnostic push
@@ -1258,7 +1338,7 @@ static int checkManualReceipts(id settings) {
     [settings setValue:@NO forKey:@"manualBlueTicks"];
     [primary sendReadReceiptsForMessagesIfNeeded:@[]];
     [sender sendMessage:confinementMsg];
-    puts("PASS Manual Blue Ticks deduplicates receipts, retains them while logged out and isolates connections");
+    puts("PASS Manual Blue Ticks deduplicates receipts, flushes via coordinator fallback, retains while logged out and isolates connections");
     return 0;
 }
 
