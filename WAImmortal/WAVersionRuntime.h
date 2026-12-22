@@ -916,6 +916,15 @@ static void waimmortal_installCoreRuntimeHooks(const char *logTag) {
     waimmortal_rebind_symbols(rebindings, sizeof(rebindings) / sizeof(rebindings[0]));
 
     if (inlineHook) {
+        waimmortal_safelyHookSymbol("sysctlbyname", (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("sysctl", (void *)&_new_sysctl, (void **)&_orig_sysctl, inlineHook, logTag);
+        void *fopenSym = dlsym(RTLD_DEFAULT, "fopen");
+        void *fopenExtsnSym = dlsym(RTLD_DEFAULT, "fopen$DARWIN_EXTSN");
+        waimmortal_safelyHookSymbol("fopen", (void *)&_new_fopen, (void **)&_orig_fopen, inlineHook, logTag);
+        if (fopenExtsnSym && fopenExtsnSym != fopenSym) {
+            waimmortal_safelyHookSymbol("fopen$DARWIN_EXTSN", (void *)&_new_fopen_darwin_extsn, (void **)&_orig_fopen_darwin_extsn, inlineHook, logTag);
+        }
+        waimmortal_safelyHookSymbol("CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile, inlineHook, logTag);
         waimmortal_safelyHookSymbol("WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion, inlineHook, logTag);
         waimmortal_safelyHookSymbol("WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion, inlineHook, logTag);
         waimmortal_safelyHookSymbol("WABuildHTTPUserAgentString", (void *)&_new_WABuildHTTPUserAgentString, (void **)&_orig_WABuildHTTPUserAgentString, inlineHook, logTag);

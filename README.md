@@ -52,7 +52,7 @@ Back up your chats first, then install the matching `.deb` (`iphoneos-arm64` for
 ## Troubleshooting
 
 - **Temporarily disabling WAImmortal without uninstalling:** create an empty file named `WAImmortal.disabled` inside the app data container's `Documents` folder using Filza or a file manager, then quit and reopen WhatsApp. Delete the file and relaunch to re-enable it. Full and Lite use the same marker; WhatsApp Business has its own data container.
-- **Still seeing `"Update your phone's software to log back in"` or blocked before OTP:** update to `v2027-HOHO` or newer first, then check **Choicy** or **RootHide Manager** and make sure tweak injection is not disabled or blacklisted for WhatsApp / WhatsApp Business. With **Full** installed, you can shake your phone right on the login screen to verify **WAImmortal Settings** opens.
+- **Still seeing `"Update your phone's software to log back in"` or blocked before OTP:** update to the latest release first, then check **Choicy** or **RootHide Manager** and make sure tweak injection is not disabled or blacklisted for WhatsApp / WhatsApp Business. With **Full** installed, you can shake your phone right on the login screen to verify **WAImmortal Settings** opens.
 - **RootHide / Relaxin jailbreaks:** convert the rootless `.deb` with **RootHide Patcher** before installing in Sileo, and make sure WhatsApp is not on the RootHide blacklist.
 - **Using alongside other WhatsApp tweaks:** install **WAImmortal Lite** instead of **Full** so you get the OS/expiry bypass without conflicting with other tweaks' privacy or UI hooks.
 

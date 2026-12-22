@@ -61,15 +61,22 @@ static NSString *waimmortal_normalizeBannerText(NSString *rawText) {
     static NSCharacterSet *specialChars = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        specialChars = [NSCharacterSet characterSetWithCharactersInString:@"\u00A0\u2018\u2019\u200E\u200F"];
+        specialChars = [NSCharacterSet characterSetWithCharactersInString:@"\u00A0\u202F\u2018\u2019\u200B\u200C\u200D\u200E\u200F\u2066\u2067\u2068\u2069"];
     });
     if ([text rangeOfCharacterFromSet:specialChars].location != NSNotFound) {
         NSMutableString *clean = [text mutableCopy];
         [clean replaceOccurrencesOfString:@"\u00A0" withString:@" " options:0 range:NSMakeRange(0, clean.length)];
+        [clean replaceOccurrencesOfString:@"\u202F" withString:@" " options:0 range:NSMakeRange(0, clean.length)];
         [clean replaceOccurrencesOfString:@"\u2019" withString:@"'" options:0 range:NSMakeRange(0, clean.length)];
         [clean replaceOccurrencesOfString:@"\u2018" withString:@"'" options:0 range:NSMakeRange(0, clean.length)];
-        [clean replaceOccurrencesOfString:@"\u200E" withString:@"" options:0 range:NSMakeRange(0, clean.length)];
-        [clean replaceOccurrencesOfString:@"\u200F" withString:@"" options:0 range:NSMakeRange(0, clean.length)];
+        static NSArray<NSString *> *stripChars = nil;
+        static dispatch_once_t stripOnce;
+        dispatch_once(&stripOnce, ^{
+            stripChars = @[@"\u200B", @"\u200C", @"\u200D", @"\u200E", @"\u200F", @"\u2066", @"\u2067", @"\u2068", @"\u2069"];
+        });
+        for (NSString *ch in stripChars) {
+            [clean replaceOccurrencesOfString:ch withString:@"" options:0 range:NSMakeRange(0, clean.length)];
+        }
         return clean;
     }
     return text;
@@ -232,8 +239,8 @@ static const char *const kWAI_Phrases_ja[] = {
     "iOSを新しいバージョンにアップデート",
     "このバージョンのiOSでは利用できなくなります",
     "すでにこの端末をサポートしていません",
-    "ソフトウェアアップデート",
-    "ソフトウェア・アップデート",
+    "設定 > 一般 > ソフトウェアアップデート",
+    "設定 > 一般 > ソフトウェア・アップデート",
 };
 static const char *const kWAI_Phrases_ko[] = {
     "iOS의 이전 버전을 지원하지 않습니다",
@@ -318,7 +325,7 @@ static const char *const kWAI_UpdateActions[] = {
     "uaktualnienia", "najnowszej wersji", "nowszej wersji",
     "cập nhật phần mềm", "phiên bản mới nhất", "phiên bản mới hơn",
     "सॉफ़्टवेयर अपडेट", "नया वर्जन", "नए वर्जन",
-    "ソフトウェアアップデート", "最新バージョン", "新しいバージョン",
+    "ソフトウェアアップデート", "ソフトウェア・アップデート", "最新バージョン", "新しいバージョン",
     "소프트웨어 업데이트", "최신 버전", "최신버전",
     "软件更新", "最新版本", "较新版本",
     "軟體更新", "較新版本",

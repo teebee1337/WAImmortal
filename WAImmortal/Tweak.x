@@ -220,25 +220,6 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
 - (NSString *)pjpegTemporaryMediaPath;
 @end
 
-@interface WARootViewController : UIViewController
-- (bool)isBuildExpired;
-@end
-
-@interface WhatsAppAppDelegate : NSObject
-- (bool)isBuildExpired;
-@end
-
-@interface WARootViewControllerInitializationManager : NSObject
-- (bool)isBuildExpired;
-- (void)setBuildExpiredByServer;
-@end
-
-@interface WamEventDaily : NSObject
-- (double)iphone_jailbroken;
-- (NSString *)os_build_number;
-- (void)setOs_build_number:(NSString *)build;
-@end
-
 // -------------------------------------------------------------
 // 1. Dual-Layer OS Version & Build Hooks (shared in CoreHooks.x / WAVersionRuntime.h)
 // -------------------------------------------------------------
@@ -754,6 +735,7 @@ static XMPPConnectionMain *waimmortal_receiptConnection(id sender, id message, N
     id owner = waimmortal_safeObjectProperty(sender, @selector(userContext));
     NSManagedObjectContext *context = [message isKindOfClass:[NSManagedObject class]] ?
                                       [(NSManagedObject *)message managedObjectContext] : nil;
+    NSPersistentStoreCoordinator *psc = context.persistentStoreCoordinator;
     NSMutableArray *connections = [NSMutableArray array];
     @synchronized (waimmortal_receiptsLock()) {
         for (NSInteger i = (NSInteger)gWAIConnectionHolders.count - 1; i >= 0; i--) {
@@ -774,7 +756,8 @@ static XMPPConnectionMain *waimmortal_receiptConnection(id sender, id message, N
             NSArray<WAImmortalPendingReceipt *> *entries = waimmortal_connectionChats(connection, NO)[jid];
             if (!entries.count) continue;
             for (WAImmortalPendingReceipt *entry in entries) {
-                if (context && entry.context == context) {
+                if (context && (entry.context == context ||
+                                (psc && entry.context.persistentStoreCoordinator == psc))) {
                     sameAccount = YES;
                     break;
                 }
@@ -2270,7 +2253,7 @@ static BOOL waimmortal_hasHiddenTabs(void) {
         %orig(selectedIndex);
         return;
     }
-    if (self.viewControllers.count > 0 && selectedIndex >= self.viewControllers.count && selectedIndex != NSNotFound) {
+    if (waimmortal_hasHiddenTabs() && self.viewControllers.count > 0 && selectedIndex >= self.viewControllers.count && selectedIndex != NSNotFound) {
         // WhatsApp requested an index from the unfiltered layout (a tab was hidden)
         %orig(waimmortal_chatsTabIndex(self));
         return;
@@ -2363,7 +2346,9 @@ static BOOL waimmortal_hasHiddenTabs(void) {
         [_button addSubview:_iconView];
 
         _titleLabel = [[UILabel alloc] init];
-        NSString *archivedTitle = [[NSBundle mainBundle] localizedStringForKey:@"ChatListView_Archived" value:@"Archived" table:nil];
+        NSString *archivedTitle = [[NSBundle mainBundle] localizedStringForKey:@"ChatListView_Archived"
+                                                                       value:WAI_LOC(@"Archived", @"Arşivlenenler")
+                                                                       table:nil];
         _titleLabel.text = archivedTitle;
         _titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
         _titleLabel.adjustsFontForContentSizeCategory = YES;
@@ -2853,8 +2838,15 @@ static NSString *waimmortal_imageUTIForData(NSData *data) {
     if (b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF) return @"public.jpeg";
     if (b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') return @"public.png";
     if (b[0] == 'G' && b[1] == 'I' && b[2] == 'F') return @"com.compuserve.gif";
-    if (b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p' &&
-        ((b[8] == 'h' && b[9] == 'e' && b[10] == 'i') || (b[8] == 'm' && b[9] == 'i' && b[10] == 'f'))) return @"public.heic";
+    if (b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' &&
+        b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P') return @"org.webmproject.webp";
+    if (b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p') {
+        if ((b[8] == 'h' && b[9] == 'e' && (b[10] == 'i' || b[10] == 'v')) ||
+            (b[8] == 'm' && b[9] == 'i' && b[10] == 'f') ||
+            (b[8] == 'm' && b[9] == 's' && b[10] == 'f' && b[11] == '1')) {
+            return @"public.heic";
+        }
+    }
     return nil;
 }
 
@@ -2995,7 +2987,7 @@ static NSString *waimmortal_existingStatusFilePath(id obj) {
         }
         if ([obj respondsToSelector:@selector(mediaFilePathURL)]) {
             NSURL *u = [(WAImmortalStatusModelProbe *)obj mediaFilePathURL];
-            if ([u isKindOfClass:[NSURL class]] && u.path.length > 0 && [fm fileExistsAtPath:u.path]) {
+            if ([u isKindOfClass:[NSURL class]] && u.isFileURL && u.path.length > 0 && [fm fileExistsAtPath:u.path]) {
                 return u.path;
             }
         }
@@ -3020,11 +3012,26 @@ static NSString *waimmortal_selectedStatusPath(id item) {
     }
     if (!mediaPath && item) {
         @try {
+            NSFileManager *fm = [NSFileManager defaultManager];
             id message = [item respondsToSelector:@selector(message)] ? [(WAImmortalStatusModelProbe *)item message] : item;
             id legacyPath = [message valueForKeyPath:@"mediaItem.mediaLocalPath"];
-            if ([legacyPath isKindOfClass:[NSString class]] &&
-                [[NSFileManager defaultManager] fileExistsAtPath:legacyPath]) {
-                mediaPath = legacyPath;
+            if ([legacyPath isKindOfClass:[NSString class]] && ((NSString *)legacyPath).length > 0) {
+                if ([fm fileExistsAtPath:legacyPath]) {
+                    mediaPath = legacyPath;
+                } else {
+                    Class mediaItemCls = NSClassFromString(@"WAMediaItem");
+                    id ctx = waimmortal_safeObjectProperty(message, @selector(userContext)) ?:
+                             waimmortal_safeObjectProperty(item, @selector(userContext));
+                    if (!ctx && [item respondsToSelector:@selector(statusModel)]) {
+                        ctx = waimmortal_safeObjectProperty([(WAImmortalStatusModelProbe *)item statusModel], @selector(userContext));
+                    }
+                    if (ctx && mediaItemCls && [mediaItemCls respondsToSelector:@selector(absolutePathFrom:userContext:)]) {
+                        NSString *abs = ((NSString *(*)(id, SEL, NSString *, id))objc_msgSend)(mediaItemCls, @selector(absolutePathFrom:userContext:), legacyPath, ctx);
+                        if ([abs isKindOfClass:[NSString class]] && abs.length > 0 && [fm fileExistsAtPath:abs]) {
+                            mediaPath = abs;
+                        }
+                    }
+                }
             }
         } @catch (NSException *e) {}
     }
@@ -4123,6 +4130,7 @@ static void waimmortal_authenticateChat(UIViewController *vc);
 
 static char kWAChatLockTapTargetKey;
 static char kWAChatDisabledNavBarKey;
+static char kWANavBarLockHoldersKey;
 static char kWAChatExtraOverlaysKey;
 
 static BOOL waimmortal_isSettingsViewController(UIViewController *vc) {
@@ -4251,13 +4259,25 @@ static UIView *waimmortal_makeChatLockOverlayView(UIViewController *chatVC, CGRe
 static void waimmortal_setChatNavBarDisabled(UIViewController *vc, BOOL disabled) {
     UINavigationBar *navBar = vc.navigationController.navigationBar;
     if (disabled) {
-        if (navBar && navBar.userInteractionEnabled) {
+        if (!navBar) return;
+        NSHashTable<UIViewController *> *holders = objc_getAssociatedObject(navBar, &kWANavBarLockHoldersKey);
+        if (!holders) {
+            holders = [NSHashTable weakObjectsHashTable];
+            objc_setAssociatedObject(navBar, &kWANavBarLockHoldersKey, holders, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (holders.allObjects.count > 0 || navBar.userInteractionEnabled) {
+            [holders addObject:vc];
             navBar.userInteractionEnabled = NO;
             objc_setAssociatedObject(vc, &kWAChatDisabledNavBarKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     } else if ([objc_getAssociatedObject(vc, &kWAChatDisabledNavBarKey) boolValue]) {
         objc_setAssociatedObject(vc, &kWAChatDisabledNavBarKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        navBar.userInteractionEnabled = YES;
+        if (!navBar) return;
+        NSHashTable<UIViewController *> *holders = objc_getAssociatedObject(navBar, &kWANavBarLockHoldersKey);
+        [holders removeObject:vc];
+        if (!holders || holders.allObjects.count == 0) {
+            navBar.userInteractionEnabled = YES;
+        }
     }
 }
 
@@ -4409,6 +4429,7 @@ static void waimmortal_authenticateChat(UIViewController *vc) {
             waimmortal_showToastKind(WAI_LOC(@"Set a device passcode to unlock your chats", @"Sohbetlerinizi açmak için cihaz parolası ayarlayın"), WAIToastKindActionRequired);
             waimmortal_leaveLockedChat(vc);
         } else {
+            waimmortal_showToastKind(WAI_LOC(@"Authentication unavailable", @"Kimlik doğrulama kullanılamıyor"), WAIToastKindError);
             waimmortal_leaveLockedChat(vc);
         }
         return;
@@ -4957,6 +4978,10 @@ static void waimmortal_logMissingHooks(void) {
         {"WDSActionConfiguration", "actionWithTitle:callback:", YES},
         {"WACallManager", "attemptOutgoingVoiceCallWithParams:completion:", NO},
         {"WAMessagePresenterHelper", "forwardLimit", NO},
+        {"WAMessageContainerView", "setCellData:bindingProps:alwaysHighlighted:highlightedWords:", NO},
+        {"WAChatStorage", "pinnedChatSessionCount", NO},
+        {"WAChatStorage", "setChatSession:pinned:notifyWebClient:webClientPinDate:removingOldestPinnedChatIfNeeded:", NO},
+        {"WAMutableChatSession", "unpinOldPinsIfLimitExceededIn:", NO},
         {"WABannersManager", "eligibleBannerCell", NO},
         {"WAQuickPromotionsManager", "chooseBestPromotionForSurfaceID:triggerID:", NO},
     };

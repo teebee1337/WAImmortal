@@ -93,7 +93,7 @@ static void perform_rebinding_with_section(struct rebindings_entry *rebindings,
         }
         const char *symbol_name = strtab + strtab_offset;
         size_t max_name_len = (size_t)(strsize - strtab_offset);
-        if (symbol_name[0] == '\0' || symbol_name[1] == '\0' ||
+        if (symbol_name[0] != '_' || symbol_name[1] == '\0' ||
             memchr(&symbol_name[1], '\0', max_name_len - 1) == NULL) {
             continue;
         }
@@ -209,7 +209,8 @@ static void rebind_symbols_for_image(struct rebindings_entry *rebindings,
     for (uint32_t i = 0; i < header->ncmds; i++, cur += cur_seg_cmd->cmdsize) {
         cur_seg_cmd = (const struct segment_command_64 *)cur;
         if (cur_seg_cmd->cmd == LC_SEGMENT_64 && cur_seg_cmd->cmdsize >= sizeof(struct segment_command_64)) {
-            int is_data_const = (strcmp(cur_seg_cmd->segname, "__DATA_CONST") == 0);
+            int is_data_const = (strcmp(cur_seg_cmd->segname, "__DATA_CONST") == 0 ||
+                                 strcmp(cur_seg_cmd->segname, "__AUTH_CONST") == 0);
             if (strcmp(cur_seg_cmd->segname, SEG_DATA) != 0 && !is_data_const) {
                 continue;
             }

@@ -7,8 +7,10 @@ static os_unfair_lock gWAIRevokedLock = OS_UNFAIR_LOCK_INIT;
 static NSMutableOrderedSet<NSString *> *gWAIRevokedKeys = nil;
 static BOOL gWAIRevokedDirty = NO;
 static BOOL gWAIRevokedSaveScheduled = NO;
+static NSUInteger gWAIRevokedRetryCount = 0;
 static atomic_size_t gWAIRevokedCount = 0;
 static const NSUInteger kWAIMaxRevokedKeys = 5000;
+static const NSUInteger kWAIMaxRevokedWriteRetries = 3;
 
 static NSString *waimmortal_revokedStorePath(void) {
     NSString *appSupport = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) firstObject];
@@ -85,10 +87,24 @@ static void waimmortal_writeRevokedStoreNow(void) {
     [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
     if ([snapshot writeToFile:path atomically:YES]) {
         [[NSURL fileURLWithPath:path] setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
+        os_unfair_lock_lock(&gWAIRevokedLock);
+        gWAIRevokedRetryCount = 0;
+        os_unfair_lock_unlock(&gWAIRevokedLock);
     } else {
+        BOOL retry = NO;
         os_unfair_lock_lock(&gWAIRevokedLock);
         gWAIRevokedDirty = YES;
+        if (!gWAIRevokedSaveScheduled && gWAIRevokedRetryCount < kWAIMaxRevokedWriteRetries) {
+            gWAIRevokedSaveScheduled = YES;
+            gWAIRevokedRetryCount++;
+            retry = YES;
+        }
         os_unfair_lock_unlock(&gWAIRevokedLock);
+        if (retry) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)), waimmortal_revokedPersistQueue(), ^{
+                waimmortal_writeRevokedStoreNow();
+            });
+        }
     }
 }
 
@@ -142,6 +158,7 @@ void waimmortal_markMessageRevokedByKey(NSString *key, void (^onAdded)(void)) {
         }
         atomic_store(&gWAIRevokedCount, (size_t)gWAIRevokedKeys.count);
         gWAIRevokedDirty = YES;
+        gWAIRevokedRetryCount = 0;
         added = YES;
         if (!gWAIRevokedSaveScheduled) {
             gWAIRevokedSaveScheduled = YES;
