@@ -15,9 +15,11 @@ WAImmortalLite_FILES = Tweak.x ../WAImmortal/JailedHook.m .theos/CoreHooks.m
 WAImmortalLite_CFLAGS = -fobjc-arc -Wall -fvisibility=hidden -Wno-deprecated-declarations -Wno-unused-function -I../WAImmortal
 WAImmortalLite_FRAMEWORKS = UIKit Foundation CoreFoundation CoreGraphics QuartzCore
 
-# Generate shared Logos hooks into a single .m file so arm64/arm64e parallel builds do not race on ../WAImmortal/CoreHooks.x.m.
-ifneq ($(MAKECMDGOALS),clean)
-_CORE_HOOKS_GEN := $(shell mkdir -p .theos && $(THEOS)/bin/logos.pl ../WAImmortal/CoreHooks.x > .theos/CoreHooks.m)
-endif
-
 include $(THEOS_MAKE_PATH)/tweak.mk
+
+# Generate shared Logos hooks before per-arch sub-makes (and after clean in `make clean package`).
+before-all:: .theos/CoreHooks.m
+
+.theos/CoreHooks.m: ../WAImmortal/CoreHooks.x
+	@mkdir -p .theos
+	@tmp="$@.tmp.$$$$" && $(THEOS)/bin/logos.pl $< > "$$tmp" && mv -f "$$tmp" "$@"

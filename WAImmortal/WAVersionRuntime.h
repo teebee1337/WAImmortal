@@ -879,6 +879,8 @@ static void waimmortal_installCoreRuntimeHooks(const char *logTag) {
     _orig_fopen = (FILE *(*)(const char *, const char *))dlsym(RTLD_NEXT, "fopen");
     _orig_fopen_darwin_extsn = (FILE *(*)(const char *, const char *))dlsym(RTLD_NEXT, "fopen$DARWIN_EXTSN") ?: _orig_fopen;
     _orig_CFReadStreamCreateWithFile = (CFReadStreamRef (*)(CFAllocatorRef, CFURLRef))dlsym(RTLD_NEXT, "CFReadStreamCreateWithFile");
+    _orig_WASystemVersion = (NSString *(*)(void))dlsym(RTLD_DEFAULT, "WASystemVersion");
+    _orig_WASystemVersionFromOSVersion = (NSString *(*)(NSOperatingSystemVersion))dlsym(RTLD_DEFAULT, "WASystemVersionFromOSVersion");
     _orig_WABuildHTTPUserAgentString = (NSString *(*)(void))dlsym(RTLD_DEFAULT, "WABuildHTTPUserAgentString");
     _orig_METAOSGetVersionString = (NSString *(*)(void))dlsym(RTLD_DEFAULT, "METAOSGetVersionString");
 

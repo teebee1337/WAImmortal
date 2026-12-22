@@ -93,6 +93,11 @@ static void waimmortal_writeRevokedStoreNow(void) {
 }
 
 void waimmortal_flushRevokedStoreIfNeeded(void) {
+    os_unfair_lock_lock(&gWAIRevokedLock);
+    BOOL dirty = gWAIRevokedDirty;
+    os_unfair_lock_unlock(&gWAIRevokedLock);
+    if (!dirty) return;
+
     void (^endBGTask)(void) = nil;
     if ([NSThread isMainThread]) {
         UIApplication *app = [UIApplication sharedApplication];

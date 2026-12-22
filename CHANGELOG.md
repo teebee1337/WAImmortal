@@ -1,5 +1,14 @@
 # Changelog
 
+## 2027.1.3 (2026-12-22 09:35)
+- Added `NSDictionary` and `NSData` `initWithContentsOf*:` hooks in `CoreHooks.x` so `SystemVersion.plist` reads through initializer paths are also rewritten, and resolved `_orig_WASystemVersion` / `_orig_WASystemVersionFromOSVersion` via `dlsym` before inline hooking.
+- Extended Unlimited Pinned Chats to block oldest-pin eviction across `WAChatStorage`, `WAMutableChatSession`, `WAAppStateSyncService` and `WAPinChatDelegate`.
+- Flushed queued manual read receipts across tracked XMPP connections when Manual Blue Ticks is disabled.
+- Sized `WAImmortalArchivedFooterView` to its preferred Dynamic Type height and fixed double-scaled toast font sizing.
+- Excluded WAImmortal Settings sheets from Chat Lock extra overlays, kept the lock overlay up when a locked chat cannot pop or dismiss and switched Chat Lock settings updates to lock all active tracked chats.
+- Skipped starting a background task in `waimmortal_flushRevokedStoreIfNeeded` when the Anti-Revoke store is not dirty.
+- Generated `.theos/CoreHooks.m` atomically in a `before-all::` target in `WAImmortal_Lite/Makefile`.
+
 ## 2027.1.2 (2026-12-22 01:39)
 - Changed `Depends:` in `WAImmortal/control` and `WAImmortal_Lite/control` from `ellekit` to `mobilesubstrate` so rootful iOS 14 jailbreaks (Taurine/libhooker, unc0ver/Substitute, checkra1n) install cleanly alongside rootless ElleKit (which declares `Provides: mobilesubstrate`). Set base `Architecture: iphoneos-arm` so `ROOTFUL=1` builds need no manual `control` edit while rootless builds auto-emit `iphoneos-arm64`, updated package descriptions for iOS 14+ and added `tests/test_control.py`.
 - Removed dead hooks for `MutedOrArchivedArchivedChatsCell` and `WARootViewController.-expireBuild`, added the WhatsApp 26.x `WAChatStorage.-revokeIncomingMessage:triggeredByMessageWithID:onDate:outOfOrder:revokedByAdminUserJID:deferAction:` Anti-Revoke hook (keeping the legacy fallback) and updated `waimmortal_logMissingHooks` to track the live revoke selector and `WAMessagePresenterHelper.-forwardLimit`.

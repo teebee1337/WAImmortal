@@ -61,6 +61,16 @@ extern NSData *waimmortal_coreRewriteSystemVersionData(NSData *data, id pathOrUR
     return waimmortal_coreIsSystemVersionPath(url) ? waimmortal_coreRewriteSystemVersionDict(res) : res;
 }
 
+- (instancetype)initWithContentsOfURL:(NSURL *)url {
+    id res = %orig(url);
+    return waimmortal_coreIsSystemVersionPath(url) ? waimmortal_coreRewriteSystemVersionDict(res) : res;
+}
+
+- (instancetype)initWithContentsOfURL:(NSURL *)url error:(NSError **)error {
+    id res = %orig(url, error);
+    return waimmortal_coreIsSystemVersionPath(url) ? waimmortal_coreRewriteSystemVersionDict(res) : res;
+}
+
 %end
 
 %hook NSData
@@ -81,6 +91,26 @@ extern NSData *waimmortal_coreRewriteSystemVersionData(NSData *data, id pathOrUR
 }
 
 + (instancetype)dataWithContentsOfURL:(NSURL *)url options:(NSDataReadingOptions)mask error:(NSError **)errorPtr {
+    id res = %orig(url, mask, errorPtr);
+    return waimmortal_coreRewriteSystemVersionData(res, url);
+}
+
+- (instancetype)initWithContentsOfFile:(NSString *)path {
+    id res = %orig(path);
+    return waimmortal_coreRewriteSystemVersionData(res, path);
+}
+
+- (instancetype)initWithContentsOfFile:(NSString *)path options:(NSDataReadingOptions)mask error:(NSError **)errorPtr {
+    id res = %orig(path, mask, errorPtr);
+    return waimmortal_coreRewriteSystemVersionData(res, path);
+}
+
+- (instancetype)initWithContentsOfURL:(NSURL *)url {
+    id res = %orig(url);
+    return waimmortal_coreRewriteSystemVersionData(res, url);
+}
+
+- (instancetype)initWithContentsOfURL:(NSURL *)url options:(NSDataReadingOptions)mask error:(NSError **)errorPtr {
     id res = %orig(url, mask, errorPtr);
     return waimmortal_coreRewriteSystemVersionData(res, url);
 }

@@ -730,6 +730,23 @@ static void waimmortal_flushPendingReceipts(XMPPConnectionMain *connection, NSSt
     if (other.count) waimmortal_sendReceiptBatch(connection, other, nil);
 }
 
+static void waimmortal_flushAllPendingReceipts(void) {
+    NSMutableArray<XMPPConnectionMain *> *connections = [NSMutableArray array];
+    @synchronized (waimmortal_receiptsLock()) {
+        for (NSInteger i = (NSInteger)gWAIConnectionHolders.count - 1; i >= 0; i--) {
+            XMPPConnectionMain *conn = gWAIConnectionHolders[(NSUInteger)i].connection;
+            if (!conn) {
+                [gWAIConnectionHolders removeObjectAtIndex:(NSUInteger)i];
+                continue;
+            }
+            [connections addObject:conn];
+        }
+    }
+    for (XMPPConnectionMain *conn in connections) {
+        waimmortal_flushPendingReceipts(conn, nil);
+    }
+}
+
 static XMPPConnectionMain *waimmortal_receiptConnection(id sender, id message, NSString *jid) {
     XMPPConnectionMain *direct = waimmortal_safeObjectProperty(sender, @selector(xmppConnection));
     if (direct) return direct;
@@ -2310,6 +2327,7 @@ static BOOL waimmortal_hasHiddenTabs(void) {
 
 @interface WAImmortalArchivedFooterView : UIView
 @property (nonatomic, copy) void (^tapHandler)(void);
+- (CGFloat)waimmortal_preferredHeightForWidth:(CGFloat)width;
 @end
 
 @implementation WAImmortalArchivedFooterView {
@@ -2369,6 +2387,13 @@ static BOOL waimmortal_hasHiddenTabs(void) {
         _separator.isAccessibilityElement = NO;
         _separator.backgroundColor = [UIColor separatorColor];
         [self addSubview:_separator];
+
+        CGFloat prefH = [self waimmortal_preferredHeightForWidth:frame.size.width];
+        if (fabs(self.frame.size.height - prefH) > 0.5f) {
+            CGRect f = self.frame;
+            f.size.height = prefH;
+            self.frame = f;
+        }
     }
     return self;
 }
@@ -2624,6 +2649,8 @@ static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger 
             // Always capture the latest non-WAImmortal footer (or clear stale ref if WhatsApp removed it).
             objc_setAssociatedObject(tv, &kWAIOrigChatListFooterKey, existingFooter, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             WAImmortalArchivedFooterView *footer = [[WAImmortalArchivedFooterView alloc] initWithFrame:CGRectMake(0, 0, tv.bounds.size.width, 54.0f)];
+            CGFloat prefH = [footer waimmortal_preferredHeightForWidth:tv.bounds.size.width];
+            footer.frame = CGRectMake(0, 0, tv.bounds.size.width, prefH);
             __weak typeof(self) weakSelf = self;
             footer.tapHandler = ^{
                 if ([weakSelf respondsToSelector:@selector(showAllArchivedChats)]) {
@@ -2633,10 +2660,13 @@ static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger 
             tv.tableFooterView = footer;
         } else {
             UIView *footer = tv.tableFooterView;
+            CGFloat targetH = [footer isKindOfClass:[WAImmortalArchivedFooterView class]]
+                ? [(WAImmortalArchivedFooterView *)footer waimmortal_preferredHeightForWidth:tv.bounds.size.width]
+                : 54.0f;
             CGRect f = footer.frame;
-            if (fabs(f.size.width - tv.bounds.size.width) > 0.5f || fabs(f.size.height - 54.0f) > 0.5f) {
+            if (fabs(f.size.width - tv.bounds.size.width) > 0.5f || fabs(f.size.height - targetH) > 0.5f) {
                 f.size.width = tv.bounds.size.width;
-                f.size.height = 54.0f;
+                f.size.height = targetH;
                 footer.frame = f;
                 tv.tableFooterView = footer;
             }
@@ -2774,8 +2804,7 @@ static void waimmortal_showToastKind(NSString *text, WAIToastKind kind) {
         toast.tag = kWAIToastTag;
         toast.text = text;
         toast.textColor = [UIColor whiteColor];
-        UIFont *baseFont = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
-        toast.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleSubheadline] scaledFontForFont:[UIFont systemFontOfSize:baseFont.pointSize weight:UIFontWeightSemibold]];
+        toast.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleSubheadline] scaledFontForFont:[UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold]];
         toast.adjustsFontForContentSizeCategory = YES;
         toast.textAlignment = NSTextAlignmentCenter;
         toast.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.82];
@@ -3888,6 +3917,53 @@ static void waimmortal_updateViewOnceSaveButton(UIViewController *vc, id explici
     return %orig;
 }
 
+- (int)setChatSession:(id)session pinned:(BOOL)pinned notifyWebClient:(BOOL)notify webClientPinDate:(id)date removingOldestPinnedChatIfNeeded:(BOOL)removeOldest {
+    if ([WAImmortalSettings sharedSettings].unlimitedPinnedChats) {
+        removeOldest = NO;
+    }
+    return %orig(session, pinned, notify, date, removeOldest);
+}
+
+%end
+
+%hook WAMutableChatSession
+
+- (void)unpinOldPinsIfLimitExceededIn:(id)arg1 {
+    if ([WAImmortalSettings sharedSettings].unlimitedPinnedChats) {
+        return;
+    }
+    %orig(arg1);
+}
+
+%end
+
+%hook WAAppStateSyncService
+
+- (int)setPinnedStateWithChatSession:(id)session pinned:(BOOL)pinned notifyWebClient:(BOOL)notify webClientPinDate:(id)date removeOldestPinnedChatIfNeeded:(BOOL)removeOldest {
+    if ([WAImmortalSettings sharedSettings].unlimitedPinnedChats) {
+        removeOldest = NO;
+    }
+    return %orig(session, pinned, notify, date, removeOldest);
+}
+
+%end
+
+%hook WAPinChatDelegate
+
++ (int)setChatSession:(id)session pinned:(BOOL)pinned notifyWebClient:(BOOL)notify webClientPinDate:(id)date removingOldestPinnedChatIfNeeded:(BOOL)removeOldest chatStorage:(id)storage {
+    if ([WAImmortalSettings sharedSettings].unlimitedPinnedChats) {
+        removeOldest = NO;
+    }
+    return %orig(session, pinned, notify, date, removeOldest, storage);
+}
+
++ (int)setChatSession:(id)session pinned:(BOOL)pinned notifyWebClient:(BOOL)notify webClientPinDate:(id)date removingOldestPinnedChatIfNeeded:(BOOL)removeOldest chatStorage:(id)storage onStateSaved:(id)onStateSaved {
+    if ([WAImmortalSettings sharedSettings].unlimitedPinnedChats) {
+        removeOldest = NO;
+    }
+    return %orig(session, pinned, notify, date, removeOldest, storage, onStateSaved);
+}
+
 %end
 
 %hook WAMessagePresenterHelper
@@ -4049,6 +4125,16 @@ static char kWAChatLockTapTargetKey;
 static char kWAChatDisabledNavBarKey;
 static char kWAChatExtraOverlaysKey;
 
+static BOOL waimmortal_isSettingsViewController(UIViewController *vc) {
+    if (!vc) return NO;
+    if ([vc isKindOfClass:[WAImmortalSettingsViewController class]]) return YES;
+    if ([vc isKindOfClass:[UINavigationController class]]) {
+        UIViewController *root = ((UINavigationController *)vc).viewControllers.firstObject;
+        if ([root isKindOfClass:[WAImmortalSettingsViewController class]]) return YES;
+    }
+    return NO;
+}
+
 // Collect views pushed or presented above a chat so locking/backgrounding covers contact info and media galleries too.
 static NSArray<UIView *> *waimmortal_extraLockHostsForChat(UIViewController *vc) {
     if (!vc) return @[];
@@ -4070,6 +4156,7 @@ static NSArray<UIView *> *waimmortal_extraLockHostsForChat(UIViewController *vc)
         if (idx != NSNotFound) {
             UIViewController *presented = nav.presentedViewController;
             while (presented && !presented.isBeingDismissed) {
+                if (waimmortal_isSettingsViewController(presented)) break;
                 UIView *pv = presented.viewIfLoaded;
                 if (pv && ![hosts containsObject:pv]) [hosts addObject:pv];
                 presented = presented.presentedViewController;
@@ -4078,6 +4165,7 @@ static NSArray<UIView *> *waimmortal_extraLockHostsForChat(UIViewController *vc)
     }
     UIViewController *presented = vc.presentedViewController;
     while (presented && !presented.isBeingDismissed) {
+        if (waimmortal_isSettingsViewController(presented)) break;
         UIView *pv = presented.viewIfLoaded;
         if (pv && ![hosts containsObject:pv]) [hosts addObject:pv];
         presented = presented.presentedViewController;
@@ -4273,28 +4361,30 @@ static void waimmortal_removeChatLockOverlay(UIViewController *vc, BOOL animated
 }
 
 static void waimmortal_leaveLockedChat(UIViewController *vc) {
+    UINavigationController *nav = vc.navigationController;
+    NSArray<UIViewController *> *stack = nav.viewControllers;
+    NSUInteger idx = stack ? [stack indexOfObjectIdenticalTo:vc] : NSNotFound;
+    BOOL canPop = (nav && idx != NSNotFound && idx > 0);
+    BOOL canDismiss = (vc.presentingViewController != nil);
+    if (!canPop && !canDismiss) {
+        // e.g. iPad split-view root: keep the overlay and disabled nav bar up so the user can tap to retry.
+        return;
+    }
     waimmortal_setChatNavBarDisabled(vc, NO);
     if (vc.presentedViewController && !vc.presentedViewController.isBeingDismissed) {
         [vc dismissViewControllerAnimated:NO completion:nil];
     }
-    if (vc.navigationController) {
-        NSArray<UIViewController *> *stack = vc.navigationController.viewControllers;
-        NSUInteger idx = [stack indexOfObjectIdenticalTo:vc];
-        if (idx != NSNotFound) {
-            UIViewController *navPresented = vc.navigationController.presentedViewController;
-            if (navPresented && !navPresented.isBeingDismissed) {
-                [vc.navigationController dismissViewControllerAnimated:NO completion:nil];
-            }
-        }
-        if (idx != NSNotFound && idx > 0) {
-            [vc.navigationController popToViewController:stack[idx - 1] animated:YES];
-            return;
+    if (nav && idx != NSNotFound) {
+        UIViewController *navPresented = nav.presentedViewController;
+        if (navPresented && !navPresented.isBeingDismissed) {
+            [nav dismissViewControllerAnimated:NO completion:nil];
         }
     }
-    if (vc.presentingViewController) {
-        [vc dismissViewControllerAnimated:YES completion:nil];
+    if (canPop) {
+        [nav popToViewController:stack[idx - 1] animated:YES];
+        return;
     }
-    // Otherwise (e.g. iPad split view root) the overlay stays up and can be tapped to retry.
+    [vc dismissViewControllerAnimated:YES completion:nil];
 }
 
 static void waimmortal_authenticateChat(UIViewController *vc) {
@@ -4476,8 +4566,8 @@ static void waimmortal_chatLockSettingsChanged(void) {
     if (enabled && !gWAIChatLockWasEnabled) gWAIChatLockGeneration++;
     gWAIChatLockWasEnabled = enabled;
     if (enabled) {
-        for (UIViewController *vc in waimmortal_visibleChatVCs().allObjects) {
-            if (vc.viewIfLoaded.window && waimmortal_chatNeedsUnlock(vc)) {
+        for (UIViewController *vc in waimmortal_trackedChatVCs().allObjects) {
+            if (waimmortal_isChatActiveInHierarchy(vc, nil) && waimmortal_chatNeedsUnlock(vc)) {
                 waimmortal_showChatLockOverlay(vc);
             }
         }
@@ -4931,6 +5021,10 @@ static BOOL waimmortal_anyOtherSceneActive(UIScene *excludedScene) {
             }
             if (all || [changedKey isEqualToString:@"hideMetaAIButton"]) {
                 waimmortal_updateMetaAIVisibility();
+            }
+            if ((all || [changedKey isEqualToString:@"manualBlueTicks"]) &&
+                ![WAImmortalSettings sharedSettings].manualBlueTicks) {
+                waimmortal_flushAllPendingReceipts();
             }
         }];
         [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:mainQueue usingBlock:^(NSNotification * _Nonnull note) {
