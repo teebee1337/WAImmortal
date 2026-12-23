@@ -43,8 +43,10 @@ Switching **Spoof Profile** to **Safe** reports the latest patched build on your
 
 ## Install
 
-Back up your chats first, then install the matching `.deb` (`iphoneos-arm64` for rootless, `iphoneos-arm` for rootful) in Sileo, Zebra or Filza and restart WhatsApp.
+Back up your chats first, then add the APT repo in Sileo, Zebra or Cydia for automatic updates (selects rootless or rootful automatically):
 
+- **APT Repo:** `https://teebee1337.github.io/` ([Open repo page](https://teebee1337.github.io/) for one-tap **Add to Sileo / Zebra / Cydia** buttons)
+- **Manual `.deb`:** grab the matching `.deb` (`iphoneos-arm64` for rootless, `iphoneos-arm` for rootful) from [Releases](https://github.com/teebee1337/WAImmortal/releases), install in Sileo, Zebra or Filza, and restart WhatsApp.
 - **Opening Settings (Full):** open WhatsApp **Settings** and tap the green shield icon (top-left) or the **WAImmortal Settings** button at the bottom, or shake your iPhone anywhere in WhatsApp.
 - **Lite:** no settings menu, runs automatically after restarting WhatsApp.
 - **Jailed TrollStore:** inject `WAImmortal_TrollStore.dylib` (Full) or `WAImmortalLite_TrollStore.dylib` (Lite) with TrollFools or `cyan`.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2027.1.4 (2026-12-23 06:20)
+- Embedded the new WAImmortal icon (`WAImmortalIconData.h`) into `WAImmortalSettingsViewController` with a header card (self-contained for rootless, rootful and jailed TrollStore builds).
+- Added package `Icon:` fields to `WAImmortal/control` and `WAImmortal_Lite/control`.
+
 ## 2027.1.3 (2026-12-23 01:43)
 - Expanded OS-update banner/alert suppression (`WABannerHelpers.h`, Full + Lite), tab-hiding title fallbacks, and the moved **Archived** chats footer (`WAAppLocales.h`, Full) to all 41 WhatsApp languages using exact strings from WhatsApp `26.44.72` / Business `26.46.74` (including registration-cutoff deprecation warnings, `U+202A`–`U+202E` bidi stripping, Russian/Czech false-positive cleanup, and skipping `Base.lproj` during locale resolution), prioritizing the active locale first and adding `tests/test_locales.py` with dynamic slot discovery and per-locale verification.
 - Added **Save Profile Photos** (`saveProfilePhoto`, enabled by default in Media & Audio) to restore native Save & Share and lift screenshot protection on contact profile and cover photos across `WAABProperties`, `WAGroupIconViewController`, `WAPictureContainerViewController(V3)`, and `CoverPhotoViewController`, skipping placeholder avatars and avoiding duplicate buttons when native navbar or toolbar controls are present.

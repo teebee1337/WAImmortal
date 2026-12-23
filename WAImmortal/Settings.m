@@ -1,5 +1,6 @@
 #import "Settings.h"
 #import "WAImmortalShared.h"
+#import "WAImmortalIconData.h"
 #import "WALocalizedStrings.h"
 #import <LocalAuthentication/LocalAuthentication.h>
 #include <stdlib.h>
@@ -322,6 +323,54 @@ static UIColor *waimmortal_settingsSegmentSelectedColor(void) {
     self.navigationItem.scrollEdgeAppearance = scrollEdgeAppearance;
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 64.0;
+
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 96.0)];
+    header.backgroundColor = [UIColor clearColor];
+
+    UIImageView *iconView = [[UIImageView alloc] init];
+    NSData *iconData = [NSData dataWithBytesNoCopy:(void *)kWAImmortalIconPNG length:kWAImmortalIconPNGLength freeWhenDone:NO];
+    iconView.image = [UIImage imageWithData:iconData scale:[UIScreen mainScreen].scale];
+    iconView.contentMode = UIViewContentModeScaleAspectFill;
+    iconView.layer.cornerRadius = 14.0;
+    iconView.layer.masksToBounds = YES;
+    iconView.layer.borderWidth = 0.5;
+    iconView.layer.borderColor = waimmortal_settingsSeparatorColor().CGColor;
+    iconView.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UILabel *titleLbl = [[UILabel alloc] init];
+    titleLbl.text = [NSString stringWithFormat:@"WAImmortal v%s", WAIMMORTAL_VERSION];
+    titleLbl.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold];
+    titleLbl.textColor = [UIColor labelColor];
+    titleLbl.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UILabel *subLbl = [[UILabel alloc] init];
+    subLbl.text = WAI_LOC(@"Deprecation bypass, privacy & UI suite", @"Sürüm aşımı, gizlilik ve arayüz paketi");
+    subLbl.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightRegular];
+    subLbl.textColor = [UIColor secondaryLabelColor];
+    subLbl.numberOfLines = 2;
+    subLbl.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIStackView *textStack = [[UIStackView alloc] initWithArrangedSubviews:@[titleLbl, subLbl]];
+    textStack.axis = UILayoutConstraintAxisVertical;
+    textStack.spacing = 3.0;
+    textStack.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIStackView *rowStack = [[UIStackView alloc] initWithArrangedSubviews:@[iconView, textStack]];
+    rowStack.axis = UILayoutConstraintAxisHorizontal;
+    rowStack.alignment = UIStackViewAlignmentCenter;
+    rowStack.spacing = 14.0;
+    rowStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [header addSubview:rowStack];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [iconView.widthAnchor constraintEqualToConstant:58.0],
+        [iconView.heightAnchor constraintEqualToConstant:58.0],
+        [rowStack.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:20.0],
+        [rowStack.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-20.0],
+        [rowStack.centerYAnchor constraintEqualToAnchor:header.centerYAnchor]
+    ]];
+    self.tableView.tableHeaderView = header;
+
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(dismissSelf)];
 }
 
