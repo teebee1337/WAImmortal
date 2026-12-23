@@ -1,6 +1,6 @@
 # WAImmortal
 
-iOS tweak for WhatsApp that bypasses iOS 14/15/16 deprecation cutoffs, login and re-registration OS blocks, unpatched iOS 17/18 security build blocks, expiration checks and OS update warnings (including multilingual banner and alert suppression).
+iOS tweak for WhatsApp that bypasses iOS 14/15/16 deprecation cutoffs, login and re-registration OS blocks, unpatched iOS 17/18 security build blocks, expiration checks and OS update warnings (including 41-language banner and alert suppression).
 
 Works on rootless jailbreaks with ElleKit (Dopamine iOS 15.0 to 16.6.1, Relaxin / RootHide iOS 17.0+, palera1n rootless, NathanLR), rootful jailbreaks on iOS 14.0+ (checkra1n, unc0ver, Taurine, palera1n rootful) and jailed TrollStore injection on `arm64` and `arm64e`, targeting both **WhatsApp Messenger** and **WhatsApp Business**.
 

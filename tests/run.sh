@@ -31,13 +31,20 @@ python3 "$SCRIPT_DIR/test_settings.py"
 echo "=== 3. test_control.py ==="
 python3 "$SCRIPT_DIR/test_control.py"
 
+echo "=== 4. test_locales.py ==="
 if [ -n "$IPA_PATH" ]; then
-    echo "=== 4. check_hooks.py ($IPA_PATH) ==="
+    python3 "$SCRIPT_DIR/test_locales.py" "$IPA_PATH"
+else
+    python3 "$SCRIPT_DIR/test_locales.py"
+fi
+
+if [ -n "$IPA_PATH" ]; then
+    echo "=== 5. check_hooks.py ($IPA_PATH) ==="
     python3 "$SCRIPT_DIR/check_hooks.py" "$IPA_PATH"
 fi
 
 if [ "$BUILD_RUNTIME" -eq 1 ]; then
-    echo "=== 5. Build runtime_checks (arm64) ==="
+    echo "=== 6. Build runtime_checks (arm64) ==="
     THEOS_DIR="${THEOS:-$HOME/theos}"
     TOOLCHAIN="$THEOS_DIR/toolchain/linux/iphone/bin"
     if [ ! -d "$TOOLCHAIN" ]; then

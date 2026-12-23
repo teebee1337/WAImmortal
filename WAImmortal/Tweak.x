@@ -28,6 +28,7 @@
 #import "Settings.h"
 #import "WAImmortalShared.h"
 #import "WABannerHelpers.h"
+#import "WAAppLocales.h"
 #import "WAAntiRevokeStore.h"
 #import "WALocalizedStrings.h"
 
@@ -2031,7 +2032,8 @@ static BOOL waimmortal_isCommunityTab(UIViewController *vc) {
     
     NSString *itemTitle = vc.tabBarItem.title ?: @"";
     NSString *accId = vc.tabBarItem.accessibilityIdentifier ?: @"";
-    if ([itemTitle localizedCaseInsensitiveContainsString:@"Community"] ||
+    if (waimmortal_titleMatchesCommunityTab(itemTitle) ||
+        [itemTitle localizedCaseInsensitiveContainsString:@"Community"] ||
         [itemTitle localizedCaseInsensitiveContainsString:@"Topluluk"] ||
         [itemTitle localizedCaseInsensitiveContainsString:@"ParentGroup"] ||
         [accId localizedCaseInsensitiveContainsString:@"COMMUNITY"] ||
@@ -2045,7 +2047,8 @@ static BOOL waimmortal_isCommunityTab(UIViewController *vc) {
             NSString *childClass = NSStringFromClass([root class]);
             NSString *childTitle = root.title ?: (root.navigationItem.title ?: @"");
             if ([childClass containsString:@"ParentGroup"] || [childClass containsString:@"Community"]) return YES;
-            if ([childTitle localizedCaseInsensitiveContainsString:@"Community"] ||
+            if (waimmortal_titleMatchesCommunityTab(childTitle) ||
+                [childTitle localizedCaseInsensitiveContainsString:@"Community"] ||
                 [childTitle localizedCaseInsensitiveContainsString:@"Topluluk"]) return YES;
         }
     }
@@ -2063,7 +2066,8 @@ static BOOL waimmortal_isChannelsTab(UIViewController *vc) {
     
     NSString *itemTitle = vc.tabBarItem.title ?: @"";
     NSString *accId = vc.tabBarItem.accessibilityIdentifier ?: @"";
-    if ([itemTitle localizedCaseInsensitiveContainsString:@"Updates"] ||
+    if (waimmortal_titleMatchesChannelsTab(itemTitle) ||
+        [itemTitle localizedCaseInsensitiveContainsString:@"Updates"] ||
         [itemTitle localizedCaseInsensitiveContainsString:@"Channels"] ||
         [itemTitle localizedCaseInsensitiveContainsString:@"Güncelleme"] ||
         [itemTitle localizedCaseInsensitiveContainsString:@"Durum"] ||
@@ -2080,7 +2084,8 @@ static BOOL waimmortal_isChannelsTab(UIViewController *vc) {
             NSString *childTitle = root.title ?: (root.navigationItem.title ?: @"");
             if (([childClass containsString:@"Newsletter"] || [childClass containsString:@"Updates"] || [childClass containsString:@"Status"]) &&
                 ![childClass containsString:@"Chat"] && ![childClass containsString:@"Message"]) return YES;
-            if ([childTitle localizedCaseInsensitiveContainsString:@"Updates"] ||
+            if (waimmortal_titleMatchesChannelsTab(childTitle) ||
+                [childTitle localizedCaseInsensitiveContainsString:@"Updates"] ||
                 [childTitle localizedCaseInsensitiveContainsString:@"Channels"] ||
                 [childTitle localizedCaseInsensitiveContainsString:@"Güncelleme"] ||
                 [childTitle localizedCaseInsensitiveContainsString:@"Durum"]) return YES;
@@ -2095,7 +2100,9 @@ static BOOL waimmortal_isCallsTab(UIViewController *vc) {
     if ([accId localizedCaseInsensitiveContainsString:@"Calls"] || [accId localizedCaseInsensitiveContainsString:@"CALL"]) return YES;
     
     NSString *title = vc.tabBarItem.title ?: @"";
-    if ([title localizedCaseInsensitiveContainsString:@"Calls"] || [title localizedCaseInsensitiveContainsString:@"Arama"]) return YES;
+    if (waimmortal_titleMatchesCallsTab(title) ||
+        [title localizedCaseInsensitiveContainsString:@"Calls"] ||
+        [title localizedCaseInsensitiveContainsString:@"Arama"]) return YES;
     
     if ([vc isKindOfClass:[UINavigationController class]]) {
         UIViewController *root = ((UINavigationController *)vc).viewControllers.firstObject;
@@ -2117,7 +2124,8 @@ static BOOL waimmortal_isChatsTab(UIViewController *vc) {
     }
     
     NSString *title = vc.tabBarItem.title ?: @"";
-    if ([title localizedCaseInsensitiveContainsString:@"Chats"] ||
+    if (waimmortal_titleMatchesChatsTab(title) ||
+        [title localizedCaseInsensitiveContainsString:@"Chats"] ||
         [title localizedCaseInsensitiveContainsString:@"Sohbetler"]) {
         return YES;
     }
@@ -2377,7 +2385,7 @@ static BOOL waimmortal_hasHiddenTabs(void) {
 
         _titleLabel = [[UILabel alloc] init];
         NSString *archivedTitle = [[NSBundle mainBundle] localizedStringForKey:@"ChatListView_Archived"
-                                                                       value:WAI_LOC(@"Archived", @"Arşivlenenler")
+                                                                       value:waimmortal_localizedArchivedTitle()
                                                                        table:nil];
         _titleLabel.text = archivedTitle;
         _titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];

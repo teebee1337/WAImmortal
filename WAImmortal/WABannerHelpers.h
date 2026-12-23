@@ -91,8 +91,10 @@ typedef struct {
 #define WAI_LOCALE_ENTRY(code, arr) { code, arr, sizeof(arr) / sizeof((arr)[0]) }
 
 // Strong single-phrase OS-update & deprecation matches sourced from WhatsApp 26.44.72
-// Localizable.localite.values (slots 729, 17890, 17906, 18997 and SharedModules 5047)
-// plus legacy wording kept for older clients/banners.
+// Localizable.localite.values across all 41 WhatsApp locales (slots 729, 17890, 17906, 18997
+// and SharedModules 5047) plus legacy wording kept for older clients/banners.
+// All phrases are stored pre-normalized (NFC, ASCII spaces/apostrophes, no ZWNJ/bidi marks)
+// to match the output of waimmortal_normalizeBannerText().
 static const char *const kWAI_Phrases_en[] = {
     "iOS update required",
     "Update your software to protect your account",
@@ -186,7 +188,10 @@ static const char *const kWAI_Phrases_ru[] = {
     "обновление iOS",
     "старые версии iOS",
     "Обновите iOS до последней версии",
+    "Обновите телефон до более новой версии iOS",
     "прекратит поддержку этой версии iOS",
+    "завершит поддержку этой версии iOS",
+    "больше не поддерживает ваш телефон",
     "обновите ПО",
     "Настройки > Основные > Обновление ПО",
 };
@@ -274,12 +279,189 @@ static const char *const kWAI_Phrases_th[] = {
     "ไม่สนับสนุนโทรศัพท์ของคุณอีกต่อไป",
     "การตั้งค่า > ทั่วไป > รายการอัปเดตซอฟต์แวร์",
 };
+static const char *const kWAI_Phrases_bn[] = {
+    "iOS-এর পুরনো ভার্সন সাপোর্ট করে না",
+    "iOS-এর সর্বশেষ ভার্সনে আপডেট করুন",
+    "ফোনে iOS-এর নতুন ভার্সন আপডেট করুন",
+    "iOS-এর এই ভার্সন সাপোর্ট করা বন্ধ করবে",
+    "আর আপনার ফোন সাপোর্ট করে না",
+    "সেটিংস > সাধারণ > 'সফ্টওয়্যার আপডেট'",
+};
+static const char *const kWAI_Phrases_ca[] = {
+    "ja no admet versions anteriors d'iOS",
+    "Actualitza a la versió més recent de l'iOS",
+    "nova versió d'iOS",
+    "deixarà d'admetre aquesta versió de l'iOS",
+    "ja no admet el teu telèfon",
+    "Configuració > General > Actualització de programari",
+};
+static const char *const kWAI_Phrases_cs[] = {
+    "už nepodporuje starší verze systému iOS",
+    "aktualizujte iOS na nejnovější verzi",
+    "aktualizujte telefon na novější verzi iOS",
+    "přestane aplikace WhatsApp",
+    "už nepodporuje váš typ telefonu",
+    "Nastavení > Obecné a zvolte možnost Aktualizace softwaru",
+};
+static const char *const kWAI_Phrases_da[] = {
+    "understøtter ikke længere ældre iOS-versioner",
+    "Opdater til den nyeste version af iOS",
+    "Opdater din telefon til en nyere iOS-version",
+    "understøtter WhatsApp ikke længere denne version af iOS",
+    "understøtter ikke længere din telefon",
+    "Indstillinger > Generelt > Softwareopdatering",
+};
+static const char *const kWAI_Phrases_el[] = {
+    "δεν υποστηρίζει πλέον παλαιότερες εκδόσεις iOS",
+    "τελευταία έκδοση του iOS",
+    "πιο πρόσφατη έκδοση iOS",
+    "σταματήσει να υποστηρίζει αυτήν την έκδοση του iOS",
+    "δεν υποστηρίζει πλέον το τηλέφωνό σας",
+    "Ρυθμίσεις > Γενικά > Ενημέρωση λογισμικού",
+};
+static const char *const kWAI_Phrases_fa[] = {
+    "نسخههای قدیمیتر iOS پشتیبانی نمیکند",
+    "جدیدترین نسخه iOS بهروزرسانی کنید",
+    "نسخه جدیدتر iOS بهروزرسانی کنید",
+    "از این نسخه iOS پشتیبانی نمیکند",
+    "از گوشی تلفن شما پشتیبانی نمیکند",
+    "Software Update (بهروزرسانی نرمافزار)",
+};
+static const char *const kWAI_Phrases_fi[] = {
+    "ei enää tue iOS:n vanhempia versioita",
+    "Päivitä uusimpaan iOS-versioon",
+    "puhelimeesi uudempi iOS-versio",
+    "ei enää tue tätä iOS-versiota",
+    "ei enää tue puhelintasi",
+    "Asetukset > Yleiset > Ohjelmistopäivitys",
+};
+static const char *const kWAI_Phrases_ga[] = {
+    "leaganacha níos sine de iOS níos mó",
+    "Nuashonraigh chuig an leagan iOS is déanaí",
+    "leagan níos nuaí de iOS",
+    "tacaíocht a thabhairt don leagan seo de iOS",
+    "tacaíocht do do ghuthán a thuilleadh",
+    "Socruithe > Ginearálta > Nuashonrú Bogearraí",
+};
+static const char *const kWAI_Phrases_gu[] = {
+    "iOSના જૂના વર્ઝનને સપોર્ટ કરતું નથી",
+    "iOSના લેટેસ્ટ વર્ઝન પર અપડેટ કરો",
+    "ફોનને iOSના નવા વર્ઝન પર અપડેટ કરો",
+    "iOSના આ વર્ઝનને સપોર્ટ કરશે નહિ",
+    "ફોનમાં WhatsApp દ્વારા સહાયતા હવે પ્રાપ્ય નથી",
+    "સેટિંગ > જનરલ > સોફ્ટવેર અપડેટ",
+};
+static const char *const kWAI_Phrases_he[] = {
+    "אין יותר תמיכה בגרסאות ישנות של iOS",
+    "לעדכן לגרסה העדכנית ביותר של iOS",
+    "לעדכן את הטלפון לגרסה חדשה של iOS",
+    "תפסיק לתמוך בגרסה זו של iOS",
+    "לא תומכת במכשיר הטלפון שלך יותר",
+    "הגדרות > כללי > עדכון תוכנה",
+};
+static const char *const kWAI_Phrases_hr[] = {
+    "više ne podržava starije verzije iOS-a",
+    "Ažurirajte na najnoviju verziju iOS-a",
+    "noviju verziju iOS-a",
+    "prestati podržavati ovu verziju sustava iOS",
+    "više ne podržava vaš telefon",
+    "Postavke > Općenito > Ažuriranje softvera",
+};
+static const char *const kWAI_Phrases_hu[] = {
+    "nem támogatja az iOS régebbi verzióit",
+    "frissíts az iOS legújabb verziójára",
+    "frissítsd a telefonodat az iOS egy újabb verziójára",
+    "leállítja az iOS e verziójának támogatását",
+    "már nem támogatja a telefonodat",
+    "Beállítások > Általános > Szoftverfrissítés",
+};
+static const char *const kWAI_Phrases_mr[] = {
+    "iOS च्या जुन्या आवृत्त्यांना सपोर्ट करणार नाही",
+    "iOS च्या नवीनतम आवृत्तीवर अपडेट करा",
+    "iOS च्या आणखी नवीन आवृत्तीवर अपडेट करा",
+    "iOS च्या या आवृत्तीला सपोर्ट केला जाणार नाही",
+    "आता तुमच्या फोनला सपोर्ट करत नाही",
+    "सेटिंग > सर्वसाधारण > सॉफ्टवेअर अपडेट",
+};
+static const char *const kWAI_Phrases_ms[] = {
+    "tidak lagi menyokong iOS versi lama",
+    "Kemas kini kepada iOS versi terbaharu",
+    "telefon anda kepada iOS versi terbaharu",
+    "berhenti menyokong versi iOS ini",
+    "tidak lagi menyokong telefon anda",
+    "Seting > Umum > Pengemaskinian Perisian",
+};
+static const char *const kWAI_Phrases_nb[] = {
+    "støtter ikke lenger eldre versjoner av iOS",
+    "Oppdater til siste versjon av iOS",
+    "Oppdater telefonen til en nyere versjon av iOS",
+    "slutte å støtte denne versjonen av iOS",
+    "støtter ikke telefonen din lenger",
+    "Innstillinger > Generelt > Programvareoppdatering",
+};
+static const char *const kWAI_Phrases_pt_PT[] = {
+    "já não é compatível com versões mais antigas do iOS",
+    "Atualizar para a versão mais recente do iOS",
+    "telemóvel para uma versão mais recente do iOS",
+    "deixará de dar suporte a esta versão do iOS",
+    "deixou de ser compatível com este dispositivo",
+    "Definições > Geral > Atualização de software",
+};
+static const char *const kWAI_Phrases_ro[] = {
+    "nu mai acceptă versiunile de iOS mai vechi",
+    "Actualizează la cea mai recentă versiune de iOS",
+    "versiune de iOS mai recentă",
+    "nu va mai accepta această versiune de iOS",
+    "nu mai acceptă telefonul tău",
+    "Configurări > General > Actualizare software",
+};
+static const char *const kWAI_Phrases_sk[] = {
+    "už nepodporuje staršie verzie systému iOS",
+    "aktualizujte systém iOS na novšiu verziu",
+    "aktualizujte systém iOS v telefóne na novšiu verziu",
+    "nebude podporovať túto verziu systému iOS",
+    "už nepodporuje váš telefón",
+    "Nastavenia > Všeobecné > Aktualizácia softvéru",
+};
+static const char *const kWAI_Phrases_sv[] = {
+    "stöder inte längre äldre versioner av iOS",
+    "Uppdatera till den senaste versionen av iOS",
+    "Uppdatera din telefon till en nyare version av iOS",
+    "slutar att stödja den här versionen av iOS",
+    "stödjer inte längre din telefon",
+    "Inställningar > Allmänt > Programvaruuppdatering",
+};
+static const char *const kWAI_Phrases_uk[] = {
+    "Попередні версії iOS більше не підтримуються",
+    "оновіть iOS до останньої версії",
+    "оновіть телефон до новішої версії iOS",
+    "не підтримуватиме цю версію iOS",
+    "не підтримує модель вашого телефона",
+    "«Параметри» > «Загальні» та виберіть «Оновлення ПЗ»",
+};
+static const char *const kWAI_Phrases_ur[] = {
+    "iOS کے پرانے ورژنز کی معاونت نہیں کرتی",
+    "iOS کے تازہ ترین ورژن پر اپ ڈیٹ کریں",
+    "فون کو iOS کے نئے ورژن پر اپ ڈیٹ کریں",
+    "iOS کے اس ورژن کو سپورٹ کرنا بند کر دے گا",
+    "اب آپ کے فون کو سپورٹ نہیں کرتا",
+    "سیٹنگز > جنرل > سافٹ ویئر اپ ڈیٹ",
+};
+static const char *const kWAI_Phrases_zh_HK[] = {
+    "不再支援較舊的 iOS 版本",
+    "更新至最新版本的 iOS",
+    "更新至較新的 iOS 版本",
+    "停止支援此版本的 iOS",
+    "不再支援你的手機",
+    "設定 > 一般 > 軟件更新",
+};
 
 static const WAIOSWarningLocaleEntry kWAI_OSWarningLocales[] = {
     WAI_LOCALE_ENTRY("en", kWAI_Phrases_en),
     WAI_LOCALE_ENTRY("tr", kWAI_Phrases_tr),
     WAI_LOCALE_ENTRY("es", kWAI_Phrases_es),
     WAI_LOCALE_ENTRY("pt", kWAI_Phrases_pt),
+    WAI_LOCALE_ENTRY("pt-PT", kWAI_Phrases_pt_PT),
     WAI_LOCALE_ENTRY("fr", kWAI_Phrases_fr),
     WAI_LOCALE_ENTRY("de", kWAI_Phrases_de),
     WAI_LOCALE_ENTRY("it", kWAI_Phrases_it),
@@ -294,7 +476,28 @@ static const WAIOSWarningLocaleEntry kWAI_OSWarningLocales[] = {
     WAI_LOCALE_ENTRY("ko", kWAI_Phrases_ko),
     WAI_LOCALE_ENTRY("zh-Hans", kWAI_Phrases_zh_Hans),
     WAI_LOCALE_ENTRY("zh-Hant", kWAI_Phrases_zh_Hant),
+    WAI_LOCALE_ENTRY("zh-HK", kWAI_Phrases_zh_HK),
     WAI_LOCALE_ENTRY("th", kWAI_Phrases_th),
+    WAI_LOCALE_ENTRY("bn", kWAI_Phrases_bn),
+    WAI_LOCALE_ENTRY("ca", kWAI_Phrases_ca),
+    WAI_LOCALE_ENTRY("cs", kWAI_Phrases_cs),
+    WAI_LOCALE_ENTRY("da", kWAI_Phrases_da),
+    WAI_LOCALE_ENTRY("el", kWAI_Phrases_el),
+    WAI_LOCALE_ENTRY("fa", kWAI_Phrases_fa),
+    WAI_LOCALE_ENTRY("fi", kWAI_Phrases_fi),
+    WAI_LOCALE_ENTRY("ga", kWAI_Phrases_ga),
+    WAI_LOCALE_ENTRY("gu", kWAI_Phrases_gu),
+    WAI_LOCALE_ENTRY("he", kWAI_Phrases_he),
+    WAI_LOCALE_ENTRY("hr", kWAI_Phrases_hr),
+    WAI_LOCALE_ENTRY("hu", kWAI_Phrases_hu),
+    WAI_LOCALE_ENTRY("mr", kWAI_Phrases_mr),
+    WAI_LOCALE_ENTRY("ms", kWAI_Phrases_ms),
+    WAI_LOCALE_ENTRY("nb", kWAI_Phrases_nb),
+    WAI_LOCALE_ENTRY("ro", kWAI_Phrases_ro),
+    WAI_LOCALE_ENTRY("sk", kWAI_Phrases_sk),
+    WAI_LOCALE_ENTRY("sv", kWAI_Phrases_sv),
+    WAI_LOCALE_ENTRY("uk", kWAI_Phrases_uk),
+    WAI_LOCALE_ENTRY("ur", kWAI_Phrases_ur),
 };
 
 static const char *const kWAI_OSNouns[] = {
@@ -307,6 +510,11 @@ static const char *const kWAI_OSNouns[] = {
     "besturingssysteem", "system operacyjny", "hệ điều hành",
     "ऑपरेटिंग सिस्टम", "オペレーティングシステム", "운영 체제",
     "操作系统", "作業系統", "ระบบปฏิบัติการ",
+    "অপারেটিং সিস্টেম", "sistema operatiu", "operační systém", "operativsystem",
+    "λειτουργικό σύστημα", "سیستم عامل", "käyttöjärjestelmä", "córas oibriúcháin",
+    "ઓપરેટિંગ સિસ્ટમ", "מערכת הפעלה", "operativni sustav", "operációs rendszer",
+    "ऑपरेटिंग सिस्टीम", "sistem pengendalian", "sistem de operare", "operačný systém",
+    "операційна система", "آپریٹنگ سسٹم",
 };
 
 static const char *const kWAI_UpdateActions[] = {
@@ -328,8 +536,28 @@ static const char *const kWAI_UpdateActions[] = {
     "ソフトウェアアップデート", "ソフトウェア・アップデート", "最新バージョン", "新しいバージョン",
     "소프트웨어 업데이트", "최신 버전", "최신버전",
     "软件更新", "最新版本", "较新版本",
-    "軟體更新", "較新版本",
+    "軟體更新", "軟件更新", "較新版本",
     "รายการอัปเดตซอฟต์แวร์", "เวอร์ชันล่าสุด", "เวอร์ชันใหม่กว่า",
+    "সফ্টওয়্যার আপডেট", "সর্বশেষ ভার্সন", "নতুন ভার্সন",
+    "actualització de programari", "versió més recent",
+    "aktualizace softwaru", "nejnovější verzi", "novější verzi",
+    "softwareopdatering", "nyeste version", "nyere iOS-version",
+    "ενημέρωση λογισμικού", "τελευταία έκδοση",
+    "بهروزرسانی نرمافزار", "جدیدترین نسخه", "نسخه جدیدتر",
+    "ohjelmistopäivitys", "uusimpaan", "uudempi",
+    "nuashonrú bogearraí", "leagan iOS is déanaí",
+    "સોફ્ટવેર અપડેટ", "લેટેસ્ટ વર્ઝન", "નવા વર્ઝન",
+    "עדכון תוכנה", "עדכוני תוכנה", "לגרסה העדכנית",
+    "ažuriranje softvera", "najnoviju verziju", "noviju verziju",
+    "szoftverfrissítés", "legújabb verzió", "újabb verzió",
+    "सॉफ्टवेअर अपडेट", "नवीनतम आवृत्ती", "नवीन आवृत्ती",
+    "pengemaskinian perisian", "versi terbaharu",
+    "programvareoppdatering", "siste versjon", "nyere versjon",
+    "actualizare software", "cea mai recentă versiune",
+    "aktualizácia softvéru", "novšiu verziu",
+    "programvaruuppdatering", "uppdatera programvara", "senaste versionen",
+    "оновлення ПЗ", "останньої версії", "новішої версії",
+    "سافٹ ویئر اپ ڈیٹ", "تازہ ترین ورژن", "نئے ورژن",
 };
 
 static NSCache<NSString *, NSNumber *> *waimmortal_osWarningTextCache(void) {
@@ -351,13 +579,52 @@ static NSArray<NSString *> *waimmortal_buildNSStringArray(const char *const *lis
     return [arr copy];
 }
 
+static NSString *waimmortal_canonicalLocaleCode(NSString *rawLang) {
+    if (![rawLang isKindOfClass:[NSString class]] || rawLang.length == 0) return @"en";
+    NSString *lower = [[rawLang stringByReplacingOccurrencesOfString:@"_" withString:@"-"] lowercaseString];
+    if ([lower hasPrefix:@"zh"]) {
+        if ([lower containsString:@"-hk"]) return @"zh-HK";
+        if ([lower containsString:@"hant"] || [lower containsString:@"-tw"] || [lower containsString:@"-mo"]) return @"zh-Hant";
+        return @"zh-Hans";
+    }
+    if ([lower hasPrefix:@"pt-pt"]) return @"pt-PT";
+    if ([lower hasPrefix:@"pt"]) return @"pt";
+    if ([lower hasPrefix:@"no"] || [lower hasPrefix:@"nb"]) return @"nb";
+    if ([lower hasPrefix:@"iw"] || [lower hasPrefix:@"he"]) return @"he";
+    if ([lower hasPrefix:@"in"] || [lower hasPrefix:@"id"]) return @"id";
+    NSRange dash = [lower rangeOfString:@"-"];
+    return (dash.location != NSNotFound) ? [lower substringToIndex:dash.location] : lower;
+}
+
 static NSArray<NSString *> *waimmortal_allOSWarningPhrases(void) {
     static NSArray<NSString *> *phrases = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
+        NSMutableArray<NSString *> *priority = [NSMutableArray array];
+        NSArray<NSString *> *bundleLocs = [NSBundle mainBundle].preferredLocalizations;
+        if (bundleLocs.count > 0) [priority addObject:waimmortal_canonicalLocaleCode(bundleLocs.firstObject)];
+        for (NSString *lang in [NSLocale preferredLanguages]) {
+            NSString *code = waimmortal_canonicalLocaleCode(lang);
+            if (![priority containsObject:code]) [priority addObject:code];
+            if (priority.count >= 3) break;
+        }
+        if (![priority containsObject:@"en"]) [priority addObject:@"en"];
+
         NSMutableArray<NSString *> *all = [NSMutableArray array];
         size_t localeCount = sizeof(kWAI_OSWarningLocales) / sizeof(kWAI_OSWarningLocales[0]);
+        BOOL added[64] = {0};
+        for (NSString *pref in priority) {
+            for (size_t i = 0; i < localeCount; i++) {
+                if (i < 64 && added[i]) continue;
+                NSString *code = [NSString stringWithUTF8String:kWAI_OSWarningLocales[i].locale];
+                if ([code isEqualToString:pref]) {
+                    [all addObjectsFromArray:waimmortal_buildNSStringArray(kWAI_OSWarningLocales[i].phrases, kWAI_OSWarningLocales[i].count)];
+                    if (i < 64) added[i] = YES;
+                }
+            }
+        }
         for (size_t i = 0; i < localeCount; i++) {
+            if (i < 64 && added[i]) continue;
             [all addObjectsFromArray:waimmortal_buildNSStringArray(kWAI_OSWarningLocales[i].phrases, kWAI_OSWarningLocales[i].count)];
         }
         phrases = [all copy];

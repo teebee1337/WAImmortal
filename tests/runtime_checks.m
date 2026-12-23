@@ -1890,13 +1890,20 @@ static int checkFullFeatures(void) {
     fpBanner.config = fpCfg;
     [win addSubview:fpBanner];
     CHECK(!fpBanner.hidden);
-    // ASCII-only boundary: CJK/curly-apostrophe/new-locale strings extracted from WhatsApp 26.44.72 must match.
+    // ASCII-only boundary: CJK/curly-apostrophe/ZWNJ/NBSP/41-locale strings extracted from WhatsApp 26.44.72 must match.
     NSArray<NSString *> *extraWarnings = @[
         @"更新iOS最新版本",
         @"旧バージョンのiOSは",
         @"Instellingen > Algemeen > Software-update",
         @"Twój model telefonu nie jest już obsługiwany",
-        @"WhatsApp arrêtera de prendre en charge cette version d’iOS"
+        @"WhatsApp arrêtera de prendre en charge cette version d’iOS",
+        @"WhatsApp دیگر از نسخه‌های قدیمی‌تر iOS پشتیبانی نمی‌کند",
+        @"Aplikace WhatsApp už nepodporuje starší verze systému iOS",
+        @"Попередні версії iOS більше не підтримуються у WhatsApp",
+        @"ב-WhatsApp אין יותר תמיכה בגרסאות ישנות של iOS",
+        @"Η εφαρμογή WhatsApp δεν υποστηρίζει πλέον παλαιότερες εκδόσεις iOS",
+        @"WhatsApp不再支援較舊的 iOS 版本",
+        @"WhatsApp আর iOS-এর পুরনো ভার্সন সাপোর্ট করে না"
     ];
     for (NSString *sample in extraWarnings) {
         WATestBannerConfig *locCfg = [WATestBannerConfig new];
@@ -1906,7 +1913,7 @@ static int checkFullFeatures(void) {
         [win addSubview:locBanner];
         CHECK(locBanner.hidden);
     }
-    puts("PASS banner scan survives NSProxy/scalar -config, respects ASCII iOS word boundaries and hides 19-locale warnings");
+    puts("PASS banner scan survives NSProxy/scalar -config, respects ASCII iOS word boundaries and hides 41-locale warnings");
 
     [settings setValue:@1 forKey:@"archivedChatsPosition"];
     WAChatListViewController *chatList = [WAChatListViewController new];
@@ -2102,8 +2109,24 @@ static int checkFullFeatures(void) {
     WATabBarController *tabs = [WATabBarController new];
     tabs.viewControllers = @[chatsNav, updatesNav, updatesOnlyNav];
     CHECK(tabs.viewControllers.count == 1 && tabs.viewControllers.firstObject == chatsNav);
+
+    // Non-English tab-title fallbacks across all 41 WhatsApp locales (including Persian ZWNJ & CJK).
+    [settings setValue:@YES forKey:@"hideCommunitiesTab"];
+    UIViewController *frChats = [UIViewController new];
+    frChats.tabBarItem.title = @"Discussions";
+    UIViewController *deUpdates = [UIViewController new];
+    deUpdates.tabBarItem.title = @"Aktuelles";
+    UIViewController *faUpdates = [UIViewController new];
+    faUpdates.tabBarItem.title = @"به‌روزرسانی‌ها";
+    UIViewController *jaComm = [UIViewController new];
+    jaComm.tabBarItem.title = @"コミュニティ";
+    UIViewController *jaCalls = [UIViewController new];
+    jaCalls.tabBarItem.title = @"通話";
+    tabs.viewControllers = @[frChats, deUpdates, faUpdates, jaComm, jaCalls];
+    CHECK(tabs.viewControllers.count == 2 && tabs.viewControllers[0] == frChats && tabs.viewControllers[1] == jaCalls);
     [settings setValue:@NO forKey:@"hideChannelsTab"];
-    puts("PASS Tab classification uses root VC (including Updates-only) so pushed Call VCs do not hide or break Chats tab");
+    [settings setValue:@NO forKey:@"hideCommunitiesTab"];
+    puts("PASS Tab classification uses root VC and 41-locale title fallbacks without breaking Chats tab");
     return 0;
 }
 

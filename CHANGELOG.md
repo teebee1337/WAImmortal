@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2027.1.3 (2026-12-23 01:43)
+- Expanded OS-update banner/alert suppression (`WABannerHelpers.h`, Full + Lite), tab-hiding title fallbacks, and the moved **Archived** chats footer (`WAAppLocales.h`, Full) to all 41 WhatsApp languages using exact strings from WhatsApp `26.44.72`, prioritizing the active locale first and adding `tests/test_locales.py`.
 - Added **Save Profile Photos** (`saveProfilePhoto`, enabled by default in Media & Audio) to restore native Save & Share and lift screenshot protection on contact profile photos across `WAABProperties`, `WAGroupIconViewController`, and `WAPictureContainerViewController(V3)`, with a non-duplicating fallback Save button.
 - Added `NSDictionary` and `NSData` `initWithContentsOf*:` hooks in `CoreHooks.x` so `SystemVersion.plist` reads through initializer paths are also rewritten, and resolved `_orig_WASystemVersion` / `_orig_WASystemVersionFromOSVersion` via `dlsym` before inline hooking.
 - Hardened `JailedHook.m` and `WAVersionRuntime.h`: added `arm64e` PAC re-signing (`ptrauth_auth_and_resign`) when rebinding `__auth_got` slots, followed same-image `B` thunks with deduplication for replacement-only inline hooks (`WAIsPlatformDeprecated` / `WAShouldShowPlatformDeprecationNags`), skipped `BRAA`/`BRAB` tail-branch thunks, synced `_orig_fopen_darwin_extsn` when `fopen$DARWIN_EXTSN` aliases `fopen`, hooked 0-arg `RegistrationAttestationManagerImpl -prepare`, and added `WAGraphQLHTTPUserAgent +wamoSubStyleUserAgentWithAbProperties:`.
