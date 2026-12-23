@@ -205,7 +205,6 @@ static const char *const kWAI_Phrases_ru[] = {
     "завершит поддержку этой версии iOS",
     "больше не поддерживает ваш телефон",
     "не можем подтвердить новый номер на этом устройстве",
-    "обновите ПО",
     "Настройки > Основные > Обновление ПО",
 };
 static const char *const kWAI_Phrases_id[] = {
@@ -324,7 +323,7 @@ static const char *const kWAI_Phrases_cs[] = {
     "už nepodporuje starší verze systému iOS",
     "aktualizujte iOS na nejnovější verzi",
     "aktualizujte telefon na novější verzi iOS",
-    "přestane aplikace WhatsApp",
+    "Tuto verzi iOS přestane aplikace WhatsApp",
     "už nepodporuje váš typ telefonu",
     "Na tomto zařízení není možná nová registrace",
     "Nastavení > Obecné a zvolte možnost Aktualizace softwaru",
@@ -443,6 +442,7 @@ static const char *const kWAI_Phrases_pt_PT[] = {
     "telemóvel para uma versão mais recente do iOS",
     "deixará de dar suporte a esta versão do iOS",
     "deixou de ser compatível com este dispositivo",
+    "Não é possível criar mais contas a partir deste dispositivo",
     "Definições > Geral > Atualização de software",
 };
 static const char *const kWAI_Phrases_ro[] = {
@@ -627,13 +627,14 @@ static NSString *waimmortal_canonicalLocaleCode(NSString *rawLang) {
     if (![rawLang isKindOfClass:[NSString class]] || rawLang.length == 0) return @"en";
     NSString *lower = [[rawLang stringByReplacingOccurrencesOfString:@"_" withString:@"-"] lowercaseString];
     if ([lower hasPrefix:@"zh"]) {
+        if ([lower containsString:@"hans"]) return @"zh-Hans";
         if ([lower containsString:@"-hk"]) return @"zh-HK";
         if ([lower containsString:@"hant"] || [lower containsString:@"-tw"] || [lower containsString:@"-mo"]) return @"zh-Hant";
         return @"zh-Hans";
     }
     if ([lower hasPrefix:@"pt-pt"]) return @"pt-PT";
     if ([lower hasPrefix:@"pt"]) return @"pt";
-    if ([lower hasPrefix:@"no"] || [lower hasPrefix:@"nb"]) return @"nb";
+    if ([lower hasPrefix:@"no"] || [lower hasPrefix:@"nb"] || [lower hasPrefix:@"nn"]) return @"nb";
     if ([lower hasPrefix:@"iw"] || [lower hasPrefix:@"he"]) return @"he";
     if ([lower hasPrefix:@"in"] || [lower hasPrefix:@"id"]) return @"id";
     NSRange dash = [lower rangeOfString:@"-"];

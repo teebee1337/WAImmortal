@@ -445,9 +445,22 @@
 - (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; }
 @end
 
+@interface WATestProfileImageView : UIImageView
+@property BOOL isShowingPlaceholder;
+@end
+@implementation WATestProfileImageView
+@end
+
+@interface WATestProfilePicContainerView : UIView
+@property BOOL hasProfileImage;
+@end
+@implementation WATestProfilePicContainerView
+@end
+
 @interface WAPictureContainerViewControllerV3 : UIViewController
 @property NSUInteger installProtectCalls;
 @property NSUInteger screenshotEvents;
+@property (strong) id profilePictureView;
 - (BOOL)showSharePictureButton;
 - (void)installProfilePictureScreenshotProtectionIfNeeded;
 - (void)profilePictureUserDidTakeScreenshot:(id)note;
@@ -1791,6 +1804,11 @@ static int checkFullFeatures(void) {
         CHECK(![ppAB prevent_profile_photo_screenshot] && ![ppAB ios_prevent_contact_info_profile_photo_screenshot]);
 
         WAPictureContainerViewControllerV3 *picContainer = [WAPictureContainerViewControllerV3 new];
+        WATestProfilePicContainerView *picContainerView = [WATestProfilePicContainerView new];
+        picContainerView.hasProfileImage = NO;
+        picContainer.profilePictureView = picContainerView;
+        CHECK(![picContainer showSharePictureButton]);
+        picContainerView.hasProfileImage = YES;
         CHECK([picContainer showSharePictureButton]);
         [picContainer installProfilePictureScreenshotProtectionIfNeeded];
         [picContainer profilePictureUserDidTakeScreenshot:nil];
@@ -1812,9 +1830,18 @@ static int checkFullFeatures(void) {
         CHECK(![iconVC verifyScreenshotProtection]);
         CHECK(iconVC.screenshotProtectCalls == 0 && iconVC.screenRecordingProtectCalls == 0 && iconVC.screenshotEvents == 0 && iconVC.toastCalls == 0);
 
-        // No photo yet -> no fallback Save button.
+        // No photo yet or placeholder avatar -> no fallback Save button.
+        WATestProfileImageView *placeholderIV = [WATestProfileImageView new];
+        UIGraphicsBeginImageContextWithOptions(CGSizeMake(8, 8), YES, 1.0);
+        [[UIColor grayColor] setFill];
+        UIRectFill(CGRectMake(0, 0, 8, 8));
+        placeholderIV.image = UIGraphicsGetImageFromCurrentImageContext();
+        UIGraphicsEndImageContext();
+        placeholderIV.isShowingPlaceholder = YES;
+        iconVC.imageView = placeholderIV;
         [iconVC viewWillAppear:NO];
         CHECK(iconVC.navigationItem.rightBarButtonItems.count == 0);
+        iconVC.imageView = nil;
 
         // Photo loaded with empty navbar -> fallback Save button injected and saves to Photos when tapped.
         UIGraphicsBeginImageContextWithOptions(CGSizeMake(8, 8), YES, 1.0);
@@ -1846,6 +1873,15 @@ static int checkFullFeatures(void) {
         iconVC.navigationItem.rightBarButtonItems = @[nativeShare, iconVC.navigationItem.rightBarButtonItems.firstObject];
         [iconVC viewDidAppear:NO];
         CHECK(iconVC.navigationItem.rightBarButtonItems.count == 1 && iconVC.navigationItem.rightBarButtonItems.firstObject == nativeShare);
+
+        // Native toolbar share button present (standalone WAGroupIconViewController) -> fallback button must not duplicate.
+        iconVC.navigationItem.rightBarButtonItems = nil;
+        UIAction *toolbarAct = [UIAction actionWithTitle:@"Share" image:nil identifier:nil handler:^(__kindof UIAction *a){}];
+        UIBarButtonItem *nativeToolbarShare = [[UIBarButtonItem alloc] initWithPrimaryAction:toolbarAct];
+        iconVC.toolbarItems = @[nativeToolbarShare];
+        [iconVC viewWillAppear:NO];
+        CHECK(iconVC.navigationItem.rightBarButtonItems.count == 0);
+        iconVC.toolbarItems = nil;
 
         // Toggling Save Profile Photos OFF restores original A/B flags, protection behavior, and removes fallback button.
         iconVC.navigationItem.rightBarButtonItems = nil;
@@ -1894,7 +1930,7 @@ static int checkFullFeatures(void) {
     nfdBanner.config = nfdCfg;
     [win addSubview:nfdBanner];
     CHECK(nfdBanner.hidden);
-    // Word-boundary check: "studios" + "latest version" must NOT be mistaken for an iOS warning.
+    // Word-boundary & Russian substring false-positive checks: must NOT hide legitimate banners.
     WATestBannerConfig *fpCfg = [WATestBannerConfig new];
     fpCfg.title = @"Photo studios";
     fpCfg.body = @"Check out the latest version of our app.";
@@ -1902,6 +1938,12 @@ static int checkFullFeatures(void) {
     fpBanner.config = fpCfg;
     [win addSubview:fpBanner];
     CHECK(!fpBanner.hidden);
+    WATestBannerConfig *ruFpCfg = [WATestBannerConfig new];
+    ruFpCfg.title = @"Отключите или возобновите получение предложений и объявлений от этой компании.";
+    WATestBannerView *ruFpBanner = [[WATestBannerView alloc] initWithFrame:CGRectMake(0, 0, 320, 60)];
+    ruFpBanner.config = ruFpCfg;
+    [win addSubview:ruFpBanner];
+    CHECK(!ruFpBanner.hidden);
     // ASCII-only boundary: CJK/curly-apostrophe/ZWNJ/NBSP/41-locale strings extracted from WhatsApp 26.44.72 must match.
     NSArray<NSString *> *extraWarnings = @[
         @"更新iOS最新版本",

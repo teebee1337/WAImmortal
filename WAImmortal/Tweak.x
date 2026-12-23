@@ -4004,6 +4004,11 @@ static BOOL waimmortal_extractProfilePhotoMedia(UIViewController *vc, NSString *
     }
     id iv = waimmortal_safeObjectProperty(vc, @selector(imageView));
     if ([iv isKindOfClass:[UIImageView class]] && ((UIImageView *)iv).image) {
+        if ([iv respondsToSelector:@selector(isShowingPlaceholder)]) {
+            if (((BOOL (*)(id, SEL))objc_msgSend)(iv, @selector(isShowingPlaceholder))) {
+                return NO;
+            }
+        }
         if (outImage) *outImage = ((UIImageView *)iv).image;
         return YES;
     }
@@ -4060,6 +4065,18 @@ static BOOL waimmortal_hasNativeRightBarButtons(UINavigationItem *navItem) {
     return NO;
 }
 
+static BOOL waimmortal_hasNativeToolbarActionItem(UIViewController *vc) {
+    if (!vc) return NO;
+    for (UIBarButtonItem *item in vc.toolbarItems) {
+        if (item.tag == kWAIProfilePhotoSaveBarItemTag) continue;
+        if (item.action != NULL || item.customView != nil) return YES;
+        if (@available(iOS 14.0, *)) {
+            if (item.menu != nil || item.primaryAction != nil) return YES;
+        }
+    }
+    return NO;
+}
+
 static void waimmortal_updateProfilePhotoSaveButton(UIViewController *vc) {
     if (!vc || ![NSThread isMainThread]) return;
     UINavigationItem *navItem = vc.navigationItem;
@@ -4070,14 +4087,14 @@ static void waimmortal_updateProfilePhotoSaveButton(UIViewController *vc) {
         return;
     }
 
-    // Never duplicate WhatsApp's native Share/Edit button on either this VC or an enclosing picture container.
-    if (waimmortal_hasNativeRightBarButtons(navItem)) {
+    // Never duplicate WhatsApp's native Share/Edit button on navbar, toolbar, or enclosing picture container.
+    if (waimmortal_hasNativeRightBarButtons(navItem) || waimmortal_hasNativeToolbarActionItem(vc)) {
         waimmortal_removeFallbackProfilePhotoSaveButton(navItem);
         return;
     }
     UIViewController *parent = vc.parentViewController;
     if (parent && ![parent isKindOfClass:[UINavigationController class]] &&
-        waimmortal_hasNativeRightBarButtons(parent.navigationItem)) {
+        (waimmortal_hasNativeRightBarButtons(parent.navigationItem) || waimmortal_hasNativeToolbarActionItem(parent))) {
         waimmortal_removeFallbackProfilePhotoSaveButton(navItem);
         return;
     }
@@ -4208,7 +4225,15 @@ static void waimmortal_installProfilePhotoABHooks(void) {
 %hook WAPictureContainerViewControllerV3
 
 - (BOOL)showSharePictureButton {
-    if ([WAImmortalSettings sharedSettings].saveProfilePhoto) return YES;
+    if ([WAImmortalSettings sharedSettings].saveProfilePhoto) {
+        id picView = waimmortal_safeObjectProperty(self, @selector(profilePictureView));
+        if (picView && [picView respondsToSelector:@selector(hasProfileImage)]) {
+            if (!((BOOL (*)(id, SEL))objc_msgSend)(picView, @selector(hasProfileImage))) {
+                return %orig;
+            }
+        }
+        return YES;
+    }
     return %orig;
 }
 
