@@ -53,6 +53,7 @@ static const WAIPrefDescriptor kWAIPrefDescriptors[] = {
     // Section 3: Media & Audio
     {"voiceNoteExporter",    WAIPrefKindBool,    1, 1,  3, 0, 300, "Voice Note Exporter",      "Sesli Not Dışa Aktarıcı",      "Save voice notes directly to Files or other apps",              "Sesli notları doğrudan Dosyalar'a veya diğer uygulamalara kaydet", NO, NO},
     {"statusDownloader",     WAIPrefKindBool,    1, 1,  3, 1, 301, "Status Downloader",        "Durum İndirici",               "Save photos and videos directly to Camera Roll",                "Fotoğraf ve videoları doğrudan Fotoğraflar'a kaydet",           NO,  NO},
+    {"saveProfilePhoto",     WAIPrefKindBool,    1, 1,  3, 2, 302, "Save Profile Photos",      "Profil Fotoğraflarını Kaydet", "Restore Save & Share on contact profile photos",                "Kişi profil fotoğraflarında Kaydet ve Paylaş'ı aç",             NO,  NO},
     // Section 4: Firmware Spoofing
     {"spoofProfile",         WAIPrefKindInteger, 0, 1, -1,-1,   0, NULL, NULL, NULL, NULL, NO, NO},
     {"hideOSUpdateBanner",   WAIPrefKindBool,    1, 1,  4, 2, 500, "Hide OS Update Banner",    "iOS Güncelleme Uyarısını Gizle","Suppresses iOS update warning banners & alerts",               "iOS güncelleme uyarı şeritlerini ve pencerelerini gizler",      NO,  NO},

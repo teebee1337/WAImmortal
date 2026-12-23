@@ -3945,6 +3945,282 @@ static void waimmortal_updateViewOnceSaveButton(UIViewController *vc, id explici
 %end
 
 // -------------------------------------------------------------
+// 8c. Media: Save Contact Profile Photos (Restore Share/Save & Unblock Screenshots)
+// -------------------------------------------------------------
+static const NSInteger kWAIProfilePhotoSaveBarItemTag = 888780;
+static uint64_t gWAILastProfilePhotoSaveTapNs = 0;
+
+@interface WAGroupIconViewController : UIViewController
++ (id)controllerWithJID:(id)jid userContext:(id)ctx isProtected:(BOOL)isProtected showSharePictureButton:(BOOL)showShare prePopulateWithProfilePicture:(id)prePop;
+- (BOOL)isProtected;
+- (void)setIsProtected:(BOOL)isProtected;
+- (BOOL)showSharePictureButton;
+- (void)setShowSharePictureButton:(BOOL)showShare;
+- (UIImage *)profilePicture;
+- (NSString *)fullsizePictureURLPath;
+- (UIImageView *)imageView;
+- (void)updateControlsWithProfilePicture:(id)pic;
+- (void)addScreenshotProtectionIfNeeded;
+- (void)addScreenRecordingProtectionIfNeeded;
+- (BOOL)verifyScreenshotProtection;
+- (void)userDidTakeScreenshot:(id)note;
+- (void)showScreenshotBlockedToast;
+@end
+
+@interface WAPictureContainerViewControllerV3 : UIViewController
+- (BOOL)showSharePictureButton;
+- (void)installProfilePictureScreenshotProtectionIfNeeded;
+- (void)profilePictureUserDidTakeScreenshot:(id)note;
+@end
+
+@interface WAPictureContainerViewController : UIViewController
+- (BOOL)showSharePictureButton;
+@end
+
+static BOOL waimmortal_extractProfilePhotoMedia(UIViewController *vc, NSString * __autoreleasing *outPath, UIImage * __autoreleasing *outImage) {
+    if (!vc || waimmortal_isProxyObject(vc)) return NO;
+    NSString *fullPath = waimmortal_safeStringProperty(vc, @selector(fullsizePictureURLPath));
+    if (fullPath.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:fullPath]) {
+        if (outPath) *outPath = fullPath;
+        return YES;
+    }
+    id pic = waimmortal_safeObjectProperty(vc, @selector(profilePicture));
+    if ([pic isKindOfClass:[UIImage class]]) {
+        if (outImage) *outImage = (UIImage *)pic;
+        return YES;
+    }
+    id iv = waimmortal_safeObjectProperty(vc, @selector(imageView));
+    if ([iv isKindOfClass:[UIImageView class]] && ((UIImageView *)iv).image) {
+        if (outImage) *outImage = ((UIImageView *)iv).image;
+        return YES;
+    }
+    return NO;
+}
+
+static void waimmortal_saveProfilePhotoFromController(UIViewController *vc) {
+    if (!vc) return;
+    uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (gWAILastProfilePhotoSaveTapNs != 0 && nowNs - gWAILastProfilePhotoSaveTapNs < 800000000ULL) return;
+    gWAILastProfilePhotoSaveTapNs = nowNs;
+
+    @try {
+        NSString *path = nil;
+        UIImage *image = nil;
+        if (!waimmortal_extractProfilePhotoMedia(vc, &path, &image)) {
+            waimmortal_showToastKind(WAI_LOC(@"Profile photo isn't loaded yet", @"Profil fotoğrafı henüz yüklenmedi"), WAIToastKindError);
+            return;
+        }
+        if (path.length > 0) {
+            waimmortal_saveMediaFileToPhotos(path);
+            return;
+        }
+        if (image) {
+            [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
+                [PHAssetChangeRequest creationRequestForAssetFromImage:image];
+            } completionHandler:^(BOOL ok, NSError * _Nullable err) {
+                waimmortal_finishPhotosSave(ok, nil);
+            }];
+        }
+    } @catch (NSException *e) {
+        waimmortal_showToastKind(WAI_LOC(@"Couldn't save to Photos", @"Fotoğraflara kaydedilemedi"), WAIToastKindError);
+    }
+}
+
+static void waimmortal_removeFallbackProfilePhotoSaveButton(UINavigationItem *navItem) {
+    if (!navItem) return;
+    NSArray<UIBarButtonItem *> *existing = navItem.rightBarButtonItems;
+    for (UIBarButtonItem *item in existing) {
+        if (item.tag == kWAIProfilePhotoSaveBarItemTag) {
+            NSMutableArray<UIBarButtonItem *> *trimmed = [existing mutableCopy];
+            [trimmed removeObject:item];
+            navItem.rightBarButtonItems = trimmed;
+            return;
+        }
+    }
+}
+
+static BOOL waimmortal_hasNativeRightBarButtons(UINavigationItem *navItem) {
+    if (!navItem) return NO;
+    for (UIBarButtonItem *item in navItem.rightBarButtonItems) {
+        if (item.tag != kWAIProfilePhotoSaveBarItemTag) return YES;
+    }
+    return NO;
+}
+
+static void waimmortal_updateProfilePhotoSaveButton(UIViewController *vc) {
+    if (!vc || ![NSThread isMainThread]) return;
+    UINavigationItem *navItem = vc.navigationItem;
+    if (!navItem) return;
+
+    if (![WAImmortalSettings sharedSettings].saveProfilePhoto) {
+        waimmortal_removeFallbackProfilePhotoSaveButton(navItem);
+        return;
+    }
+
+    // Never duplicate WhatsApp's native Share/Edit button on either this VC or an enclosing picture container.
+    if (waimmortal_hasNativeRightBarButtons(navItem)) {
+        waimmortal_removeFallbackProfilePhotoSaveButton(navItem);
+        return;
+    }
+    UIViewController *parent = vc.parentViewController;
+    if (parent && ![parent isKindOfClass:[UINavigationController class]] &&
+        waimmortal_hasNativeRightBarButtons(parent.navigationItem)) {
+        waimmortal_removeFallbackProfilePhotoSaveButton(navItem);
+        return;
+    }
+
+    if (!waimmortal_extractProfilePhotoMedia(vc, NULL, NULL)) {
+        waimmortal_removeFallbackProfilePhotoSaveButton(navItem);
+        return;
+    }
+
+    for (UIBarButtonItem *item in navItem.rightBarButtonItems) {
+        if (item.tag == kWAIProfilePhotoSaveBarItemTag) return;
+    }
+
+    __weak UIViewController *weakVC = vc;
+    UIAction *act = [UIAction actionWithTitle:WAI_LOC(@"Save", @"Kaydet")
+                                        image:[UIImage systemImageNamed:@"square.and.arrow.down"]
+                                   identifier:nil
+                                      handler:^(__kindof UIAction * _Nonnull action) {
+        waimmortal_saveProfilePhotoFromController(weakVC);
+    }];
+    UIBarButtonItem *saveItem = [[UIBarButtonItem alloc] initWithPrimaryAction:act];
+    saveItem.tag = kWAIProfilePhotoSaveBarItemTag;
+    saveItem.accessibilityLabel = WAI_LOC(@"Save Profile Photo", @"Profil Fotoğrafını Kaydet");
+    navItem.rightBarButtonItem = saveItem;
+}
+
+static void waimmortal_installProfilePhotoABHooks(void) {
+    Class abCls = NSClassFromString(@"WAABProperties");
+    if (!abCls) return;
+    NSArray<NSString *> *sels = @[
+        @"prevent_profile_photo_screenshot",
+        @"ios_prevent_contact_info_profile_photo_screenshot"
+    ];
+    for (NSString *selName in sels) {
+        SEL sel = NSSelectorFromString(selName);
+        Method m = waimmortal_resolveInstanceMethod(abCls, sel);
+        if (!m || method_getNumberOfArguments(m) != 2) continue;
+        char ret[16] = {0};
+        method_getReturnType(m, ret, sizeof(ret));
+        if (!waimmortal_isBoolEncoding(ret[0])) continue;
+        IMP orig = method_getImplementation(m);
+        IMP hook = imp_implementationWithBlock(^BOOL(id receiver) {
+            if ([WAImmortalSettings sharedSettings].saveProfilePhoto) return NO;
+            return ((BOOL (*)(id, SEL))orig)(receiver, sel);
+        });
+        class_replaceMethod(abCls, sel, hook, method_getTypeEncoding(m));
+    }
+}
+
+%hook WAGroupIconViewController
+
++ (id)controllerWithJID:(id)jid userContext:(id)ctx isProtected:(BOOL)isProtected showSharePictureButton:(BOOL)showShare prePopulateWithProfilePicture:(id)prePop {
+    if ([WAImmortalSettings sharedSettings].saveProfilePhoto) {
+        isProtected = NO;
+        showShare = YES;
+    }
+    return %orig(jid, ctx, isProtected, showShare, prePop);
+}
+
+- (BOOL)isProtected {
+    if ([WAImmortalSettings sharedSettings].saveProfilePhoto) return NO;
+    return %orig;
+}
+
+- (void)setIsProtected:(BOOL)isProtected {
+    if ([WAImmortalSettings sharedSettings].saveProfilePhoto) {
+        %orig(NO);
+        return;
+    }
+    %orig(isProtected);
+}
+
+- (BOOL)showSharePictureButton {
+    if ([WAImmortalSettings sharedSettings].saveProfilePhoto) return YES;
+    return %orig;
+}
+
+- (void)setShowSharePictureButton:(BOOL)showShare {
+    if ([WAImmortalSettings sharedSettings].saveProfilePhoto) {
+        %orig(YES);
+        return;
+    }
+    %orig(showShare);
+}
+
+- (void)addScreenshotProtectionIfNeeded {
+    if ([WAImmortalSettings sharedSettings].saveProfilePhoto) return;
+    %orig;
+}
+
+- (void)addScreenRecordingProtectionIfNeeded {
+    if ([WAImmortalSettings sharedSettings].saveProfilePhoto) return;
+    %orig;
+}
+
+- (BOOL)verifyScreenshotProtection {
+    if ([WAImmortalSettings sharedSettings].saveProfilePhoto) return NO;
+    return %orig;
+}
+
+- (void)userDidTakeScreenshot:(id)note {
+    if ([WAImmortalSettings sharedSettings].saveProfilePhoto) return;
+    %orig(note);
+}
+
+- (void)showScreenshotBlockedToast {
+    if ([WAImmortalSettings sharedSettings].saveProfilePhoto) return;
+    %orig;
+}
+
+- (void)updateControlsWithProfilePicture:(id)pic {
+    %orig(pic);
+    waimmortal_updateProfilePhotoSaveButton(self);
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    %orig(animated);
+    waimmortal_updateProfilePhotoSaveButton(self);
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig(animated);
+    waimmortal_updateProfilePhotoSaveButton(self);
+}
+
+%end
+
+%hook WAPictureContainerViewControllerV3
+
+- (BOOL)showSharePictureButton {
+    if ([WAImmortalSettings sharedSettings].saveProfilePhoto) return YES;
+    return %orig;
+}
+
+- (void)installProfilePictureScreenshotProtectionIfNeeded {
+    if ([WAImmortalSettings sharedSettings].saveProfilePhoto) return;
+    %orig;
+}
+
+- (void)profilePictureUserDidTakeScreenshot:(id)note {
+    if ([WAImmortalSettings sharedSettings].saveProfilePhoto) return;
+    %orig(note);
+}
+
+%end
+
+%hook WAPictureContainerViewController
+
+- (BOOL)showSharePictureButton {
+    if ([WAImmortalSettings sharedSettings].saveProfilePhoto) return YES;
+    return %orig;
+}
+
+%end
+
+// -------------------------------------------------------------
 // 9. Root Expiry & Deprecation Alerts Suppression (shared in CoreHooks.x)
 // -------------------------------------------------------------
 
@@ -5062,6 +5338,10 @@ static void waimmortal_logMissingHooks(void) {
         {"WAMutableChatSession", "unpinOldPinsIfLimitExceededIn:", NO},
         {"WABannersManager", "eligibleBannerCell", NO},
         {"WAQuickPromotionsManager", "chooseBestPromotionForSurfaceID:triggerID:", NO},
+        {"WAGroupIconViewController", "controllerWithJID:userContext:isProtected:showSharePictureButton:prePopulateWithProfilePicture:", YES},
+        {"WAGroupIconViewController", "showSharePictureButton", NO},
+        {"WAPictureContainerViewControllerV3", "showSharePictureButton", NO},
+        {"WAPictureContainerViewControllerV3", "installProfilePictureScreenshotProtectionIfNeeded", NO},
     };
     NSMutableArray<NSString *> *missing = nil;
     for (size_t i = 0; i < sizeof(kChecks) / sizeof(kChecks[0]); i++) {
@@ -5102,6 +5382,7 @@ static BOOL waimmortal_anyOtherSceneActive(UIScene *excludedScene) {
         %init;
         waimmortal_installCoreRuntimeHooks("WAImmortal");
         waimmortal_installViewOnceCountHooks();
+        waimmortal_installProfilePhotoABHooks();
         waimmortal_preloadRevokedStoreAsync();
         waimmortal_logMissingHooks();
 

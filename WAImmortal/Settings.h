@@ -12,6 +12,7 @@
 @property (nonatomic, assign) BOOL hideCommunitiesTab;
 @property (nonatomic, assign) BOOL sendHaptics;
 @property (nonatomic, assign) BOOL statusDownloader;
+@property (nonatomic, assign) BOOL saveProfilePhoto;
 @property (nonatomic, assign) BOOL callConfirm;
 @property (nonatomic, assign) BOOL unlimitedPinnedChats;
 @property (nonatomic, assign) BOOL bypassForwardLimit;

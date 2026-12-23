@@ -24,12 +24,16 @@
 - (BOOL)ios_attestation_enabled;
 - (BOOL)ban_appeals_app_attest_collection;
 - (BOOL)ban_appeals_app_attest_collection_online;
+- (BOOL)prevent_profile_photo_screenshot;
+- (BOOL)ios_prevent_contact_info_profile_photo_screenshot;
 @end
 @implementation WAABProperties
 - (long long)ios_key_attestation_at_reg_rollout { return 100; }
 - (BOOL)ios_attestation_enabled { return YES; }
 - (BOOL)ban_appeals_app_attest_collection { return YES; }
 - (BOOL)ban_appeals_app_attest_collection_online { return YES; }
+- (BOOL)prevent_profile_photo_screenshot { return YES; }
+- (BOOL)ios_prevent_contact_info_profile_photo_screenshot { return YES; }
 @end
 
 @interface DCAppAttestService : NSObject
@@ -403,6 +407,55 @@
 }
 - (BOOL)isFullScreen { return self.fullScreen; }
 - (BOOL)shouldAddActionButtonsToNavbar { return self.useNavbarButtons; }
+@end
+
+@interface WAGroupIconViewController : UIViewController
+@property BOOL isProtected;
+@property BOOL showSharePictureButton;
+@property (strong) UIImage *profilePicture;
+@property (copy) NSString *fullsizePictureURLPath;
+@property (strong) UIImageView *imageView;
+@property NSUInteger screenshotProtectCalls;
+@property NSUInteger screenRecordingProtectCalls;
+@property NSUInteger screenshotEvents;
+@property NSUInteger toastCalls;
++ (id)controllerWithJID:(id)jid userContext:(id)ctx isProtected:(BOOL)isProtected showSharePictureButton:(BOOL)showShare prePopulateWithProfilePicture:(id)prePop;
+- (void)updateControlsWithProfilePicture:(id)pic;
+- (void)addScreenshotProtectionIfNeeded;
+- (void)addScreenRecordingProtectionIfNeeded;
+- (BOOL)verifyScreenshotProtection;
+- (void)userDidTakeScreenshot:(id)note;
+- (void)showScreenshotBlockedToast;
+@end
+@implementation WAGroupIconViewController
++ (id)controllerWithJID:(id)jid userContext:(id)ctx isProtected:(BOOL)isProtected showSharePictureButton:(BOOL)showShare prePopulateWithProfilePicture:(id)prePop {
+    WAGroupIconViewController *vc = [WAGroupIconViewController new];
+    vc.isProtected = isProtected;
+    vc.showSharePictureButton = showShare;
+    vc.profilePicture = prePop;
+    return vc;
+}
+- (void)updateControlsWithProfilePicture:(id)pic { self.profilePicture = pic; }
+- (void)addScreenshotProtectionIfNeeded { self.screenshotProtectCalls++; }
+- (void)addScreenRecordingProtectionIfNeeded { self.screenRecordingProtectCalls++; }
+- (BOOL)verifyScreenshotProtection { return YES; }
+- (void)userDidTakeScreenshot:(id)note { self.screenshotEvents++; }
+- (void)showScreenshotBlockedToast { self.toastCalls++; }
+- (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; }
+- (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; }
+@end
+
+@interface WAPictureContainerViewControllerV3 : UIViewController
+@property NSUInteger installProtectCalls;
+@property NSUInteger screenshotEvents;
+- (BOOL)showSharePictureButton;
+- (void)installProfilePictureScreenshotProtectionIfNeeded;
+- (void)profilePictureUserDidTakeScreenshot:(id)note;
+@end
+@implementation WAPictureContainerViewControllerV3
+- (BOOL)showSharePictureButton { return NO; }
+- (void)installProfilePictureScreenshotProtectionIfNeeded { self.installProtectCalls++; }
+- (void)profilePictureUserDidTakeScreenshot:(id)note { self.screenshotEvents++; }
 @end
 
 @interface WAChatStorage : NSObject
@@ -1724,6 +1777,88 @@ static int checkFullFeatures(void) {
     [storage deleteExpiredViewOnceContent:voMsg completion:nil];
     CHECK(storage.deletedViewOnceCount == 1);
     puts("PASS Anti-View-Once keeps view-once openable, prevents expiration/deletion and unlocks save/forward");
+
+    // Save Profile Photos: restores share/save, disables screenshot A/B flags and guards, and avoids duplicating native navbar buttons.
+    {
+        [settings setValue:@YES forKey:@"saveProfilePhoto"];
+        WAABProperties *ppAB = [WAABProperties new];
+        CHECK(![ppAB prevent_profile_photo_screenshot] && ![ppAB ios_prevent_contact_info_profile_photo_screenshot]);
+
+        WAPictureContainerViewControllerV3 *picContainer = [WAPictureContainerViewControllerV3 new];
+        CHECK([picContainer showSharePictureButton]);
+        [picContainer installProfilePictureScreenshotProtectionIfNeeded];
+        [picContainer profilePictureUserDidTakeScreenshot:nil];
+        CHECK(picContainer.installProtectCalls == 0 && picContainer.screenshotEvents == 0);
+
+        WAGroupIconViewController *iconVC = [WAGroupIconViewController controllerWithJID:@"123@s.whatsapp.net" userContext:nil isProtected:YES showSharePictureButton:NO prePopulateWithProfilePicture:nil];
+        CHECK(!iconVC.isProtected && iconVC.showSharePictureButton);
+        [iconVC setIsProtected:YES];
+        [iconVC setShowSharePictureButton:NO];
+        CHECK(!iconVC.isProtected && iconVC.showSharePictureButton);
+        [iconVC addScreenshotProtectionIfNeeded];
+        [iconVC addScreenRecordingProtectionIfNeeded];
+        [iconVC userDidTakeScreenshot:nil];
+        [iconVC showScreenshotBlockedToast];
+        CHECK(![iconVC verifyScreenshotProtection]);
+        CHECK(iconVC.screenshotProtectCalls == 0 && iconVC.screenRecordingProtectCalls == 0 && iconVC.screenshotEvents == 0 && iconVC.toastCalls == 0);
+
+        // No photo yet -> no fallback Save button.
+        [iconVC viewWillAppear:NO];
+        CHECK(iconVC.navigationItem.rightBarButtonItems.count == 0);
+
+        // Photo loaded with empty navbar -> fallback Save button injected and saves to Photos when tapped.
+        UIGraphicsBeginImageContextWithOptions(CGSizeMake(8, 8), YES, 1.0);
+        [[UIColor greenColor] setFill];
+        UIRectFill(CGRectMake(0, 0, 8, 8));
+        UIImage *sampleAvatar = UIGraphicsGetImageFromCurrentImageContext();
+        UIGraphicsEndImageContext();
+        CHECK(sampleAvatar != nil);
+        [iconVC updateControlsWithProfilePicture:sampleAvatar];
+        CHECK(iconVC.navigationItem.rightBarButtonItems.count == 1 && iconVC.navigationItem.rightBarButtonItems.firstObject.tag == 888780);
+
+        WATestPhotoLibrary *ppLibrary = [WATestPhotoLibrary new];
+        Method sharedLibM = class_getClassMethod(PHPhotoLibrary.class, @selector(sharedPhotoLibrary));
+        IMP origSharedLib = method_getImplementation(sharedLibM);
+        IMP mockSharedLib = imp_implementationWithBlock(^id(id cls) { return ppLibrary; });
+        method_setImplementation(sharedLibM, mockSharedLib);
+        UIAction *saveAct = iconVC.navigationItem.rightBarButtonItems.firstObject.primaryAction;
+        CHECK(saveAct != nil);
+        Ivar saveHandlerIvar = class_getInstanceVariable([saveAct class], "_handler");
+        void (^saveHandler)(UIAction *) = saveHandlerIvar ? object_getIvar(saveAct, saveHandlerIvar) : nil;
+        CHECK(saveHandler != nil);
+        saveHandler(saveAct);
+        method_setImplementation(sharedLibM, origSharedLib);
+        imp_removeBlock(mockSharedLib);
+        CHECK(ppLibrary.saves == 1);
+
+        // Native rightBarButtonItem present -> fallback Save button must be removed rather than duplicated.
+        UIBarButtonItem *nativeShare = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAction target:nil action:NULL];
+        iconVC.navigationItem.rightBarButtonItems = @[nativeShare, iconVC.navigationItem.rightBarButtonItems.firstObject];
+        [iconVC viewDidAppear:NO];
+        CHECK(iconVC.navigationItem.rightBarButtonItems.count == 1 && iconVC.navigationItem.rightBarButtonItems.firstObject == nativeShare);
+
+        // Toggling Save Profile Photos OFF restores original A/B flags, protection behavior, and removes fallback button.
+        iconVC.navigationItem.rightBarButtonItems = nil;
+        [iconVC viewWillAppear:NO];
+        CHECK(iconVC.navigationItem.rightBarButtonItems.count == 1 && iconVC.navigationItem.rightBarButtonItems.firstObject.tag == 888780);
+        [settings setValue:@NO forKey:@"saveProfilePhoto"];
+        CHECK([ppAB prevent_profile_photo_screenshot] && [ppAB ios_prevent_contact_info_profile_photo_screenshot]);
+        CHECK(![picContainer showSharePictureButton]);
+        [picContainer installProfilePictureScreenshotProtectionIfNeeded];
+        [picContainer profilePictureUserDidTakeScreenshot:nil];
+        CHECK(picContainer.installProtectCalls == 1 && picContainer.screenshotEvents == 1);
+        [iconVC viewWillAppear:NO];
+        CHECK(iconVC.navigationItem.rightBarButtonItems.count == 0);
+        WAGroupIconViewController *iconOff = [WAGroupIconViewController controllerWithJID:@"123@s.whatsapp.net" userContext:nil isProtected:YES showSharePictureButton:NO prePopulateWithProfilePicture:nil];
+        CHECK(iconOff.isProtected && !iconOff.showSharePictureButton && [iconOff verifyScreenshotProtection]);
+        [iconOff addScreenshotProtectionIfNeeded];
+        [iconOff addScreenRecordingProtectionIfNeeded];
+        [iconOff userDidTakeScreenshot:nil];
+        [iconOff showScreenshotBlockedToast];
+        CHECK(iconOff.screenshotProtectCalls == 1 && iconOff.screenRecordingProtectCalls == 1 && iconOff.screenshotEvents == 1 && iconOff.toastCalls == 1);
+        [settings setValue:@YES forKey:@"saveProfilePhoto"];
+        puts("PASS Save Profile Photos restores native share/save, disables screenshot protection and avoids duplicate buttons");
+    }
 
     // Banner scanning must ignore NSProxy / non-object -config getters without throwing or crashing,
     // while still collapsing real OS-update banners.
