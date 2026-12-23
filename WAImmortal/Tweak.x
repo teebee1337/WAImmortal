@@ -3985,6 +3985,11 @@ static uint64_t gWAILastProfilePhotoSaveTapNs = 0;
 - (BOOL)showSharePictureButton;
 @end
 
+@interface _TtC21WAGroupAndContactInfo24CoverPhotoViewController : UIViewController
+- (BOOL)isShareButtonVisible;
+- (void)setIsShareButtonVisible:(BOOL)visible;
+@end
+
 static BOOL waimmortal_extractProfilePhotoMedia(UIViewController *vc, NSString * __autoreleasing *outPath, UIImage * __autoreleasing *outImage) {
     if (!vc || waimmortal_isProxyObject(vc)) return NO;
     NSString *fullPath = waimmortal_safeStringProperty(vc, @selector(fullsizePictureURLPath));
@@ -4224,6 +4229,23 @@ static void waimmortal_installProfilePhotoABHooks(void) {
 - (BOOL)showSharePictureButton {
     if ([WAImmortalSettings sharedSettings].saveProfilePhoto) return YES;
     return %orig;
+}
+
+%end
+
+%hook _TtC21WAGroupAndContactInfo24CoverPhotoViewController
+
+- (BOOL)isShareButtonVisible {
+    if ([WAImmortalSettings sharedSettings].saveProfilePhoto) return YES;
+    return %orig;
+}
+
+- (void)setIsShareButtonVisible:(BOOL)visible {
+    if ([WAImmortalSettings sharedSettings].saveProfilePhoto) {
+        %orig(YES);
+        return;
+    }
+    %orig(visible);
 }
 
 %end
@@ -5350,6 +5372,7 @@ static void waimmortal_logMissingHooks(void) {
         {"WAGroupIconViewController", "showSharePictureButton", NO},
         {"WAPictureContainerViewControllerV3", "showSharePictureButton", NO},
         {"WAPictureContainerViewControllerV3", "installProfilePictureScreenshotProtectionIfNeeded", NO},
+        {"_TtC21WAGroupAndContactInfo24CoverPhotoViewController", "isShareButtonVisible", NO},
     };
     NSMutableArray<NSString *> *missing = nil;
     for (size_t i = 0; i < sizeof(kChecks) / sizeof(kChecks[0]); i++) {

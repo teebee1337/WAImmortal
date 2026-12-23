@@ -61,7 +61,7 @@ static NSString *waimmortal_normalizeBannerText(NSString *rawText) {
     static NSCharacterSet *specialChars = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        specialChars = [NSCharacterSet characterSetWithCharactersInString:@"\u00A0\u202F\u2018\u2019\u200B\u200C\u200D\u200E\u200F\u2066\u2067\u2068\u2069"];
+        specialChars = [NSCharacterSet characterSetWithCharactersInString:@"\u00A0\u202F\u2018\u2019\u200B\u200C\u200D\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069"];
     });
     if ([text rangeOfCharacterFromSet:specialChars].location != NSNotFound) {
         NSMutableString *clean = [text mutableCopy];
@@ -72,7 +72,11 @@ static NSString *waimmortal_normalizeBannerText(NSString *rawText) {
         static NSArray<NSString *> *stripChars = nil;
         static dispatch_once_t stripOnce;
         dispatch_once(&stripOnce, ^{
-            stripChars = @[@"\u200B", @"\u200C", @"\u200D", @"\u200E", @"\u200F", @"\u2066", @"\u2067", @"\u2068", @"\u2069"];
+            stripChars = @[
+                @"\u200B", @"\u200C", @"\u200D", @"\u200E", @"\u200F",
+                @"\u202A", @"\u202B", @"\u202C", @"\u202D", @"\u202E",
+                @"\u2066", @"\u2067", @"\u2068", @"\u2069"
+            ];
         });
         for (NSString *ch in stripChars) {
             [clean replaceOccurrencesOfString:ch withString:@"" options:0 range:NSMakeRange(0, clean.length)];
@@ -107,6 +111,7 @@ static const char *const kWAI_Phrases_en[] = {
     "WhatsApp will stop supporting",
     "no longer supports older versions of iOS",
     "no longer supports your phone",
+    "New registrations are no longer allowed on this device",
     "Settings > General > Software Update",
 };
 static const char *const kWAI_Phrases_tr[] = {
@@ -119,6 +124,7 @@ static const char *const kWAI_Phrases_tr[] = {
     "bu iOS sürümünü desteklemeye son verecek",
     "iOS sürümünü desteklemeyi durduracak",
     "telefonunuzu desteklemiyor",
+    "Bu cihazda yeni kayıtlara artık izin verilmiyor",
     "Ayarlar > Genel > Yazılım Güncelleme",
 };
 static const char *const kWAI_Phrases_es[] = {
@@ -129,6 +135,7 @@ static const char *const kWAI_Phrases_es[] = {
     "dejará de ser compatible con esta versión de iOS",
     "actualiza el software de tu teléfono",
     "tu teléfono ya no es compatible con WhatsApp",
+    "ya no es compatible para nuevos registros",
     "Configuración > General > Actualización de software",
     "Ajustes > General > Actualización de software",
 };
@@ -140,6 +147,7 @@ static const char *const kWAI_Phrases_pt[] = {
     "deixará de ser compatível com sua versão do iOS",
     "atualize o software do seu aparelho",
     "não é mais compatível com o seu dispositivo",
+    "Novos registros neste tipo de dispositivo não são mais compatíveis",
     "Ajustes > Geral > Atualização de Software",
 };
 static const char *const kWAI_Phrases_fr[] = {
@@ -150,6 +158,7 @@ static const char *const kWAI_Phrases_fr[] = {
     "arrêtera de prendre en charge cette version d'iOS",
     "mettez à jour le logiciel de votre téléphone",
     "ne supporte plus votre téléphone",
+    "plus possible de s'enregistrer sur cet appareil",
     "Réglages > Général > Mise à jour logicielle",
     "Paramètres > Général > Mise à jour logicielle",
 };
@@ -161,6 +170,7 @@ static const char *const kWAI_Phrases_de[] = {
     "unterstützt diese iOS-Version nicht mehr",
     "aktualisiere die Software deines Telefons",
     "unterstützt dein Telefon nicht mehr",
+    "Neue Registrierungen sind auf diesem Gerät nicht mehr möglich",
     "Einstellungen > Allgemein > Softwareupdate",
 };
 static const char *const kWAI_Phrases_it[] = {
@@ -170,6 +180,7 @@ static const char *const kWAI_Phrases_it[] = {
     "non supporterà più questa versione di iOS",
     "aggiorna il software del telefono",
     "non è più supportata sul tuo telefono",
+    "Non è più possibile effettuare nuove registrazioni su questo dispositivo",
     "Impostazioni > Generali > Aggiornamento software",
 };
 static const char *const kWAI_Phrases_ar[] = {
@@ -181,6 +192,7 @@ static const char *const kWAI_Phrases_ar[] = {
     "سيتوقف واتساب عن دعم",
     "تحديث برنامج هاتفك",
     "لم يعد واتساب يدعم هاتفك",
+    "لم نعد نتيح عمليات تسجيل حساب في واتساب على هذا الجهاز",
     "الإعدادات > عام > تحديث البرنامج",
     "الإعدادات > عام > تحديث البرامج",
 };
@@ -192,6 +204,7 @@ static const char *const kWAI_Phrases_ru[] = {
     "прекратит поддержку этой версии iOS",
     "завершит поддержку этой версии iOS",
     "больше не поддерживает ваш телефон",
+    "не можем подтвердить новый номер на этом устройстве",
     "обновите ПО",
     "Настройки > Основные > Обновление ПО",
 };
@@ -203,6 +216,7 @@ static const char *const kWAI_Phrases_id[] = {
     "tidak lagi mendukung versi iOS",
     "tidak lagi mendukung iOS versi ini",
     "tidak lagi mendukung telepon Anda",
+    "Pendaftaran baru tidak lagi diizinkan di perangkat ini",
     "perbarui perangkat lunak ponsel",
     "Pengaturan > Umum > Pembaruan Perangkat Lunak",
 };
@@ -212,6 +226,7 @@ static const char *const kWAI_Phrases_nl[] = {
     "nieuwere iOS-versie",
     "stopt WhatsApp met ondersteuning voor deze iOS-versie",
     "ondersteunt je telefoon niet meer",
+    "Nieuwe registraties zijn niet langer toegestaan op dit apparaat",
     "Instellingen > Algemeen > Software-update",
 };
 static const char *const kWAI_Phrases_pl[] = {
@@ -220,6 +235,7 @@ static const char *const kWAI_Phrases_pl[] = {
     "nowszej wersji systemu iOS",
     "nie będzie obsługiwać tej wersji systemu iOS",
     "Twój model telefonu nie jest już obsługiwany",
+    "Nie można dokonać nowej rejestracji na tym urządzeniu",
     "Ustawienia > Ogólne > Uaktualnienia",
 };
 static const char *const kWAI_Phrases_vi[] = {
@@ -228,6 +244,7 @@ static const char *const kWAI_Phrases_vi[] = {
     "phiên bản iOS mới hơn",
     "ngừng hỗ trợ phiên bản iOS này",
     "không còn hỗ trợ điện thoại của bạn",
+    "Thiết bị này không được phép đăng ký mới nữa",
     "Cài đặt > Chung > Cập nhật phần mềm",
 };
 static const char *const kWAI_Phrases_hi[] = {
@@ -236,6 +253,7 @@ static const char *const kWAI_Phrases_hi[] = {
     "iOS के नए वर्जन पर अपडेट करें",
     "iOS के इस वर्जन को सपोर्ट करना बंद",
     "आपके फ़ोन में WhatsApp सपोर्ट नहीं करता",
+    "इस डिवाइस पर नए रजिस्ट्रेशन नहीं किए जा सकते",
     "'सेटिंग्ज़' > 'सामान्य' > 'सॉफ़्टवेयर अपडेट'",
 };
 static const char *const kWAI_Phrases_ja[] = {
@@ -244,6 +262,7 @@ static const char *const kWAI_Phrases_ja[] = {
     "iOSを新しいバージョンにアップデート",
     "このバージョンのiOSでは利用できなくなります",
     "すでにこの端末をサポートしていません",
+    "この端末では新規登録ができなくなりました",
     "設定 > 一般 > ソフトウェアアップデート",
     "設定 > 一般 > ソフトウェア・アップデート",
 };
@@ -253,6 +272,7 @@ static const char *const kWAI_Phrases_ko[] = {
     "iOS의 최신 버전으로 업데이트",
     "현재 iOS 버전을 지원하지 않게 됩니다",
     "사용중인 휴대전화를 지원하지 않습니다",
+    "이 기기로는 더 이상 신규 등록을 할 수 없습니다",
     "설정 > 일반 > 소프트웨어 업데이트",
 };
 static const char *const kWAI_Phrases_zh_Hans[] = {
@@ -261,6 +281,7 @@ static const char *const kWAI_Phrases_zh_Hans[] = {
     "更新到较新版本的 iOS",
     "停止支持这个版本的 iOS",
     "不再支持你的手机",
+    "此装置不再允许新用户注册",
     "“设置”>“通用”>“软件更新”",
 };
 static const char *const kWAI_Phrases_zh_Hant[] = {
@@ -269,6 +290,7 @@ static const char *const kWAI_Phrases_zh_Hant[] = {
     "更新至較新版本的 iOS",
     "停止支援此版本的 iOS",
     "不再支援你的手機",
+    "此裝置不再允許進行新使用者註冊",
     "「設定」>「一般」「軟體更新」",
 };
 static const char *const kWAI_Phrases_th[] = {
@@ -277,6 +299,7 @@ static const char *const kWAI_Phrases_th[] = {
     "อัปเดตโทรศัพท์เป็น iOS เวอร์ชันใหม่กว่า",
     "ไม่รองรับ iOS เวอร์ชันนี้",
     "ไม่สนับสนุนโทรศัพท์ของคุณอีกต่อไป",
+    "ไม่อนุญาตให้ลงทะเบียนใหม่บนอุปกรณ์นี้อีกต่อไป",
     "การตั้งค่า > ทั่วไป > รายการอัปเดตซอฟต์แวร์",
 };
 static const char *const kWAI_Phrases_bn[] = {
@@ -285,6 +308,7 @@ static const char *const kWAI_Phrases_bn[] = {
     "ফোনে iOS-এর নতুন ভার্সন আপডেট করুন",
     "iOS-এর এই ভার্সন সাপোর্ট করা বন্ধ করবে",
     "আর আপনার ফোন সাপোর্ট করে না",
+    "নতুন রেজিস্ট্রেশন আর এই ডিভাইসে অনুমোদিত নয়",
     "সেটিংস > সাধারণ > 'সফ্টওয়্যার আপডেট'",
 };
 static const char *const kWAI_Phrases_ca[] = {
@@ -293,6 +317,7 @@ static const char *const kWAI_Phrases_ca[] = {
     "nova versió d'iOS",
     "deixarà d'admetre aquesta versió de l'iOS",
     "ja no admet el teu telèfon",
+    "No pots realitzar més registres des d'aquest dispositiu",
     "Configuració > General > Actualització de programari",
 };
 static const char *const kWAI_Phrases_cs[] = {
@@ -301,6 +326,7 @@ static const char *const kWAI_Phrases_cs[] = {
     "aktualizujte telefon na novější verzi iOS",
     "přestane aplikace WhatsApp",
     "už nepodporuje váš typ telefonu",
+    "Na tomto zařízení není možná nová registrace",
     "Nastavení > Obecné a zvolte možnost Aktualizace softwaru",
 };
 static const char *const kWAI_Phrases_da[] = {
@@ -309,6 +335,7 @@ static const char *const kWAI_Phrases_da[] = {
     "Opdater din telefon til en nyere iOS-version",
     "understøtter WhatsApp ikke længere denne version af iOS",
     "understøtter ikke længere din telefon",
+    "ikke længere tilladt at lave nye registreringer på denne enhed",
     "Indstillinger > Generelt > Softwareopdatering",
 };
 static const char *const kWAI_Phrases_el[] = {
@@ -317,6 +344,7 @@ static const char *const kWAI_Phrases_el[] = {
     "πιο πρόσφατη έκδοση iOS",
     "σταματήσει να υποστηρίζει αυτήν την έκδοση του iOS",
     "δεν υποστηρίζει πλέον το τηλέφωνό σας",
+    "Καινούριες εγγραφές δεν επιτρέπονται πλέον από αυτήν τη συσκευή",
     "Ρυθμίσεις > Γενικά > Ενημέρωση λογισμικού",
 };
 static const char *const kWAI_Phrases_fa[] = {
@@ -325,6 +353,7 @@ static const char *const kWAI_Phrases_fa[] = {
     "نسخه جدیدتر iOS بهروزرسانی کنید",
     "از این نسخه iOS پشتیبانی نمیکند",
     "از گوشی تلفن شما پشتیبانی نمیکند",
+    "دیگر نمی توانید روی این دستگاه تأیید شماره کنید",
     "Software Update (بهروزرسانی نرمافزار)",
 };
 static const char *const kWAI_Phrases_fi[] = {
@@ -333,6 +362,7 @@ static const char *const kWAI_Phrases_fi[] = {
     "puhelimeesi uudempi iOS-versio",
     "ei enää tue tätä iOS-versiota",
     "ei enää tue puhelintasi",
+    "Tällä laitteella ei voi enää rekisteröityä WhatsAppiin",
     "Asetukset > Yleiset > Ohjelmistopäivitys",
 };
 static const char *const kWAI_Phrases_ga[] = {
@@ -341,6 +371,7 @@ static const char *const kWAI_Phrases_ga[] = {
     "leagan níos nuaí de iOS",
     "tacaíocht a thabhairt don leagan seo de iOS",
     "tacaíocht do do ghuthán a thuilleadh",
+    "Ní cheadaítear cláruithe nua a dhéanamh ar an ngléas seo",
     "Socruithe > Ginearálta > Nuashonrú Bogearraí",
 };
 static const char *const kWAI_Phrases_gu[] = {
@@ -349,6 +380,7 @@ static const char *const kWAI_Phrases_gu[] = {
     "ફોનને iOSના નવા વર્ઝન પર અપડેટ કરો",
     "iOSના આ વર્ઝનને સપોર્ટ કરશે નહિ",
     "ફોનમાં WhatsApp દ્વારા સહાયતા હવે પ્રાપ્ય નથી",
+    "આ ઉપકરણ પર હવે નવી નોંધણીઓની મંજૂરી અપાતી નથી",
     "સેટિંગ > જનરલ > સોફ્ટવેર અપડેટ",
 };
 static const char *const kWAI_Phrases_he[] = {
@@ -357,6 +389,7 @@ static const char *const kWAI_Phrases_he[] = {
     "לעדכן את הטלפון לגרסה חדשה של iOS",
     "תפסיק לתמוך בגרסה זו של iOS",
     "לא תומכת במכשיר הטלפון שלך יותר",
+    "הרשמות חדשות אינן מורשות יותר במכשיר זה",
     "הגדרות > כללי > עדכון תוכנה",
 };
 static const char *const kWAI_Phrases_hr[] = {
@@ -365,6 +398,7 @@ static const char *const kWAI_Phrases_hr[] = {
     "noviju verziju iOS-a",
     "prestati podržavati ovu verziju sustava iOS",
     "više ne podržava vaš telefon",
+    "Nove registracije više nisu dozvoljene na ovom uređaju",
     "Postavke > Općenito > Ažuriranje softvera",
 };
 static const char *const kWAI_Phrases_hu[] = {
@@ -373,6 +407,7 @@ static const char *const kWAI_Phrases_hu[] = {
     "frissítsd a telefonodat az iOS egy újabb verziójára",
     "leállítja az iOS e verziójának támogatását",
     "már nem támogatja a telefonodat",
+    "Új regisztráció már nem engedélyezett ezen a készüléken",
     "Beállítások > Általános > Szoftverfrissítés",
 };
 static const char *const kWAI_Phrases_mr[] = {
@@ -381,6 +416,7 @@ static const char *const kWAI_Phrases_mr[] = {
     "iOS च्या आणखी नवीन आवृत्तीवर अपडेट करा",
     "iOS च्या या आवृत्तीला सपोर्ट केला जाणार नाही",
     "आता तुमच्या फोनला सपोर्ट करत नाही",
+    "या डिव्हाइसवर आता नवीन नोंदणी करण्याची अनुमती नाही",
     "सेटिंग > सर्वसाधारण > सॉफ्टवेअर अपडेट",
 };
 static const char *const kWAI_Phrases_ms[] = {
@@ -389,6 +425,7 @@ static const char *const kWAI_Phrases_ms[] = {
     "telefon anda kepada iOS versi terbaharu",
     "berhenti menyokong versi iOS ini",
     "tidak lagi menyokong telefon anda",
+    "Pendaftaran baru tidak lagi dibenarkan di peranti ini",
     "Seting > Umum > Pengemaskinian Perisian",
 };
 static const char *const kWAI_Phrases_nb[] = {
@@ -397,6 +434,7 @@ static const char *const kWAI_Phrases_nb[] = {
     "Oppdater telefonen til en nyere versjon av iOS",
     "slutte å støtte denne versjonen av iOS",
     "støtter ikke telefonen din lenger",
+    "Nye registreringer er ikke lenger tillatt på denne enheten",
     "Innstillinger > Generelt > Programvareoppdatering",
 };
 static const char *const kWAI_Phrases_pt_PT[] = {
@@ -413,6 +451,7 @@ static const char *const kWAI_Phrases_ro[] = {
     "versiune de iOS mai recentă",
     "nu va mai accepta această versiune de iOS",
     "nu mai acceptă telefonul tău",
+    "Nu mai acceptăm înregistrări noi de pe acest dispozitiv",
     "Configurări > General > Actualizare software",
 };
 static const char *const kWAI_Phrases_sk[] = {
@@ -421,6 +460,7 @@ static const char *const kWAI_Phrases_sk[] = {
     "aktualizujte systém iOS v telefóne na novšiu verziu",
     "nebude podporovať túto verziu systému iOS",
     "už nepodporuje váš telefón",
+    "Na tomto zariadení nie je možná nová registrácia",
     "Nastavenia > Všeobecné > Aktualizácia softvéru",
 };
 static const char *const kWAI_Phrases_sv[] = {
@@ -429,6 +469,7 @@ static const char *const kWAI_Phrases_sv[] = {
     "Uppdatera din telefon till en nyare version av iOS",
     "slutar att stödja den här versionen av iOS",
     "stödjer inte längre din telefon",
+    "inte längre möjligt att registrera sig på denna enhet",
     "Inställningar > Allmänt > Programvaruuppdatering",
 };
 static const char *const kWAI_Phrases_uk[] = {
@@ -437,6 +478,7 @@ static const char *const kWAI_Phrases_uk[] = {
     "оновіть телефон до новішої версії iOS",
     "не підтримуватиме цю версію iOS",
     "не підтримує модель вашого телефона",
+    "Цей пристрій більше не підтримує реєстрацію нових користувачів",
     "«Параметри» > «Загальні» та виберіть «Оновлення ПЗ»",
 };
 static const char *const kWAI_Phrases_ur[] = {
@@ -445,6 +487,7 @@ static const char *const kWAI_Phrases_ur[] = {
     "فون کو iOS کے نئے ورژن پر اپ ڈیٹ کریں",
     "iOS کے اس ورژن کو سپورٹ کرنا بند کر دے گا",
     "اب آپ کے فون کو سپورٹ نہیں کرتا",
+    "اس آلے پر اب نئے رجسٹریشنس کی اجازت نہیں دی جاتی",
     "سیٹنگز > جنرل > سافٹ ویئر اپ ڈیٹ",
 };
 static const char *const kWAI_Phrases_zh_HK[] = {
@@ -453,6 +496,7 @@ static const char *const kWAI_Phrases_zh_HK[] = {
     "更新至較新的 iOS 版本",
     "停止支援此版本的 iOS",
     "不再支援你的手機",
+    "此裝置不再允許新註冊",
     "設定 > 一般 > 軟件更新",
 };
 
@@ -601,9 +645,14 @@ static NSArray<NSString *> *waimmortal_allOSWarningPhrases(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         NSMutableArray<NSString *> *priority = [NSMutableArray array];
-        NSArray<NSString *> *bundleLocs = [NSBundle mainBundle].preferredLocalizations;
-        if (bundleLocs.count > 0) [priority addObject:waimmortal_canonicalLocaleCode(bundleLocs.firstObject)];
+        for (NSString *lang in [NSBundle mainBundle].preferredLocalizations) {
+            if ([lang caseInsensitiveCompare:@"Base"] == NSOrderedSame) continue;
+            NSString *code = waimmortal_canonicalLocaleCode(lang);
+            if (![priority containsObject:code]) [priority addObject:code];
+            if (priority.count >= 2) break;
+        }
         for (NSString *lang in [NSLocale preferredLanguages]) {
+            if ([lang caseInsensitiveCompare:@"Base"] == NSOrderedSame) continue;
             NSString *code = waimmortal_canonicalLocaleCode(lang);
             if (![priority containsObject:code]) [priority addObject:code];
             if (priority.count >= 3) break;

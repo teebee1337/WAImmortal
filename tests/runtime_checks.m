@@ -458,6 +458,12 @@
 - (void)profilePictureUserDidTakeScreenshot:(id)note { self.screenshotEvents++; }
 @end
 
+@interface _TtC21WAGroupAndContactInfo24CoverPhotoViewController : UIViewController
+@property BOOL isShareButtonVisible;
+@end
+@implementation _TtC21WAGroupAndContactInfo24CoverPhotoViewController
+@end
+
 @interface WAChatStorage : NSObject
 @property NSUInteger deletedViewOnceCount;
 @property NSUInteger revokedCount;
@@ -1790,6 +1796,10 @@ static int checkFullFeatures(void) {
         [picContainer profilePictureUserDidTakeScreenshot:nil];
         CHECK(picContainer.installProtectCalls == 0 && picContainer.screenshotEvents == 0);
 
+        _TtC21WAGroupAndContactInfo24CoverPhotoViewController *coverVC = [_TtC21WAGroupAndContactInfo24CoverPhotoViewController new];
+        coverVC.isShareButtonVisible = NO;
+        CHECK(coverVC.isShareButtonVisible);
+
         WAGroupIconViewController *iconVC = [WAGroupIconViewController controllerWithJID:@"123@s.whatsapp.net" userContext:nil isProtected:YES showSharePictureButton:NO prePopulateWithProfilePicture:nil];
         CHECK(!iconVC.isProtected && iconVC.showSharePictureButton);
         [iconVC setIsProtected:YES];
@@ -1844,6 +1854,8 @@ static int checkFullFeatures(void) {
         [settings setValue:@NO forKey:@"saveProfilePhoto"];
         CHECK([ppAB prevent_profile_photo_screenshot] && [ppAB ios_prevent_contact_info_profile_photo_screenshot]);
         CHECK(![picContainer showSharePictureButton]);
+        coverVC.isShareButtonVisible = NO;
+        CHECK(!coverVC.isShareButtonVisible);
         [picContainer installProfilePictureScreenshotProtectionIfNeeded];
         [picContainer profilePictureUserDidTakeScreenshot:nil];
         CHECK(picContainer.installProtectCalls == 1 && picContainer.screenshotEvents == 1);
@@ -1903,7 +1915,9 @@ static int checkFullFeatures(void) {
         @"ב-WhatsApp אין יותר תמיכה בגרסאות ישנות של iOS",
         @"Η εφαρμογή WhatsApp δεν υποστηρίζει πλέον παλαιότερες εκδόσεις iOS",
         @"WhatsApp不再支援較舊的 iOS 版本",
-        @"WhatsApp আর iOS-এর পুরনো ভার্সন সাপোর্ট করে না"
+        @"WhatsApp আর iOS-এর পুরনো ভার্সন সাপোর্ট করে না",
+        @"New registrations are no longer allowed on this device. Please upgrade to a supported device or iOS version.",
+        @"\u200F\u202Bشما دیگر نمی توانید روی این دستگاه تأیید شماره کنید.\u202C"
     ];
     for (NSString *sample in extraWarnings) {
         WATestBannerConfig *locCfg = [WATestBannerConfig new];

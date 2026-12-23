@@ -5,3 +5,5 @@ build/
 *.dylib
 .DS_Store
 obj/
+__pycache__/
+*.pyc

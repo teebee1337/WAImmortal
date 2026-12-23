@@ -18,13 +18,29 @@ EXPECTED_LOCALES = {
     "uk", "ur", "vi", "zh-HK", "zh-Hans", "zh-Hant",
 }
 
-FORBIDDEN_BANNER_CHARS = set("\u00A0\u202F\u2018\u2019\u200B\u200C\u200D\u200E\u200F\u2066\u2067\u2068\u2069")
+FORBIDDEN_BANNER_CHARS = set(
+    "\u00A0\u202F\u2018\u2019\u200B\u200C\u200D\u200E\u200F"
+    "\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069"
+)
+
+IPA_DEPRECATION_SLOTS = [
+    ("WA", "older_ios", "no longer supports older versions of iOS"),
+    ("WA", "latest_ios", "Update to the latest version of iOS to continue using"),
+    ("WA", "newer_ios", "Update your phone to a newer version of iOS to continue using"),
+    ("WA", "stop_supporting", "WhatsApp will stop supporting this version of iOS after"),
+    ("WA", "reg_cutoff", "New registrations are no longer allowed on this device"),
+    ("SM", "unsupported_phone", "WhatsApp no longer supports your phone."),
+]
 
 
 def normalize_banner_text(s: str) -> str:
     s = unicodedata.normalize("NFC", s)
     s = s.replace("\u00A0", " ").replace("\u202F", " ").replace("\u2019", "'").replace("\u2018", "'")
-    for ch in "\u200B\u200C\u200D\u200E\u200F\u2066\u2067\u2068\u2069":
+    for ch in (
+        "\u200B\u200C\u200D\u200E\u200F"
+        "\u202A\u202B\u202C\u202D\u202E"
+        "\u2066\u2067\u2068\u2069"
+    ):
         s = s.replace(ch, "")
     return s
 
@@ -34,6 +50,14 @@ def parse_c_string_array(text: str, name: str) -> list:
     if not m:
         raise AssertionError(f"Could not find array {name}")
     return [bytes(s, "utf-8").decode("unicode_escape") if "\\u" in s else s for s in re.findall(r'"((?:[^"\\]|\\.)*)"', m.group(1))]
+
+
+def find_localite_slot(en_slots: list, needle: str) -> int:
+    for idx, raw in enumerate(en_slots):
+        s = raw.decode("utf-8", "ignore")
+        if needle in s:
+            return idx
+    return -1
 
 
 def main() -> int:
@@ -56,13 +80,11 @@ def main() -> int:
     if missing_banner:
         errors.append(f"Missing banner locales: {missing_banner}")
 
-    phrases_by_locale = {}
     all_phrases = []
     for code, arr_name in banner_entries:
         phrases = parse_c_string_array(banner_src, arr_name)
         if not phrases:
             errors.append(f"{arr_name} is empty")
-        phrases_by_locale[code] = phrases
         all_phrases.extend(phrases)
         for p in phrases:
             if len(p) < 6:
@@ -94,30 +116,41 @@ def main() -> int:
     if missing_app:
         errors.append(f"Missing WAAppLocales entries: {missing_app}")
 
-    # 3. Optional verification against decrypted WhatsApp IPA (all 41 locales x 5 deprecation slots).
+    # 3. Optional verification against any decrypted WhatsApp / WhatsApp Business IPA
+    #    by discovering each deprecation slot dynamically from en.lproj.
     ipa_path = sys.argv[1] if len(sys.argv) > 1 and os.path.isfile(sys.argv[1]) else None
     ipa_checked = 0
+    discovered_slots = []
     if ipa_path and zipfile.is_zipfile(ipa_path):
         all_lower = [p.lower() for p in all_phrases]
         with zipfile.ZipFile(ipa_path) as z:
+            names = set(z.namelist())
+            wa_en = z.read("Payload/WhatsApp.app/en.lproj/Localizable.localite.values").split(b"\x00")
+            sm_en = z.read("Payload/WhatsApp.app/Frameworks/SharedModules.framework/en.lproj/Localizable.localite.values").split(b"\x00")
+            for kind, label, en_needle in IPA_DEPRECATION_SLOTS:
+                idx = find_localite_slot(wa_en if kind == "WA" else sm_en, en_needle)
+                if idx < 0:
+                    errors.append(f"Could not locate {kind}:{label} ({en_needle!r}) in IPA en.lproj")
+                else:
+                    discovered_slots.append((kind, label, idx))
+
             for code in sorted(EXPECTED_LOCALES):
                 wa_name = f"Payload/WhatsApp.app/{code}.lproj/Localizable.localite.values"
                 sm_name = f"Payload/WhatsApp.app/Frameworks/SharedModules.framework/{code}.lproj/Localizable.localite.values"
-                if wa_name not in z.namelist() or sm_name not in z.namelist():
+                if wa_name not in names or sm_name not in names:
                     continue
                 wa = z.read(wa_name).split(b"\x00")
                 sm = z.read(sm_name).split(b"\x00")
-                samples = [
-                    ("WA:729", wa[729].decode("utf-8", "ignore").replace("%1$@", "WhatsApp")),
-                    ("WA:17890", wa[17890].decode("utf-8", "ignore").replace("%@", "WhatsApp")),
-                    ("WA:17906", wa[17906].decode("utf-8", "ignore").replace("%1$@", "WhatsApp")),
-                    ("WA:18997", wa[18997].decode("utf-8", "ignore").replace("%@", "May 5, 2027")),
-                    ("SM:5047", sm[5047].decode("utf-8", "ignore")),
-                ]
-                for slot_label, raw in samples:
+                for kind, label, idx in discovered_slots:
+                    pool = wa if kind == "WA" else sm
+                    if idx >= len(pool):
+                        errors.append(f"IPA {code} {kind}:{label} index {idx} out of range")
+                        continue
+                    raw = pool[idx].decode("utf-8", "ignore")
+                    raw = raw.replace("%1$@", "WhatsApp").replace("%@", "May 5, 2027" if label == "stop_supporting" else "WhatsApp")
                     normed = normalize_banner_text(raw).lower()
                     if not any(needle in normed for needle in all_lower):
-                        errors.append(f"IPA {code} {slot_label} not matched by WABannerHelpers.h: {raw!r}")
+                        errors.append(f"IPA {code} {kind}:{label} (slot {idx}) not matched by WABannerHelpers.h: {raw!r}")
                 ipa_checked += 1
 
     if errors:
@@ -125,7 +158,7 @@ def main() -> int:
             print(f"FAIL: {e}", file=sys.stderr)
         return 1
 
-    extra = f", verified all 5 deprecation slots across {ipa_checked} IPA locales" if ipa_checked else ""
+    extra = f", verified all {len(discovered_slots)} deprecation slots across {ipa_checked} IPA locales" if ipa_checked else ""
     print(f"PASS: 41-locale banner & app tables valid and pre-normalized ({len(all_phrases)} banner phrases{extra})")
     return 0
 

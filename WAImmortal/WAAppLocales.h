@@ -110,7 +110,9 @@ static BOOL waimmortal_titleMatchesChatsTab(NSString *title) {
     return norm.length > 0 && [titles containsObject:norm];
 }
 
-static NSString *waimmortal_archivedTitleForLocale(NSString *rawLang) {
+static NSString *waimmortal_archivedTitleLookup(NSString *rawLang) {
+    if (![rawLang isKindOfClass:[NSString class]] || rawLang.length == 0) return nil;
+    if ([rawLang caseInsensitiveCompare:@"Base"] == NSOrderedSame) return nil;
     NSString *code = waimmortal_canonicalLocaleCode(rawLang);
     size_t count = sizeof(kWAI_AppLocales) / sizeof(kWAI_AppLocales[0]);
     for (size_t i = 0; i < count; i++) {
@@ -119,17 +121,26 @@ static NSString *waimmortal_archivedTitleForLocale(NSString *rawLang) {
             return [NSString stringWithUTF8String:kWAI_AppLocales[i].archived];
         }
     }
-    return @"Archived";
+    return nil;
+}
+
+static NSString *waimmortal_archivedTitleForLocale(NSString *rawLang) {
+    return waimmortal_archivedTitleLookup(rawLang) ?: @"Archived";
 }
 
 static NSString *waimmortal_localizedArchivedTitle(void) {
     static NSString *cached = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        NSString *lang = [NSBundle mainBundle].preferredLocalizations.firstObject
-            ?: [NSLocale preferredLanguages].firstObject
-            ?: @"en";
-        cached = waimmortal_archivedTitleForLocale(lang);
+        for (NSString *lang in [NSBundle mainBundle].preferredLocalizations) {
+            NSString *found = waimmortal_archivedTitleLookup(lang);
+            if (found.length > 0) { cached = found; return; }
+        }
+        for (NSString *lang in [NSLocale preferredLanguages]) {
+            NSString *found = waimmortal_archivedTitleLookup(lang);
+            if (found.length > 0) { cached = found; return; }
+        }
+        cached = @"Archived";
     });
     return cached ?: @"Archived";
 }
