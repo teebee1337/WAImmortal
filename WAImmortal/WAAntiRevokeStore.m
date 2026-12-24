@@ -2,15 +2,26 @@
 #import <UIKit/UIKit.h>
 #include <os/lock.h>
 #include <stdatomic.h>
+#include <time.h>
+
+enum {
+    kWAIRevokedStateUnloaded = 0,
+    kWAIRevokedStateLoaded = 1,
+    kWAIRevokedStateLoadFailed = 2,
+};
 
 static os_unfair_lock gWAIRevokedLock = OS_UNFAIR_LOCK_INIT;
 static NSMutableOrderedSet<NSString *> *gWAIRevokedKeys = nil;
 static BOOL gWAIRevokedDirty = NO;
 static BOOL gWAIRevokedSaveScheduled = NO;
+static BOOL gWAIRevokedLoadInProgress = NO;
+static uint64_t gWAIRevokedLastLoadAttemptNs = 0;
 static NSUInteger gWAIRevokedRetryCount = 0;
 static atomic_size_t gWAIRevokedCount = 0;
+static atomic_int gWAIRevokedLoadState = kWAIRevokedStateUnloaded;
 static const NSUInteger kWAIMaxRevokedKeys = 5000;
 static const NSUInteger kWAIMaxRevokedWriteRetries = 3;
+static const uint64_t kWAILoadRetryIntervalNs = 2000000000ULL;
 
 static NSString *waimmortal_revokedStorePath(void) {
     NSString *appSupport = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) firstObject];
@@ -31,6 +42,82 @@ size_t waimmortal_revokedStoreCount(void) {
     return atomic_load(&gWAIRevokedCount);
 }
 
+static BOOL waimmortal_loadRevokedStore(BOOL force) {
+    if (atomic_load(&gWAIRevokedLoadState) == kWAIRevokedStateLoaded) return YES;
+
+    uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    os_unfair_lock_lock(&gWAIRevokedLock);
+    int curState = atomic_load(&gWAIRevokedLoadState);
+    if (curState == kWAIRevokedStateLoaded) {
+        os_unfair_lock_unlock(&gWAIRevokedLock);
+        return YES;
+    }
+    if (gWAIRevokedLoadInProgress ||
+        (!force && curState == kWAIRevokedStateLoadFailed &&
+         gWAIRevokedLastLoadAttemptNs != 0 && nowNs - gWAIRevokedLastLoadAttemptNs < kWAILoadRetryIntervalNs)) {
+        os_unfair_lock_unlock(&gWAIRevokedLock);
+        return NO;
+    }
+    gWAIRevokedLoadInProgress = YES;
+    gWAIRevokedLastLoadAttemptNs = nowNs;
+    os_unfair_lock_unlock(&gWAIRevokedLock);
+
+    BOOL loadSucceeded = NO;
+    NSMutableOrderedSet<NSString *> *loaded = nil;
+    NSString *path = waimmortal_revokedStorePath();
+    if (path.length) {
+        NSError *readErr = nil;
+        NSData *raw = [NSData dataWithContentsOfFile:path options:0 error:&readErr];
+        if (raw) {
+            id parsed = [NSPropertyListSerialization propertyListWithData:raw
+                                                                  options:NSPropertyListImmutable
+                                                                   format:NULL
+                                                                    error:nil];
+            if ([parsed isKindOfClass:[NSArray class]]) {
+                loaded = [NSMutableOrderedSet orderedSet];
+                for (id item in (NSArray *)parsed) {
+                    if ([item isKindOfClass:[NSString class]] && ((NSString *)item).length > 0) {
+                        [loaded addObject:(NSString *)item];
+                    }
+                }
+                loadSucceeded = YES;
+            }
+        } else if ([readErr.domain isEqualToString:NSCocoaErrorDomain] &&
+                   readErr.code == NSFileReadNoSuchFileError &&
+                   ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+            loaded = [NSMutableOrderedSet orderedSet];
+            loadSucceeded = YES;
+        }
+    }
+
+    os_unfair_lock_lock(&gWAIRevokedLock);
+    gWAIRevokedLoadInProgress = NO;
+    if (loadSucceeded) {
+        BOOL mergedInMemory = NO;
+        if (gWAIRevokedKeys.count > 0) {
+            for (NSString *key in gWAIRevokedKeys) {
+                if (![loaded containsObject:key]) {
+                    [loaded addObject:key];
+                    mergedInMemory = YES;
+                }
+            }
+        }
+        while (loaded.count > kWAIMaxRevokedKeys) {
+            [loaded removeObjectAtIndex:0];
+        }
+        gWAIRevokedKeys = loaded;
+        atomic_store(&gWAIRevokedCount, (size_t)loaded.count);
+        if (mergedInMemory) {
+            gWAIRevokedDirty = YES;
+        }
+        atomic_store(&gWAIRevokedLoadState, kWAIRevokedStateLoaded);
+    } else {
+        atomic_store(&gWAIRevokedLoadState, kWAIRevokedStateLoadFailed);
+    }
+    os_unfair_lock_unlock(&gWAIRevokedLock);
+    return loadSucceeded;
+}
+
 void waimmortal_preloadRevokedStoreAsync(void) {
     dispatch_async(waimmortal_revokedPersistQueue(), ^{
         waimmortal_ensureRevokedLoaded();
@@ -38,28 +125,8 @@ void waimmortal_preloadRevokedStoreAsync(void) {
 }
 
 void waimmortal_ensureRevokedLoaded(void) {
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        NSMutableOrderedSet<NSString *> *loaded = [NSMutableOrderedSet orderedSet];
-        NSString *path = waimmortal_revokedStorePath();
-        if (path.length) {
-            NSArray *arr = [NSArray arrayWithContentsOfFile:path];
-            if ([arr isKindOfClass:[NSArray class]]) {
-                for (id item in arr) {
-                    if ([item isKindOfClass:[NSString class]] && ((NSString *)item).length > 0) {
-                        [loaded addObject:(NSString *)item];
-                    }
-                }
-            }
-        }
-        while (loaded.count > kWAIMaxRevokedKeys) {
-            [loaded removeObjectAtIndex:0];
-        }
-        os_unfair_lock_lock(&gWAIRevokedLock);
-        gWAIRevokedKeys = loaded;
-        atomic_store(&gWAIRevokedCount, (size_t)loaded.count);
-        os_unfair_lock_unlock(&gWAIRevokedLock);
-    });
+    if (atomic_load(&gWAIRevokedLoadState) == kWAIRevokedStateLoaded) return;
+    waimmortal_loadRevokedStore(NO);
 }
 
 BOOL waimmortal_isMessageRevokedByKey(NSString *key) {
@@ -72,6 +139,15 @@ BOOL waimmortal_isMessageRevokedByKey(NSString *key) {
 }
 
 static void waimmortal_writeRevokedStoreNow(void) {
+    // Never overwrite an existing store file whose initial load failed (e.g. Data Protection lock or corrupt plist).
+    if (atomic_load(&gWAIRevokedLoadState) != kWAIRevokedStateLoaded &&
+        !waimmortal_loadRevokedStore(YES)) {
+        os_unfair_lock_lock(&gWAIRevokedLock);
+        gWAIRevokedSaveScheduled = NO;
+        os_unfair_lock_unlock(&gWAIRevokedLock);
+        return;
+    }
+
     NSArray<NSString *> *snapshot = nil;
     os_unfair_lock_lock(&gWAIRevokedLock);
     gWAIRevokedSaveScheduled = NO;

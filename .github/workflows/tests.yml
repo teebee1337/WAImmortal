@@ -1,0 +1,20 @@
+name: Host Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run host tests
+        run: |
+          python3 tests/test_sysctl.py
+          python3 tests/test_settings.py
+          python3 tests/test_control.py
+          python3 tests/test_locales.py
+          bash -n scripts/build_release.sh WAImmortal/build_standalone.sh WAImmortal_Lite/build_standalone.sh tests/run.sh

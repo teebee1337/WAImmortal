@@ -43,12 +43,12 @@ COMMON_FLAGS=(
 
 echo "Compiling WAImmortalLite arm64..."
 "$TOOLCHAIN/clang" -target arm64-apple-ios14.0 "${COMMON_FLAGS[@]}" \
-    "$TMP_DIR/Tweak.m" "$TMP_DIR/CoreHooks.m" "$FULL_DIR/JailedHook.m" \
+    "$TMP_DIR/Tweak.m" "$TMP_DIR/CoreHooks.m" "$FULL_DIR/JailedHook.m" "$FULL_DIR/WABannerHelpers.m" \
     -o "$TMP_DIR/WAImmortalLite_arm64.dylib"
 
 echo "Compiling WAImmortalLite arm64e..."
 "$TOOLCHAIN/clang" -target arm64e-apple-ios14.0 "${COMMON_FLAGS[@]}" \
-    "$TMP_DIR/Tweak.m" "$TMP_DIR/CoreHooks.m" "$FULL_DIR/JailedHook.m" \
+    "$TMP_DIR/Tweak.m" "$TMP_DIR/CoreHooks.m" "$FULL_DIR/JailedHook.m" "$FULL_DIR/WABannerHelpers.m" \
     -o "$TMP_DIR/WAImmortalLite_arm64e.dylib"
 
 echo "Creating universal & thin arm64 dylibs & ad-hoc signing..."

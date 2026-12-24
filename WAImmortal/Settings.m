@@ -57,7 +57,7 @@ static const WAIPrefDescriptor kWAIPrefDescriptors[] = {
     {"saveProfilePhoto",     WAIPrefKindBool,    1, 1,  3, 2, 302, "Save Profile Photos",      "Profil Fotoğraflarını Kaydet", "Restore Save & Share on contact profile photos",                "Kişi profil fotoğraflarında Kaydet ve Paylaş'ı aç",             NO,  NO},
     // Section 4: Firmware Spoofing
     {"spoofProfile",         WAIPrefKindInteger, 0, 1, -1,-1,   0, NULL, NULL, NULL, NULL, NO, NO},
-    {"hideOSUpdateBanner",   WAIPrefKindBool,    1, 1,  4, 2, 500, "Hide OS Update Banner",    "iOS Güncelleme Uyarısını Gizle","Suppresses iOS update warning banners & alerts",               "iOS güncelleme uyarı şeritlerini ve pencerelerini gizler",      NO,  NO},
+    {"hideOSUpdateBanner",   WAIPrefKindBool,    1, 1,  4, 3, 500, "Hide OS Update Banner",    "iOS Güncelleme Uyarısını Gizle","Suppresses iOS update warning banners & alerts",               "iOS güncelleme uyarı şeritlerini ve pencerelerini gizler",      NO,  NO},
 };
 
 static const size_t kWAIPrefDescriptorCount = sizeof(kWAIPrefDescriptors) / sizeof(kWAIPrefDescriptors[0]);
@@ -93,28 +93,77 @@ static NSString *const kWAImmortalMigratedKey = @"_migratedFromStandardDefaults"
 // Read-only fallback for very old installs; the WhatsApp sandbox cannot write here.
 #define LEGACY_PREFS_PATH @"/var/jb/var/mobile/Library/Preferences/com.turkbro.waimmortal.plist"
 
+// Returns nil if the dedicated suite cannot be opened; never falls back to WhatsApp's standardUserDefaults.
 static NSUserDefaults *waimmortal_store(void) {
     static NSUserDefaults *store = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        store = [[NSUserDefaults alloc] initWithSuiteName:kWAImmortalSuiteName] ?: [NSUserDefaults standardUserDefaults];
+        NSUserDefaults *suite = [[NSUserDefaults alloc] initWithSuiteName:kWAImmortalSuiteName];
+        if (suite && suite != [NSUserDefaults standardUserDefaults]) {
+            store = suite;
+        }
     });
     return store;
 }
+
+// In-memory fallback used only when the dedicated suite fails to initialize.
+static NSMutableDictionary<NSString *, id> *waimmortal_ephemeralStore(void) {
+    static NSMutableDictionary<NSString *, id> *fallback = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        fallback = [NSMutableDictionary dictionary];
+    });
+    return fallback;
+}
+
+// Keys written to WhatsApp's standardUserDefaults by 1.2.4 and older. Frozen on purpose:
+// never add newer settings here, or the migration could move and delete unrelated
+// WhatsApp preferences that happen to share a name.
+typedef struct {
+    const char *key;
+    BOOL removeFromStandard; // NO for generic names WhatsApp itself might also use
+} WAILegacyPrefKey;
+
+static const WAILegacyPrefKey kWAILegacyPrefKeys[] = {
+    {"antiViewOnce",          YES},
+    {"anonymousStatus",       YES},
+    {"manualBlueTicks",       YES},
+    {"disableTyping",         YES},
+    {"antiRevoke",            YES},
+    {"hideMetaAIButton",      YES},
+    {"hideChannelsTab",       YES},
+    {"hideCommunitiesTab",    YES},
+    {"sendHaptics",           NO},
+    {"statusDownloader",      NO},
+    {"callConfirm",           NO},
+    {"unlimitedPinnedChats",  YES},
+    {"bypassForwardLimit",    YES},
+    {"voiceNoteExporter",     YES},
+    {"lockAllChats",          YES},
+    {"archivedChatsPosition", YES},
+    {"freezeLastSeen",        YES},
+    {"stealthVoiceNotes",     YES},
+    {"hideOSUpdateBanner",    YES},
+    {"spoofProfile",          YES},
+};
 
 // One-time move of values written by 1.2.4 and older into the dedicated domain.
 static void waimmortal_migrateLegacySettings(void) {
     NSUserDefaults *store = waimmortal_store();
     NSUserDefaults *standard = [NSUserDefaults standardUserDefaults];
-    if (store == standard || [store boolForKey:kWAImmortalMigratedKey]) return;
+    if (!store || store == standard || [store boolForKey:kWAImmortalMigratedKey]) return;
     NSDictionary *legacyPlist = (access("/var/jb", F_OK) == 0) ? [NSDictionary dictionaryWithContentsOfFile:LEGACY_PREFS_PATH] : nil;
-    for (size_t i = 0; i < kWAIPrefDescriptorCount; i++) {
-        NSString *key = [NSString stringWithUTF8String:kWAIPrefDescriptors[i].key];
-        id value = [standard objectForKey:key] ?: legacyPlist[key];
+    for (size_t i = 0; i < sizeof(kWAILegacyPrefKeys) / sizeof(kWAILegacyPrefKeys[0]); i++) {
+        NSString *key = [NSString stringWithUTF8String:kWAILegacyPrefKeys[i].key];
+        id standardValue = [standard objectForKey:key];
+        // Every legacy setting was a BOOL or NSInteger; anything else belongs to WhatsApp.
+        BOOL standardIsOurs = [standardValue isKindOfClass:[NSNumber class]];
+        id plistValue = legacyPlist[key];
+        id value = standardIsOurs ? standardValue : ([plistValue isKindOfClass:[NSNumber class]] ? plistValue : nil);
         if (value && [store objectForKey:key] == nil) {
             [store setObject:value forKey:key];
         }
-        if ([standard objectForKey:key] != nil) {
+        if (standardIsOurs && kWAILegacyPrefKeys[i].removeFromStandard) {
             [standard removeObjectForKey:key];
         }
     }
@@ -136,30 +185,93 @@ static void waimmortal_migrateLegacySettings(void) {
 - (void)loadSettings {
     waimmortal_migrateLegacySettings();
     NSUserDefaults *defaults = waimmortal_store();
+    NSMutableDictionary<NSString *, id> *ephemeral = defaults ? nil : waimmortal_ephemeralStore();
     for (size_t i = 0; i < kWAIPrefDescriptorCount; i++) {
         const WAIPrefDescriptor *d = &kWAIPrefDescriptors[i];
         NSString *key = [NSString stringWithUTF8String:d->key];
         if (d->kind == WAIPrefKindBool) {
-            BOOL val = ([defaults objectForKey:key] != nil) ? [defaults boolForKey:key] : (d->defaultValue != 0);
+            BOOL val;
+            if (defaults) {
+                val = ([defaults objectForKey:key] != nil) ? [defaults boolForKey:key] : (d->defaultValue != 0);
+            } else {
+                NSNumber *stored = nil;
+                @synchronized (ephemeral) { stored = ephemeral[key]; }
+                val = stored ? [stored boolValue] : (d->defaultValue != 0);
+            }
             [self setValue:@(val) forKey:key];
         } else {
-            NSInteger val = ([defaults objectForKey:key] != nil) ? [defaults integerForKey:key] : d->defaultValue;
+            NSInteger val;
+            if (defaults) {
+                val = ([defaults objectForKey:key] != nil) ? [defaults integerForKey:key] : d->defaultValue;
+            } else {
+                NSNumber *stored = nil;
+                @synchronized (ephemeral) { stored = ephemeral[key]; }
+                val = stored ? [stored integerValue] : d->defaultValue;
+            }
             if (val < 0 || val > d->maxValue) val = d->defaultValue;
             [self setValue:@(val) forKey:key];
         }
+    }
+    NSString *customVer = nil;
+    NSString *customBuild = nil;
+    if (defaults) {
+        customVer = [defaults stringForKey:@"customSpoofVersion"];
+        customBuild = [defaults stringForKey:@"customSpoofBuild"];
+    } else {
+        @synchronized (ephemeral) {
+            customVer = [ephemeral[@"customSpoofVersion"] isKindOfClass:[NSString class]] ? ephemeral[@"customSpoofVersion"] : nil;
+            customBuild = [ephemeral[@"customSpoofBuild"] isKindOfClass:[NSString class]] ? ephemeral[@"customSpoofBuild"] : nil;
+        }
+    }
+    if (waimmortal_isValidSpoofOverride(customVer, customBuild)) {
+        NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+        self.customSpoofVersion = [customVer stringByTrimmingCharactersInSet:ws];
+        self.customSpoofBuild = [customBuild stringByTrimmingCharactersInSet:ws];
+    } else {
+        self.customSpoofVersion = @"";
+        self.customSpoofBuild = @"";
     }
 }
 
 - (void)saveSettings {
     NSUserDefaults *defaults = waimmortal_store();
+    NSMutableDictionary<NSString *, id> *ephemeral = defaults ? nil : waimmortal_ephemeralStore();
     for (size_t i = 0; i < kWAIPrefDescriptorCount; i++) {
         const WAIPrefDescriptor *d = &kWAIPrefDescriptors[i];
         NSString *key = [NSString stringWithUTF8String:d->key];
         id val = [self valueForKey:key];
-        if (d->kind == WAIPrefKindBool) {
-            [defaults setBool:[val boolValue] forKey:key];
+        if (defaults) {
+            if (d->kind == WAIPrefKindBool) {
+                [defaults setBool:[val boolValue] forKey:key];
+            } else {
+                [defaults setInteger:[val integerValue] forKey:key];
+            }
         } else {
-            [defaults setInteger:[val integerValue] forKey:key];
+            NSNumber *boxed = (d->kind == WAIPrefKindBool) ? @([val boolValue]) : @([val integerValue]);
+            @synchronized (ephemeral) { ephemeral[key] = boxed; }
+        }
+    }
+    BOOL validCustom = waimmortal_isValidSpoofOverride(self.customSpoofVersion, self.customSpoofBuild);
+    NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSString *ver = validCustom ? [self.customSpoofVersion stringByTrimmingCharactersInSet:ws] : nil;
+    NSString *bld = validCustom ? [self.customSpoofBuild stringByTrimmingCharactersInSet:ws] : nil;
+    if (defaults) {
+        if (validCustom) {
+            [defaults setObject:ver forKey:@"customSpoofVersion"];
+            [defaults setObject:bld forKey:@"customSpoofBuild"];
+        } else {
+            [defaults removeObjectForKey:@"customSpoofVersion"];
+            [defaults removeObjectForKey:@"customSpoofBuild"];
+        }
+    } else {
+        @synchronized (ephemeral) {
+            if (validCustom) {
+                ephemeral[@"customSpoofVersion"] = ver;
+                ephemeral[@"customSpoofBuild"] = bld;
+            } else {
+                [ephemeral removeObjectForKey:@"customSpoofVersion"];
+                [ephemeral removeObjectForKey:@"customSpoofBuild"];
+            }
         }
     }
 }
@@ -174,6 +286,8 @@ static void waimmortal_migrateLegacySettings(void) {
             [self setValue:@(d->defaultValue) forKey:key];
         }
     }
+    self.customSpoofVersion = @"";
+    self.customSpoofBuild = @"";
     [self saveSettings];
 }
 
@@ -183,6 +297,37 @@ static void waimmortal_migrateLegacySettings(void) {
 }
 
 @end
+
+UIImage *waimmortal_appIconImage(void) {
+    static UIImage *icon = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSData *iconData = [NSData dataWithBytesNoCopy:(void *)kWAImmortalIconPNG length:kWAImmortalIconPNGLength freeWhenDone:NO];
+        icon = [UIImage imageWithData:iconData scale:[UIScreen mainScreen].scale];
+    });
+    return icon;
+}
+
+UIImage *waimmortal_roundedAppIconImage(CGFloat pointSize, CGFloat cornerRadius) {
+    UIImage *base = waimmortal_appIconImage();
+    if (!base || pointSize <= 0.0) return nil;
+    CGSize size = CGSizeMake(pointSize, pointSize);
+    CGRect rect = CGRectMake(0.0, 0.0, pointSize, pointSize);
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+    fmt.opaque = NO;
+    fmt.scale = [UIScreen mainScreen].scale;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:fmt];
+    UIImage *rendered = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        UIBezierPath *clip = [UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:cornerRadius];
+        [clip addClip];
+        [base drawInRect:rect];
+        UIBezierPath *border = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(rect, 0.25, 0.25) cornerRadius:cornerRadius];
+        border.lineWidth = 0.5;
+        [[UIColor colorWithWhite:0.5 alpha:0.25] setStroke];
+        [border stroke];
+    }];
+    return [rendered imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+}
 
 // -------------------------------------------------------------
 // In-App Settings Table View Controller
@@ -328,10 +473,12 @@ static UIColor *waimmortal_settingsSegmentSelectedColor(void) {
     header.backgroundColor = [UIColor clearColor];
 
     UIImageView *iconView = [[UIImageView alloc] init];
-    NSData *iconData = [NSData dataWithBytesNoCopy:(void *)kWAImmortalIconPNG length:kWAImmortalIconPNGLength freeWhenDone:NO];
-    iconView.image = [UIImage imageWithData:iconData scale:[UIScreen mainScreen].scale];
+    iconView.image = waimmortal_appIconImage();
     iconView.contentMode = UIViewContentModeScaleAspectFill;
     iconView.layer.cornerRadius = 14.0;
+    if (@available(iOS 13.0, *)) {
+        iconView.layer.cornerCurve = kCACornerCurveContinuous;
+    }
     iconView.layer.masksToBounds = YES;
     iconView.layer.borderWidth = 0.5;
     iconView.layer.borderColor = waimmortal_settingsSeparatorColor().CGColor;
@@ -402,7 +549,7 @@ static UIColor *waimmortal_settingsSegmentSelectedColor(void) {
     switch (section) {
         case 0: return WAI_LOC(@"Manual Blue Ticks only dispatches read receipts once you actually send a reply in that chat (pending receipts are kept in memory and clear if WhatsApp is force-quit). Freeze Last Seen can also stop WhatsApp from showing you other people's online status.", @"Manuel Mavi Tik, okundu bilgisini yalnızca o sohbette yanıt gönderdiğinizde iletir (bekleyen bilgiler bellekte tutulur ve WhatsApp zorla kapatıldığında temizlenir). Son Görülmeyi Dondur, başkalarının çevrimiçi durumunu görmenizi de engelleyebilir.");
         case 1: return WAI_LOC(@"Confirm Calls prevents accidental calls. Unlimited Pinned Chats and Bypass Forward Limit remove local caps (server limits may still apply). Lock All Chats protects opened conversations only; chat-list previews and search results remain visible.", @"Aramaları Onayla yanlışlıkla aramaları önler. Sınırsız Sabitlenen Sohbet ve İletme Sınırını Aş yerel sınırları kaldırır (sunucu sınırları geçerli olabilir). Tüm Sohbetleri Kilitle yalnızca açılan sohbetleri korur; sohbet listesi önizlemeleri ve arama sonuçları görünür kalır.");
-        case 2: return WAI_LOC(@"Hiding the Meta AI button leaves the regular Meta AI chat entry in your chats list intact. With Shake to Open Settings off, use the shield button in WhatsApp Settings.", @"Meta AI düğmesini gizlemek, sohbet listenizdeki normal Meta AI sohbetini etkilemez. Sallayarak Ayarları Aç kapalıyken WhatsApp Ayarlar'daki kalkan simgesini kullanın.");
+        case 2: return WAI_LOC(@"Hiding the Meta AI button leaves the regular Meta AI chat entry in your chats list intact. With Shake to Open Settings off, use the WAImmortal button in WhatsApp Settings.", @"Meta AI düğmesini gizlemek, sohbet listenizdeki normal Meta AI sohbetini etkilemez. Sallayarak Ayarları Aç kapalıyken WhatsApp Ayarlar'daki WAImmortal simgesini kullanın.");
         case 3: return WAI_LOC(@"Voice Note Exporter enables native Save / Share on voice memos to export them directly to Files.", @"Sesli Not Dışa Aktarıcı, sesli mesajlarda Dosyalar'a kaydetme ve paylaşma seçeneklerini açar.");
         case 4: return [NSString stringWithFormat:WAI_LOC(@"Auto matches your hardware to the latest Apple-patched iOS & build for WhatsApp's servers while keeping runtime checks on your installed iOS version. Restart WhatsApp after changing Spoof Profile.\n\nWAImmortal %s", @"Otomatik, çalışma zamanı kontrollerini gerçek iOS sürümünüzde tutarken cihazınızı WhatsApp sunucuları için en güncel Apple iOS sürüm ve yapısıyla eşleştirir. Profili değiştirdikten sonra WhatsApp'ı yeniden başlatın.\n\nWAImmortal %s"), WAIMMORTAL_VERSION];
         default: return @"";
@@ -417,7 +564,7 @@ static UIColor *waimmortal_settingsSegmentSelectedColor(void) {
         }
     }
     if (section == 2) count += 1; // Archived Chats segmented cell
-    if (section == 4) count += 3; // Status + Spoof Profile + Reset to Defaults
+    if (section == 4) count += 5; // Status + Spoof Profile + Custom Override + Hook Status + Reset to Defaults
     return count;
 }
 
@@ -516,7 +663,47 @@ NSString *waimmortal_biometryName(void) {
         return cell;
     }
 
-    if (indexPath.section == 4 && indexPath.row == 3) {
+    if (indexPath.section == 4 && indexPath.row == 2) {
+        NSString *realVer = waimmortal_activeRuntimeOSVersion();
+        NSString *fileVer = nil, *fileBuild = nil;
+        BOOL hasFile = waimmortal_readFileSpoofOverride(&fileVer, &fileBuild);
+        BOOL fileUsable = hasFile && waimmortal_isUsableSpoofOverride(fileVer, fileBuild, realVer);
+        BOOL hasCustom = waimmortal_isValidSpoofOverride(s.customSpoofVersion, s.customSpoofBuild);
+        BOOL customUsable = hasCustom && waimmortal_isUsableSpoofOverride(s.customSpoofVersion, s.customSpoofBuild, realVer);
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        cell.textLabel.text = WAI_LOC(@"Custom Spoof Override", @"Özel Sürüm Geçersiz Kılma");
+        if (fileUsable) {
+            cell.detailTextLabel.text = [NSString stringWithFormat:WAI_LOC(@"File override active: iOS %@ (%@) via Documents/WAImmortal.spoof. Tap to edit or clear.", @"Dosya geçersiz kılma etkin: iOS %@ (%@) (Documents/WAImmortal.spoof). Düzenlemek veya temizlemek için dokunun."), fileVer, fileBuild];
+        } else if (customUsable) {
+            cell.detailTextLabel.text = [NSString stringWithFormat:WAI_LOC(@"iOS %@ (%@). Tap to edit or clear.", @"iOS %@ (%@). Düzenlemek veya temizlemek için dokunun."), s.customSpoofVersion, s.customSpoofBuild];
+        } else if (hasFile) {
+            cell.detailTextLabel.text = [NSString stringWithFormat:WAI_LOC(@"Ignored: Documents/WAImmortal.spoof (iOS %@) is older than %@. Tap to edit or clear.", @"Yoksayıldı: Documents/WAImmortal.spoof (iOS %@), %@ sürümünden eski. Düzenlemek veya temizlemek için dokunun."), fileVer, realVer];
+        } else if (hasCustom) {
+            cell.detailTextLabel.text = [NSString stringWithFormat:WAI_LOC(@"Ignored: iOS %@ (%@) is older than %@. Tap to update or clear.", @"Yoksayıldı: iOS %@ (%@), %@ sürümünden eski. Güncellemek veya temizlemek için dokunun."), s.customSpoofVersion, s.customSpoofBuild, realVer];
+        } else {
+            cell.detailTextLabel.text = WAI_LOC(@"Off (using built-in table). Tap to set a custom iOS version & build.", @"Kapalı (yerleşik tablo kullanılıyor). Özel iOS sürümü ve yapısı girmek için dokunun.");
+        }
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+
+    if (indexPath.section == 4 && indexPath.row == 4) {
+        NSArray<NSString *> *missing = waimmortal_missingHooks();
+        NSUInteger total = waimmortal_checkedHooksCount();
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        cell.textLabel.text = WAI_LOC(@"Hook Status", @"Kanca Durumu");
+        if (missing.count == 0) {
+            cell.detailTextLabel.text = [NSString stringWithFormat:WAI_LOC(@"All %lu checked hooks active", @"Kontrol edilen %lu kancanın tümü etkin"), (unsigned long)total];
+            cell.accessoryType = UITableViewCellAccessoryCheckmark;
+        } else {
+            cell.textLabel.textColor = [UIColor systemOrangeColor];
+            cell.detailTextLabel.text = [NSString stringWithFormat:WAI_LOC(@"%lu of %lu hooks missing. Tap to view.", @"%lu / %lu kanca eksik. Görüntülemek için dokunun."), (unsigned long)missing.count, (unsigned long)total];
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        }
+        return cell;
+    }
+
+    if (indexPath.section == 4 && indexPath.row == 5) {
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
         cell.textLabel.text = WAI_LOC(@"Reset to Defaults", @"Varsayılanlara Sıfırla");
         cell.textLabel.textColor = [UIColor systemRedColor];
@@ -593,20 +780,150 @@ NSString *waimmortal_biometryName(void) {
     waimmortal_postSettingsChanged(key);
 }
 
-- (void)spoofProfileChanged:(UISegmentedControl *)sender {
+- (void)promptRestartForSpoofChange:(NSString *)message {
     WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
-    s.spoofProfile = (sender.selectedSegmentIndex == 1) ? 1 : 0;
-    [s saveSettings];
-    waimmortal_postSettingsChanged(@"spoofProfile");
-
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:WAI_LOC(@"Restart Required", @"Yeniden Başlatma Gerekli")
-                                                                   message:WAI_LOC(@"Your changes will take effect the next time WhatsApp opens. Close WhatsApp now and reopen it manually.", @"Değişiklikler WhatsApp bir sonraki açıldığında geçerli olacak. WhatsApp'ı şimdi kapatıp tekrar açın.")
+                                                                   message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Later", @"Sonra") style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Close WhatsApp", @"WhatsApp'ı Kapat") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         [s synchronizeSettings];
         exit(0);
     }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)spoofProfileChanged:(UISegmentedControl *)sender {
+    WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
+    s.spoofProfile = (sender.selectedSegmentIndex == 1) ? 1 : 0;
+    [s saveSettings];
+    waimmortal_postSettingsChanged(@"spoofProfile");
+    [self promptRestartForSpoofChange:WAI_LOC(@"Your changes will take effect the next time WhatsApp opens. Close WhatsApp now and reopen it manually.", @"Değişiklikler WhatsApp bir sonraki açıldığında geçerli olacak. WhatsApp'ı şimdi kapatıp tekrar açın.")];
+}
+
+- (BOOL)removeFileSpoofOverrideIfNeeded {
+    NSString *path = waimmortal_spoofOverrideFilePath();
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:path]) return YES;
+    return [fm removeItemAtPath:path error:nil] && ![fm fileExistsAtPath:path];
+}
+
+- (void)showFileOverrideRemovalFailedAlert {
+    UIAlertController *err = [UIAlertController alertControllerWithTitle:WAI_LOC(@"File Override Still Present", @"Dosya Geçersiz Kılma Hâlâ Mevcut")
+                                                                 message:WAI_LOC(@"Couldn't delete Documents/WAImmortal.spoof. Remove it manually in Filza so Settings overrides can take effect.", @"Documents/WAImmortal.spoof silinemedi. Ayar değişikliklerinin geçerli olması için Filza ile manuel olarak silin.")
+                                                          preferredStyle:UIAlertControllerStyleAlert];
+    [err addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"OK", @"Tamam") style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:err animated:YES completion:nil];
+}
+
+- (void)editCustomSpoofOverride {
+    WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
+    NSString *realVer = waimmortal_activeRuntimeOSVersion();
+    NSString *fileVer = nil, *fileBuild = nil;
+    BOOL hasFile = waimmortal_readFileSpoofOverride(&fileVer, &fileBuild);
+    BOOL fileUsable = hasFile && waimmortal_isUsableSpoofOverride(fileVer, fileBuild, realVer);
+    BOOL hasFileOnDisk = [[NSFileManager defaultManager] fileExistsAtPath:waimmortal_spoofOverrideFilePath()];
+    BOOL hasExisting = waimmortal_isValidSpoofOverride(s.customSpoofVersion, s.customSpoofBuild);
+    NSString *promptMsg;
+    if (fileUsable) {
+        promptMsg = [NSString stringWithFormat:WAI_LOC(@"Documents/WAImmortal.spoof currently sets iOS %@ (%@) and overrides Settings. Saving or clearing here will remove that file.", @"Documents/WAImmortal.spoof şu anda iOS %@ (%@) olarak ayarlı ve Ayarlar'ı geçersiz kılıyor. Burada kaydetmek veya temizlemek bu dosyayı kaldırır."), fileVer, fileBuild];
+    } else if (hasFile) {
+        promptMsg = [NSString stringWithFormat:WAI_LOC(@"Documents/WAImmortal.spoof sets iOS %@ (%@), which is older than %@ and currently ignored. Saving or clearing here will remove that file.", @"Documents/WAImmortal.spoof, %@ sürümünden eski olan iOS %@ (%@) ayarını içeriyor ve şu anda yoksayılıyor. Burada kaydetmek veya temizlemek bu dosyayı kaldırır."),
+            waimmortal_isTurkishUI() ? realVer : fileVer,
+            waimmortal_isTurkishUI() ? fileVer : fileBuild,
+            waimmortal_isTurkishUI() ? fileBuild : realVer];
+    } else {
+        promptMsg = WAI_LOC(@"Enter an iOS version (e.g. 27.3.2) and build (e.g. 24C105) to override the built-in spoof table.", @"Yerleşik maskeleme tablosunu geçersiz kılmak için bir iOS sürümü (örn. 27.3.2) ve yapısı (örn. 24C105) girin.");
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:WAI_LOC(@"Custom Spoof Override", @"Özel Sürüm Geçersiz Kılma")
+                                                                   message:promptMsg
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = WAI_LOC(@"iOS Version (e.g. 27.3.2)", @"iOS Sürümü (örn. 27.3.2)");
+        tf.text = hasExisting ? s.customSpoofVersion : (hasFile ? fileVer : @"");
+        tf.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
+        tf.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = WAI_LOC(@"Build (e.g. 24C105)", @"Yapı (örn. 24C105)");
+        tf.text = hasExisting ? s.customSpoofBuild : (hasFile ? fileBuild : @"");
+        tf.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
+        tf.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Save", @"Kaydet") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+        NSString *ver = [alert.textFields[0].text stringByTrimmingCharactersInSet:ws] ?: @"";
+        NSString *bld = [alert.textFields[1].text stringByTrimmingCharactersInSet:ws] ?: @"";
+        if (ver.length == 0 && bld.length == 0) {
+            if (hasExisting || hasFileOnDisk) {
+                s.customSpoofVersion = @"";
+                s.customSpoofBuild = @"";
+                [s saveSettings];
+                BOOL fileRemoved = [self removeFileSpoofOverrideIfNeeded];
+                [self.tableView reloadData];
+                if (!fileRemoved) {
+                    [self showFileOverrideRemovalFailedAlert];
+                    return;
+                }
+                [self promptRestartForSpoofChange:WAI_LOC(@"Custom override cleared. Close WhatsApp now and reopen it manually to use the built-in spoof table.", @"Özel geçersiz kılma temizlendi. Yerleşik tabloyu kullanmak için WhatsApp'ı şimdi kapatıp tekrar açın.")];
+            }
+            return;
+        }
+        if (!waimmortal_isValidSpoofOverride(ver, bld)) {
+            UIAlertController *err = [UIAlertController alertControllerWithTitle:WAI_LOC(@"Invalid Format", @"Geçersiz Biçim")
+                                                                         message:WAI_LOC(@"Use a numeric iOS version (like 27.3.2) and an alphanumeric build (like 24C105).", @"Sayısal bir iOS sürümü (örn. 27.3.2) ve alfasayısal bir yapı (örn. 24C105) girin.")
+                                                                  preferredStyle:UIAlertControllerStyleAlert];
+            [err addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"OK", @"Tamam") style:UIAlertActionStyleDefault handler:nil]];
+            [self presentViewController:err animated:YES completion:nil];
+            return;
+        }
+        NSString *realVer = waimmortal_activeRuntimeOSVersion();
+        if (realVer.length > 0 && [ver compare:realVer options:NSNumericSearch] == NSOrderedAscending) {
+            UIAlertController *err = [UIAlertController alertControllerWithTitle:WAI_LOC(@"Version Too Old", @"Sürüm Çok Eski")
+                                                                         message:[NSString stringWithFormat:WAI_LOC(@"Custom iOS version must be %@ or newer.", @"Özel iOS sürümü %@ veya daha yeni olmalıdır."), realVer]
+                                                                  preferredStyle:UIAlertControllerStyleAlert];
+            [err addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"OK", @"Tamam") style:UIAlertActionStyleDefault handler:nil]];
+            [self presentViewController:err animated:YES completion:nil];
+            return;
+        }
+        s.customSpoofVersion = ver;
+        s.customSpoofBuild = bld;
+        [s saveSettings];
+        BOOL fileRemoved = [self removeFileSpoofOverrideIfNeeded];
+        [self.tableView reloadData];
+        if (!fileRemoved) {
+            [self showFileOverrideRemovalFailedAlert];
+            return;
+        }
+        [self promptRestartForSpoofChange:WAI_LOC(@"Custom spoof override saved. Close WhatsApp now and reopen it manually to apply.", @"Özel sürüm geçersiz kılma kaydedildi. Uygulamak için WhatsApp'ı şimdi kapatıp tekrar açın.")];
+    }]];
+    if (hasExisting || hasFileOnDisk) {
+        [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Clear", @"Temizle") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+            s.customSpoofVersion = @"";
+            s.customSpoofBuild = @"";
+            [s saveSettings];
+            BOOL fileRemoved = [self removeFileSpoofOverrideIfNeeded];
+            [self.tableView reloadData];
+            if (!fileRemoved) {
+                [self showFileOverrideRemovalFailedAlert];
+                return;
+            }
+            [self promptRestartForSpoofChange:WAI_LOC(@"Custom override cleared. Close WhatsApp now and reopen it manually to use the built-in spoof table.", @"Özel geçersiz kılma temizlendi. Yerleşik tabloyu kullanmak için WhatsApp'ı şimdi kapatıp tekrar açın.")];
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Cancel", @"İptal") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)showHookStatusDetails {
+    NSArray<NSString *> *missing = waimmortal_missingHooks();
+    NSUInteger total = waimmortal_checkedHooksCount();
+    NSString *title = WAI_LOC(@"Hook Status", @"Kanca Durumu");
+    NSString *msg = (missing.count == 0)
+        ? [NSString stringWithFormat:WAI_LOC(@"All %lu checked hooks are active on this WhatsApp version.", @"Kontrol edilen %lu kancanın tümü bu WhatsApp sürümünde etkin."), (unsigned long)total]
+        : [NSString stringWithFormat:WAI_LOC(@"%lu of %lu checked hooks were not found on this WhatsApp build:\n\n%@", @"Kontrol edilen %lu / %lu kanca bu WhatsApp sürümünde bulunamadı:\n\n%@"), (unsigned long)missing.count, (unsigned long)total, [missing componentsJoinedByString:@"\n"]];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"OK", @"Tamam") style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 
@@ -620,20 +937,21 @@ NSString *waimmortal_biometryName(void) {
 
 - (void)performResetToDefaults {
     WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
-    BOOL profileChanged = (s.spoofProfile != 0);
+    BOOL hasFileOverride = [[NSFileManager defaultManager] fileExistsAtPath:waimmortal_spoofOverrideFilePath()];
+    BOOL spoofChanged = (s.spoofProfile != 0) ||
+                        waimmortal_isValidSpoofOverride(s.customSpoofVersion, s.customSpoofBuild) ||
+                        hasFileOverride;
     [s resetToDefaults];
     [s synchronizeSettings];
+    BOOL fileRemoved = [self removeFileSpoofOverrideIfNeeded];
     waimmortal_postSettingsChanged(nil);
     [self.tableView reloadData];
-    if (profileChanged) {
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:WAI_LOC(@"Restart Required", @"Yeniden Başlatma Gerekli")
-                                                                       message:WAI_LOC(@"Spoof Profile was reset to Auto. Close WhatsApp now and reopen it manually to apply.", @"Maskeleme Profili Otomatik olarak sıfırlandı. Uygulamak için WhatsApp'ı şimdi kapatıp tekrar açın.")
-                                                                preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Later", @"Sonra") style:UIAlertActionStyleCancel handler:nil]];
-        [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Close WhatsApp", @"WhatsApp'ı Kapat") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-            exit(0);
-        }]];
-        [self presentViewController:alert animated:YES completion:nil];
+    if (!fileRemoved) {
+        [self showFileOverrideRemovalFailedAlert];
+        return;
+    }
+    if (spoofChanged) {
+        [self promptRestartForSpoofChange:WAI_LOC(@"Spoof settings were reset to Auto. Close WhatsApp now and reopen it manually to apply.", @"Maskeleme ayarları Otomatik olarak sıfırlandı. Uygulamak için WhatsApp'ı şimdi kapatıp tekrar açın.")];
     }
 }
 
@@ -679,7 +997,11 @@ NSString *waimmortal_biometryName(void) {
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.section == 4 && indexPath.row == 3) {
+    if (indexPath.section == 4 && indexPath.row == 2) {
+        [self editCustomSpoofOverride];
+    } else if (indexPath.section == 4 && indexPath.row == 4) {
+        [self showHookStatusDetails];
+    } else if (indexPath.section == 4 && indexPath.row == 5) {
         [self confirmResetToDefaults];
     }
 }

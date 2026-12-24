@@ -23,6 +23,8 @@
 @property (nonatomic, assign) BOOL stealthVoiceNotes;
 @property (nonatomic, assign) BOOL hideOSUpdateBanner;
 @property (nonatomic, assign) NSInteger spoofProfile; // 0=Auto (Device-Matched), 1=Safe (Same-Major)
+@property (nonatomic, copy) NSString *customSpoofVersion;
+@property (nonatomic, copy) NSString *customSpoofBuild;
 @property (nonatomic, assign) BOOL shakeToOpen;
 
 + (instancetype)sharedSettings;
@@ -42,6 +44,10 @@ extern NSString *waimmortal_activeRuntimeOSVersion(void);
 extern NSString *waimmortal_deviceMachineIdentifier(void);
 extern BOOL waimmortal_isNetworkSpoofActive(void);
 extern NSString *waimmortal_biometryName(void);
+extern UIImage *waimmortal_appIconImage(void);
+extern UIImage *waimmortal_roundedAppIconImage(CGFloat pointSize, CGFloat cornerRadius);
+extern NSArray<NSString *> *waimmortal_missingHooks(void);
+extern NSUInteger waimmortal_checkedHooksCount(void);
 
 @interface WAImmortalSettingsViewController : UITableViewController
 @end

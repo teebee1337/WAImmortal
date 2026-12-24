@@ -2,7 +2,6 @@
 #import <Foundation/Foundation.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <Photos/Photos.h>
-#import <AudioToolbox/AudioToolbox.h>
 #import <LocalAuthentication/LocalAuthentication.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -274,7 +273,7 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
     }
     CGFloat btnW = MAX(0.0, w - 32.0);
     CGFloat btnY = nativeH + 12.0;
-    CGFloat textMaxW = MAX(60.0, btnW - 80.0);
+    CGFloat textMaxW = MAX(60.0, btnW - 86.0);
     UILabel *titleLbl = (UILabel *)[_cardButton viewWithTag:99913];
     UILabel *subLbl = (UILabel *)[_cardButton viewWithTag:99914];
     UIImageView *icon = (UIImageView *)[_cardButton viewWithTag:99915];
@@ -284,13 +283,13 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
     CGFloat contentH = 12.0 + titleH + 2.0 + subH + 12.0;
     CGFloat btnH = MAX(56.0, contentH);
     _cardButton.frame = CGRectMake(16.0, btnY, btnW, btnH);
-    if (icon) icon.frame = CGRectMake(isRTL ? (btnW - 38.0) : 14.0, floor((btnH - 24.0) / 2.0), 24.0, 24.0);
+    if (icon) icon.frame = CGRectMake(isRTL ? (btnW - 44.0) : 14.0, floor((btnH - 30.0) / 2.0), 30.0, 30.0);
     if (titleLbl) {
-        titleLbl.frame = CGRectMake(isRTL ? 32.0 : 48.0, 12.0, textMaxW, titleH);
+        titleLbl.frame = CGRectMake(isRTL ? 32.0 : 54.0, 12.0, textMaxW, titleH);
         titleLbl.textAlignment = isRTL ? NSTextAlignmentRight : NSTextAlignmentLeft;
     }
     if (subLbl) {
-        subLbl.frame = CGRectMake(isRTL ? 32.0 : 48.0, 14.0 + titleH, textMaxW, subH);
+        subLbl.frame = CGRectMake(isRTL ? 32.0 : 54.0, 14.0 + titleH, textMaxW, subH);
         subLbl.textAlignment = isRTL ? NSTextAlignmentRight : NSTextAlignmentLeft;
     }
     if (arrow) {
@@ -363,15 +362,21 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
             }
         }
         if (!hasShield && (existing.count > 0 || allowEmptyLeft)) {
-            UIImage *img = nil;
-            if (@available(iOS 13.0, *)) {
-                img = [UIImage systemImageNamed:@"shield.lefthalf.filled"] ?: [UIImage systemImageNamed:@"shield.lefthalf.fill"];
+            UIImage *img = waimmortal_roundedAppIconImage(26.0, 6.5);
+            BOOL usedFallbackSymbol = NO;
+            if (!img) {
+                if (@available(iOS 13.0, *)) {
+                    img = [UIImage systemImageNamed:@"shield.lefthalf.filled"] ?: [UIImage systemImageNamed:@"shield.lefthalf.fill"];
+                    usedFallbackSymbol = (img != nil);
+                }
             }
             UIBarButtonItem *shieldBtn = [[UIBarButtonItem alloc] initWithImage:img style:UIBarButtonItemStylePlain target:self action:@selector(waimmortal_openSettingsModal)];
             shieldBtn.tag = 99911;
             shieldBtn.accessibilityLabel = WAI_LOC(@"WAImmortal Settings", @"WAImmortal Ayarları");
-            if (@available(iOS 13.0, *)) {
-                shieldBtn.tintColor = [UIColor systemGreenColor];
+            if (usedFallbackSymbol) {
+                if (@available(iOS 13.0, *)) {
+                    shieldBtn.tintColor = [UIColor systemGreenColor];
+                }
             }
             if (existing.count > 0) {
                 NSMutableArray<UIBarButtonItem *> *items = [existing mutableCopy];
@@ -425,19 +430,30 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
                     }
                     btn.clipsToBounds = YES;
 
-                    // Shield Icon
-                    UIImageView *icon = [[UIImageView alloc] initWithFrame:CGRectMake(isRTL ? (btnW - 38) : 14, 15, 24, 24)];
+                    // WAImmortal App Icon
+                    UIImageView *icon = [[UIImageView alloc] initWithFrame:CGRectMake(isRTL ? (btnW - 44) : 14, 12, 30, 30)];
                     icon.tag = 99915;
                     icon.isAccessibilityElement = NO;
                     icon.autoresizingMask = isRTL ? UIViewAutoresizingFlexibleLeftMargin : UIViewAutoresizingFlexibleRightMargin;
-                    if (@available(iOS 13.0, *)) {
+                    UIImage *appIcon = waimmortal_appIconImage();
+                    if (appIcon) {
+                        icon.image = appIcon;
+                        icon.contentMode = UIViewContentModeScaleAspectFill;
+                        icon.layer.cornerRadius = 7.5;
+                        if (@available(iOS 13.0, *)) {
+                            icon.layer.cornerCurve = kCACornerCurveContinuous;
+                        }
+                        icon.layer.masksToBounds = YES;
+                        icon.layer.borderWidth = 0.5;
+                        icon.layer.borderColor = [UIColor colorWithWhite:0.5 alpha:0.25].CGColor;
+                    } else if (@available(iOS 13.0, *)) {
                         icon.image = [UIImage systemImageNamed:@"shield.lefthalf.filled"] ?: [UIImage systemImageNamed:@"shield.lefthalf.fill"];
                         icon.tintColor = [UIColor systemGreenColor];
                     }
                     [btn addSubview:icon];
 
                     // Title Label
-                    UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(isRTL ? 32 : 48, 8, MAX(0.0, btnW - 80), 20)];
+                    UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(isRTL ? 32 : 54, 8, MAX(0.0, btnW - 86), 20)];
                     titleLbl.tag = 99913;
                     titleLbl.text = WAI_LOC(@"WAImmortal Settings", @"WAImmortal Ayarları");
                     titleLbl.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleHeadline] scaledFontForFont:[UIFont systemFontOfSize:16 weight:UIFontWeightSemibold]];
@@ -454,7 +470,7 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
                     [btn addSubview:titleLbl];
 
                     // Subtitle Label
-                    UILabel *subLbl = [[UILabel alloc] initWithFrame:CGRectMake(isRTL ? 32 : 48, 29, MAX(0.0, btnW - 80), 16)];
+                    UILabel *subLbl = [[UILabel alloc] initWithFrame:CGRectMake(isRTL ? 32 : 54, 29, MAX(0.0, btnW - 86), 16)];
                     subLbl.tag = 99914;
                     subLbl.text = WAI_LOC(@"Privacy, calls, interface and firmware options", @"Gizlilik, arama, arayüz ve sürüm seçenekleri");
                     subLbl.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
@@ -514,17 +530,59 @@ static void waimmortal_updateTabsForController(UITabBarController *tbc);
     }];
 }
 
-%new
-- (void)waimmortal_openSettingsModal {
+static __weak UIViewController *gWAISettingsSheet = nil;
+
+static BOOL waimmortal_isSettingsModalVC(UIViewController *vc) {
+    if (!vc) return NO;
+    if ([vc isKindOfClass:[WAImmortalSettingsViewController class]]) return YES;
+    if ([vc isKindOfClass:[UINavigationController class]]) {
+        UINavigationController *n = (UINavigationController *)vc;
+        if ([n.topViewController isKindOfClass:[WAImmortalSettingsViewController class]] ||
+            [n.viewControllers.firstObject isKindOfClass:[WAImmortalSettingsViewController class]]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static void waimmortal_presentSettingsModalWithRetries(UIViewController *root, BOOL skipAlerts, BOOL requireShakeEnabled, int remainingRetries) {
+    if (!root) return;
+    if (requireShakeEnabled && ![WAImmortalSettings sharedSettings].shakeToOpen) return;
+
+    UIViewController *existingSheet = gWAISettingsSheet;
+    if (existingSheet && !existingSheet.isBeingDismissed &&
+        (existingSheet.presentingViewController != nil || existingSheet.isBeingPresented || existingSheet.viewIfLoaded.window != nil)) {
+        return;
+    }
+
+    UIViewController *presenter = root;
+    while (presenter.presentedViewController && !presenter.presentedViewController.isBeingDismissed) {
+        if (waimmortal_isSettingsModalVC(presenter)) return;
+        presenter = presenter.presentedViewController;
+    }
+    if (waimmortal_isSettingsModalVC(presenter)) return;
+    if (skipAlerts && [presenter isKindOfClass:[UIAlertController class]]) return;
+
+    if (presenter.isBeingPresented || presenter.isBeingDismissed || presenter.presentedViewController != nil) {
+        if (remainingRetries > 0) {
+            __weak UIViewController *weakRoot = root;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                waimmortal_presentSettingsModalWithRetries(weakRoot, skipAlerts, requireShakeEnabled, remainingRetries - 1);
+            });
+        }
+        return;
+    }
+
     WAImmortalSettingsViewController *settingsVC = [[WAImmortalSettingsViewController alloc] init];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:settingsVC];
     nav.modalPresentationStyle = UIModalPresentationPageSheet;
-    
-    UIViewController *presenter = self;
-    while (presenter.presentedViewController && !presenter.presentedViewController.isBeingDismissed) {
-        presenter = presenter.presentedViewController;
-    }
+    gWAISettingsSheet = nav;
     [presenter presentViewController:nav animated:YES completion:nil];
+}
+
+%new
+- (void)waimmortal_openSettingsModal {
+    waimmortal_presentSettingsModalWithRetries(self, NO, NO, 3);
 }
 
 %end
@@ -685,7 +743,7 @@ static void waimmortal_flushPendingReceiptsWithContext(XMPPConnectionMain *conne
     if (!all.count) return;
 
     NSMapTable<NSPersistentStoreCoordinator *, NSManagedObjectContext *> *liveByPSC =
-        [NSMapTable weakToWeakObjectsMapTable];
+        [NSMapTable weakToStrongObjectsMapTable];
     if (fallbackContext && fallbackContext.persistentStoreCoordinator &&
         (fallbackContext.concurrencyType == NSPrivateQueueConcurrencyType ||
          fallbackContext.concurrencyType == NSMainQueueConcurrencyType)) {
@@ -707,6 +765,11 @@ static void waimmortal_flushPendingReceiptsWithContext(XMPPConnectionMain *conne
         NSManagedObjectContext *context = entry.context;
         if (!context && entry.objectID && entry.coordinator) {
             context = [liveByPSC objectForKey:entry.coordinator];
+            if (!context) {
+                context = [[NSManagedObjectContext alloc] initWithConcurrencyType:NSPrivateQueueConcurrencyType];
+                context.persistentStoreCoordinator = entry.coordinator;
+                [liveByPSC setObject:context forKey:entry.coordinator];
+            }
         }
         if (!context ||
             (context.concurrencyType != NSPrivateQueueConcurrencyType &&
@@ -852,6 +915,28 @@ static NSArray *waimmortal_filterOutgoingReceipts(XMPPConnectionMain *connection
     return passthrough;
 }
 
+static NSArray *waimmortal_filterOutgoingViewReceipts(NSArray *messages, BOOL isStatusReceipt) {
+    if (!messages.count) return nil;
+    if (![WAImmortalSettings sharedSettings].anonymousStatus) return messages;
+    if (isStatusReceipt) return nil;
+    NSMutableArray *passthrough = nil;
+    for (NSUInteger i = 0; i < messages.count; i++) {
+        id message = messages[i];
+        NSString *jid = waimmortal_stringFromJID(waimmortal_safeObjectProperty(message, @selector(chatJID)));
+        if (waimmortal_isStatusJID(jid)) {
+            if (!passthrough) {
+                passthrough = [NSMutableArray arrayWithCapacity:messages.count - 1];
+                for (NSUInteger j = 0; j < i; j++) {
+                    [passthrough addObject:messages[j]];
+                }
+            }
+        } else if (passthrough) {
+            [passthrough addObject:message];
+        }
+    }
+    return passthrough ?: messages;
+}
+
 %hook XMPPConnectionMain
 
 - (void)sendReadReceiptsForMessagesIfNeeded:(NSArray *)messages {
@@ -881,6 +966,25 @@ static NSArray *waimmortal_filterOutgoingReceipts(XMPPConnectionMain *connection
         if (previous) threadDictionary[kWAImmortalFlushingReceipts] = previous;
         else [threadDictionary removeObjectForKey:kWAImmortalFlushingReceipts];
     }
+}
+
+- (void)sendViewReceiptsForMessagesIfNeeded:(NSArray *)messages {
+    NSArray *toSend = waimmortal_filterOutgoingViewReceipts(messages, NO);
+    if (!toSend.count) return;
+    %orig(toSend);
+}
+
+- (void)sendViewReceiptsForMessagesIfNeeded:(NSArray *)messages isStatusReceipt:(BOOL)isStatusReceipt {
+    NSArray *toSend = waimmortal_filterOutgoingViewReceipts(messages, isStatusReceipt);
+    if (!toSend.count) return;
+    %orig(toSend, isStatusReceipt);
+}
+
+- (void)sendPlayedReceiptsForMessages:(NSArray *)messages {
+    if ([WAImmortalSettings sharedSettings].stealthVoiceNotes) {
+        return;
+    }
+    %orig(messages);
 }
 
 - (void)sendPresenceWithNickname:(id)arg1 {
@@ -921,6 +1025,11 @@ static NSArray *waimmortal_filterOutgoingReceipts(XMPPConnectionMain *connection
 
 %hook XMPPPresenceControllerMain
 
+- (void)sendPresence {
+    if ([WAImmortalSettings sharedSettings].freezeLastSeen) return;
+    %orig;
+}
+
 - (void)sendPresenceWithNickname:(id)arg1 {
     if ([WAImmortalSettings sharedSettings].freezeLastSeen) return;
     %orig(arg1);
@@ -929,6 +1038,18 @@ static NSArray *waimmortal_filterOutgoingReceipts(XMPPConnectionMain *connection
 - (void)sendPresenceWithNickname:(id)arg1 deviceAvailable:(BOOL)available {
     if ([WAImmortalSettings sharedSettings].freezeLastSeen) return;
     %orig(arg1, available);
+}
+
+- (void)reallySendPresenceWithNickname:(id)nickname presence:(unsigned long long)presence {
+    if ([WAImmortalSettings sharedSettings].freezeLastSeen) return;
+    %orig(nickname, presence);
+}
+
+- (void)reportChatState:(unsigned long long)state forJID:(id)jid needsChatStateUpdate:(BOOL)update isMetaAIMentioned:(BOOL)ai mentionedAgentJID:(id)agentJID {
+    if ([WAImmortalSettings sharedSettings].disableTyping && (state == 1 || state == 2)) {
+        return;
+    }
+    %orig(state, jid, update, ai, agentJID);
 }
 
 %end
@@ -950,6 +1071,13 @@ static NSArray *waimmortal_filterOutgoingReceipts(XMPPConnectionMain *connection
         return;
     }
     %orig(arg1, arg2);
+}
+
+- (void)changeOutgoingChatState:(unsigned long long)arg1 forChatJID:(id)arg2 needsChatStateUpdate:(BOOL)arg3 isMetaAIMentioned:(BOOL)arg4 mentionedAgentJID:(id)arg5 {
+    if ([WAImmortalSettings sharedSettings].disableTyping && (arg1 == 1 || arg1 == 2)) {
+        return;
+    }
+    %orig(arg1, arg2, arg3, arg4, arg5);
 }
 
 static void waimmortal_handleOutgoingMessageSent(id msg, id sender) {
@@ -1467,7 +1595,7 @@ static BOOL waimmortal_shouldBlockIncomingRevoke(WAMessage *message) {
 }
 
 - (void)deleteExpiredViewOnceContent:(id)arg1 completion:(id)completion {
-    if ([WAImmortalSettings sharedSettings].antiViewOnce) {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce && !waimmortal_isFromMeMessage(arg1)) {
         if (completion) {
             Class blkCls = NSClassFromString(@"NSBlock");
             if (!blkCls || [completion isKindOfClass:blkCls]) {
@@ -1497,6 +1625,10 @@ static BOOL waimmortal_shouldBlockIncomingRevoke(WAMessage *message) {
         @try {
             if (waimmortal_isFromMeMessage(messageToRevoke)) {
                 return %orig;
+            }
+            BOOL alreadyIgnored = %orig;
+            if (alreadyIgnored) {
+                return YES;
             }
             waimmortal_markMessageRevoked(messageToRevoke);
         } @catch (NSException *e) {}
@@ -1586,56 +1718,56 @@ static BOOL waimmortal_shouldUnlockMediaActions(id msg) {
 }
 
 - (BOOL)canOpenViewOnceMessages {
-    if ([WAImmortalSettings sharedSettings].antiViewOnce) {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce && !waimmortal_isFromMeMessage(self)) {
         return YES;
     }
     return %orig;
 }
 
 - (BOOL)shouldExpireViewOnceContent {
-    if ([WAImmortalSettings sharedSettings].antiViewOnce) {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce && !waimmortal_isFromMeMessage(self)) {
         return NO;
     }
     return %orig;
 }
 
 - (BOOL)isViewOnceOpened {
-    if ([WAImmortalSettings sharedSettings].antiViewOnce) {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce && !waimmortal_isFromMeMessage(self)) {
         return NO;
     }
     return %orig;
 }
 
 - (BOOL)isViewOnceExpired {
-    if ([WAImmortalSettings sharedSettings].antiViewOnce) {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce && !waimmortal_isFromMeMessage(self)) {
         return NO;
     }
     return %orig;
 }
 
 - (void)setViewOnceOpened:(BOOL)opened {
-    if ([WAImmortalSettings sharedSettings].antiViewOnce) {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce && !waimmortal_isFromMeMessage(self)) {
         return;
     }
     %orig(opened);
 }
 
 - (void)markViewOnceMessageExpiredIfPossible {
-    if ([WAImmortalSettings sharedSettings].antiViewOnce) {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce && !waimmortal_isFromMeMessage(self)) {
         return;
     }
     %orig;
 }
 
 - (void)setViewOnceDefaultExpiration {
-    if ([WAImmortalSettings sharedSettings].antiViewOnce) {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce && !waimmortal_isFromMeMessage(self)) {
         return;
     }
     %orig;
 }
 
 - (void)setViewOnceMessageExpirationDate:(id)date postUpdateNotification:(BOOL)notify {
-    if ([WAImmortalSettings sharedSettings].antiViewOnce) {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce && !waimmortal_isFromMeMessage(self)) {
         return;
     }
     %orig(date, notify);
@@ -1731,6 +1863,13 @@ static BOOL waimmortal_shouldUnlockMediaActions(id msg) {
     return %orig;
 }
 
+- (BOOL)needsSendPlayedReceipt {
+    if ([WAImmortalSettings sharedSettings].stealthVoiceNotes) {
+        return NO;
+    }
+    return %orig;
+}
+
 %end
 
 // -------------------------------------------------------------
@@ -1754,7 +1893,9 @@ static NSUInteger waimmortal_computeClassFlags(Class cls) {
     NSUInteger flags = kWAIClassFlagComputed;
     if ([cName containsString:@"ChatListAIFloatingActionButton"] ||
         [cName containsString:@"FloatingActionButtonLayoutView"] ||
-        [cName containsString:@"FloatingButtonHostView"] ||
+        ([cName containsString:@"FloatingButtonHostView"] &&
+         ([cName containsString:@"ChatList"] || [cName containsString:@"MetaAI"]) &&
+         ![cName containsString:@"MediaBrowser"]) ||
         [cName containsString:@"WAAIFloatingActionButton"] ||
         [cName containsString:@"AIFloatingAction"]) {
         flags |= kWAIClassFlagMetaAI;
@@ -1927,18 +2068,21 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
         return;
     }
     if ([v isKindOfClass:[UITableViewCell class]]) {
-        if (!v.hidden &&
-            (waimmortal_classFlags([v class]) & kWAIClassFlagBanner) &&
-            waimmortal_bannerViewContainsOSUpdateWarning(v, 0)) {
-            waimmortal_collapseBannerView(v);
+        if (waimmortal_classFlags([v class]) & kWAIClassFlagBanner) {
+            if (waimmortal_bannerViewContainsOSUpdateWarning(v, 0)) {
+                waimmortal_collapseBannerView(v);
+            } else {
+                waimmortal_restoreCollapsedBannerViewIfNeeded(v);
+            }
         }
         return;
     }
     if (waimmortal_classFlags([v class]) & kWAIClassFlagBanner) {
-        if (!v.hidden && waimmortal_bannerViewContainsOSUpdateWarning(v, 0)) {
+        if (waimmortal_bannerViewContainsOSUpdateWarning(v, 0)) {
             waimmortal_collapseBannerView(v);
             return;
         }
+        waimmortal_restoreCollapsedBannerViewIfNeeded(v);
     }
     for (UIView *sub in v.subviews) {
         waimmortal_scanAndHideOSUpdateBanner(sub, depth + 1);
@@ -1951,13 +2095,14 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
     %orig;
     if (!self.window) return;
     WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
-    if (!s.hideOSUpdateBanner && !s.hideMetaAIButton) return;
     NSUInteger flags = waimmortal_classFlags([self class]);
     if (!(flags & (kWAIClassFlagBanner | kWAIClassFlagMetaAI))) return;
 
-    if (s.hideOSUpdateBanner && (flags & kWAIClassFlagBanner)) {
-        if (!self.hidden && waimmortal_bannerViewContainsOSUpdateWarning(self, 0)) {
+    if (flags & kWAIClassFlagBanner) {
+        if (s.hideOSUpdateBanner && waimmortal_bannerViewContainsOSUpdateWarning(self, 0)) {
             waimmortal_collapseBannerView(self);
+        } else {
+            waimmortal_restoreCollapsedBannerViewIfNeeded(self);
         }
     }
     if (s.hideMetaAIButton && (flags & kWAIClassFlagMetaAI)) {
@@ -2001,8 +2146,29 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
         waimmortal_hideViewCompletely(self.view);
     } else if (flags & kWAIClassFlagChatList) {
         static uint64_t lastChatListScanNs = 0;
+        static BOOL trailingChatListScanPending = NO;
         uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        if (lastChatListScanNs != 0 && nowNs - lastChatListScanNs < 500000000ULL) return;
+        if (lastChatListScanNs != 0 && nowNs - lastChatListScanNs < 500000000ULL) {
+            if (!trailingChatListScanPending) {
+                trailingChatListScanPending = YES;
+                __weak UIViewController *weakSelf = self;
+                int64_t delayNs = (int64_t)(500000000ULL - (nowNs - lastChatListScanNs));
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delayNs), dispatch_get_main_queue(), ^{
+                    trailingChatListScanPending = NO;
+                    UIViewController *vc = weakSelf;
+                    if (!vc || !vc.viewIfLoaded.window) return;
+                    lastChatListScanNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+                    WAImmortalSettings *cur = [WAImmortalSettings sharedSettings];
+                    if (cur.hideMetaAIButton && vc.navigationController && vc.navigationController.topViewController == vc) {
+                        scanAndHideMetaAI(vc.navigationController.view, 0);
+                    }
+                    if (cur.hideOSUpdateBanner) {
+                        waimmortal_scanAndHideOSUpdateBanner(vc.view, 0);
+                    }
+                });
+            }
+            return;
+        }
         lastChatListScanNs = nowNs;
         if (s.hideMetaAIButton && self.navigationController && self.navigationController.topViewController == self) {
             scanAndHideMetaAI(self.navigationController.view, 0);
@@ -2180,14 +2346,31 @@ static NSArray *waimmortal_filteredTabs(NSArray *vcs) {
     return (filtered.count > 0 && hasChats) ? filtered : vcs;
 }
 
-static NSUInteger waimmortal_chatsTabIndex(UITabBarController *tbc) {
-    if (!tbc || !tbc.viewControllers || tbc.viewControllers.count == 0) return 0;
-    for (NSUInteger i = 0; i < tbc.viewControllers.count; i++) {
-        if (waimmortal_isChatsTab(tbc.viewControllers[i])) {
+static NSUInteger waimmortal_chatsTabIndexInArray(NSArray *vcs) {
+    if (!vcs || vcs.count == 0) return 0;
+    for (NSUInteger i = 0; i < vcs.count; i++) {
+        if (waimmortal_isChatsTab(vcs[i])) {
             return i;
         }
     }
     return 0;
+}
+
+static NSUInteger waimmortal_chatsTabIndex(UITabBarController *tbc) {
+    if (!tbc) return 0;
+    return waimmortal_chatsTabIndexInArray(tbc.viewControllers);
+}
+
+// Maps an index from an unfiltered tab list into its position in the filtered list (falling back to Chats if hidden).
+static NSUInteger waimmortal_mappedTabIndex(NSUInteger unfilteredIndex, NSArray *unfilteredVCs, NSArray *filteredVCs) {
+    if (!filteredVCs.count) return 0;
+    if (unfilteredVCs.count > 0 && unfilteredIndex < unfilteredVCs.count) {
+        NSUInteger mapped = [filteredVCs indexOfObjectIdenticalTo:unfilteredVCs[unfilteredIndex]];
+        if (mapped != NSNotFound) {
+            return mapped;
+        }
+    }
+    return waimmortal_chatsTabIndexInArray(filteredVCs);
 }
 
 static void waimmortal_selectChatsTab(UITabBarController *tbc) {
@@ -2292,8 +2475,12 @@ static BOOL waimmortal_hasHiddenTabs(void) {
         return;
     }
     if (waimmortal_hasHiddenTabs() && self.viewControllers.count > 0 && selectedIndex >= self.viewControllers.count && selectedIndex != NSNotFound) {
-        // WhatsApp requested an index from the unfiltered layout (a tab was hidden)
-        %orig(waimmortal_chatsTabIndex(self));
+        // Out-of-range index cannot come from a visible UITabBar tap: map through the unfiltered tab list.
+        NSArray *originals = objc_getAssociatedObject(self, &kWAIOriginalTabsKey);
+        NSUInteger mapped = originals.count
+            ? waimmortal_mappedTabIndex(selectedIndex, originals, self.viewControllers)
+            : waimmortal_chatsTabIndex(self);
+        %orig(mapped);
         return;
     }
     // During cold-startup with hidden tabs, prevent UIKit or WhatsApp from forcing index 0 (Calls)
@@ -2305,6 +2492,26 @@ static BOOL waimmortal_hasHiddenTabs(void) {
         }
     }
     %orig(selectedIndex);
+}
+
+// WhatsApp's SharedModules category passes both the unfiltered viewControllers array and its unfiltered selectedIndex.
+- (void)wa_setViewControllers:(NSArray *)viewControllers selectedIndex:(NSUInteger)selectedIndex {
+    if (tWAITabSetterDepth > 0 || viewControllers.count == 0 || !waimmortal_isMainTabBar(self, viewControllers)) {
+        %orig(viewControllers, selectedIndex);
+        return;
+    }
+    objc_setAssociatedObject(self, &kWAIOriginalTabsKey, [viewControllers copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    gActiveTabBarController = self;
+    NSArray *filtered = waimmortal_filteredTabs(viewControllers);
+    NSUInteger mappedIndex = (filtered.count == viewControllers.count)
+        ? selectedIndex
+        : waimmortal_mappedTabIndex(selectedIndex, viewControllers, filtered);
+    tWAITabSetterDepth++;
+    @try {
+        %orig(filtered, mappedIndex);
+    } @finally {
+        tWAITabSetterDepth--;
+    }
 }
 
 - (void)setViewControllers:(NSArray *)viewControllers animated:(BOOL)animated {
@@ -2518,6 +2725,14 @@ static BOOL waimmortal_isMainChatListVC(UIViewController *vc) {
     return vc && [NSStringFromClass([vc class]) isEqualToString:@"WAChatListViewController"];
 }
 
+// Bottom mode only hides WhatsApp's own Archived row when the replacement footer can actually
+// open the archive; otherwise the native row stays as the fallback (treated as Top).
+static NSInteger waimmortal_effectiveArchivedPosition(UIViewController *vc) {
+    NSInteger pos = [WAImmortalSettings sharedSettings].archivedChatsPosition;
+    if (pos == 1 && ![vc respondsToSelector:@selector(showAllArchivedChats)]) return 0;
+    return pos;
+}
+
 // Query the dataSource directly (with a reentrancy guard) instead of calling UITableView row-count
 // getters inside header delegate callbacks, which can recurse while UITableViewRowData is built.
 static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger section) {
@@ -2604,14 +2819,14 @@ static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger 
         return origVal;
     }
     waimmortal_setArchivedStateForVC(self, origVal ? WAIArchivedStateAvailable : WAIArchivedStateEmpty);
-    if ([WAImmortalSettings sharedSettings].archivedChatsPosition > 0) {
+    if (waimmortal_effectiveArchivedPosition(self) > 0) {
         return NO;
     }
     return origVal;
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
-    if (waimmortal_isMainChatListVC(self) && [WAImmortalSettings sharedSettings].archivedChatsPosition > 0 &&
+    if (waimmortal_isMainChatListVC(self) && waimmortal_effectiveArchivedPosition(self) > 0 &&
         waimmortal_isTrailingEmptySection(tableView, section)) {
         return 0.0001f;
     }
@@ -2619,7 +2834,7 @@ static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger 
 }
 
 - (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section {
-    if (waimmortal_isMainChatListVC(self) && [WAImmortalSettings sharedSettings].archivedChatsPosition > 0 &&
+    if (waimmortal_isMainChatListVC(self) && waimmortal_effectiveArchivedPosition(self) > 0 &&
         waimmortal_isTrailingEmptySection(tableView, section)) {
         return [[UIView alloc] initWithFrame:CGRectZero];
     }
@@ -2627,7 +2842,7 @@ static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger 
 }
 
 - (CGFloat)tableView:(UITableView *)tableView estimatedHeightForHeaderInSection:(NSInteger)section {
-    if (waimmortal_isMainChatListVC(self) && [WAImmortalSettings sharedSettings].archivedChatsPosition > 0 &&
+    if (waimmortal_isMainChatListVC(self) && waimmortal_effectiveArchivedPosition(self) > 0 &&
         waimmortal_isTrailingEmptySection(tableView, section)) {
         return 0.0001f;
     }
@@ -2645,7 +2860,7 @@ static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger 
 %new
 - (void)waimmortal_updateArchivedFooter {
     if (!waimmortal_isMainChatListVC(self)) return;
-    WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
+    NSInteger archivedPos = waimmortal_effectiveArchivedPosition(self);
     UITableView *tv = waimmortal_safeObjectProperty(self, @selector(tableView));
     if (!tv) {
         tv = waimmortal_findTableView(self.view);
@@ -2653,7 +2868,7 @@ static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger 
     if (!tv || tv.bounds.size.width <= 0.0f) return;
 
     WAIArchivedState state = waimmortal_archivedStateForVC(self);
-    if (s.archivedChatsPosition == 1 && state == WAIArchivedStateUnknown) {
+    if (archivedPos == 1 && state == WAIArchivedStateUnknown) {
         SEL rowSel = @selector(shouldShowArchivedChatsRow);
         Method rowMethod = class_getInstanceMethod([self class], rowSel);
         if (rowMethod && method_getNumberOfArguments(rowMethod) == 2) {
@@ -2666,7 +2881,7 @@ static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger 
         state = waimmortal_archivedStateForVC(self);
     }
 
-    if (s.archivedChatsPosition == 1 && state == WAIArchivedStateAvailable) {
+    if (archivedPos == 1 && state == WAIArchivedStateAvailable) {
         if (!tv.tableFooterView || tv.tableFooterView.tag != 998877) {
             UIView *existingFooter = tv.tableFooterView;
             // Always capture the latest non-WAImmortal footer (or clear stale ref if WhatsApp removed it).
@@ -2676,9 +2891,7 @@ static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger 
             footer.frame = CGRectMake(0, 0, tv.bounds.size.width, prefH);
             __weak typeof(self) weakSelf = self;
             footer.tapHandler = ^{
-                if ([weakSelf respondsToSelector:@selector(showAllArchivedChats)]) {
-                    [weakSelf showAllArchivedChats];
-                }
+                [weakSelf showAllArchivedChats];
             };
             tv.tableFooterView = footer;
         } else {
@@ -2752,23 +2965,7 @@ static UIResponder *waimmortal_currentFirstResponder(void) {
     if (!root && self.isKeyWindow) {
         root = waimmortal_getTopViewController();
     }
-    if (!root) return;
-    while (root.presentedViewController && !root.presentedViewController.isBeingDismissed) {
-        root = root.presentedViewController;
-    }
-    if ([root isKindOfClass:[UIAlertController class]] || root.isBeingPresented || root.isBeingDismissed) return;
-    if ([root isKindOfClass:[UINavigationController class]]) {
-        UINavigationController *n = (UINavigationController *)root;
-        if ([n.topViewController isKindOfClass:[WAImmortalSettingsViewController class]]) {
-            return;
-        }
-    }
-    if (![root isKindOfClass:[WAImmortalSettingsViewController class]]) {
-        WAImmortalSettingsViewController *settingsVC = [[WAImmortalSettingsViewController alloc] init];
-        UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:settingsVC];
-        nav.modalPresentationStyle = UIModalPresentationPageSheet;
-        [root presentViewController:nav animated:YES completion:nil];
-    }
+    waimmortal_presentSettingsModalWithRetries(root, YES, YES, 3);
 }
 
 %end
@@ -2879,9 +3076,11 @@ static NSString *waimmortal_imageUTIForData(NSData *data) {
     if (b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' &&
         b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P') return @"org.webmproject.webp";
     if (b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p') {
-        if ((b[8] == 'h' && b[9] == 'e' && (b[10] == 'i' || b[10] == 'v')) ||
-            (b[8] == 'm' && b[9] == 'i' && b[10] == 'f') ||
-            (b[8] == 'm' && b[9] == 's' && b[10] == 'f' && b[11] == '1')) {
+        BOOL isHEIF = (b[8] == 'h' && b[9] == 'e' && b[10] == 'i' && (b[11] == 'c' || b[11] == 'x' || b[11] == 'm' || b[11] == 's')) ||
+                      (b[8] == 'h' && b[9] == 'e' && b[10] == 'v' && (b[11] == 's' || b[11] == 'm')) ||
+                      (b[8] == 'm' && b[9] == 'i' && b[10] == 'f' && b[11] == '1') ||
+                      (b[8] == 'm' && b[9] == 's' && b[10] == 'f' && b[11] == '1');
+        if (isHEIF) {
             return @"public.heic";
         }
     }
@@ -2937,7 +3136,9 @@ static BOOL waimmortal_isVideoHeaderData(NSData *data) {
             (b[8] == 'M' && b[9] == '4' && b[10] == 'V') ||
             (b[8] == 'q' && b[9] == 't' && b[10] == ' ') ||
             (b[8] == '3' && b[9] == 'g' && b[10] == 'p') ||
-            (b[8] == 'a' && b[9] == 'v' && b[10] == 'c')) {
+            (b[8] == 'a' && b[9] == 'v' && b[10] == 'c') ||
+            (b[8] == 'h' && b[9] == 'e' && b[10] == 'v' && (b[11] == 'c' || b[11] == '1')) ||
+            (b[8] == 'h' && b[9] == 'v' && b[10] == 'c' && b[11] == '1')) {
             return YES;
         }
     }
@@ -3107,11 +3308,122 @@ static NSString *waimmortal_selectedStatusPath(id item) {
     return mediaPath;
 }
 
-static void waimmortal_saveSelectedStatus(id item, id displayed) {
+static BOOL waimmortal_isAudioExtension(NSString *ext) {
+    if (!ext.length) return NO;
+    NSString *lower = [ext lowercaseString];
+    return [lower isEqualToString:@"opus"] || [lower isEqualToString:@"ogg"] ||
+           [lower isEqualToString:@"m4a"] || [lower isEqualToString:@"aac"] ||
+           [lower isEqualToString:@"mp3"] || [lower isEqualToString:@"caf"] ||
+           [lower isEqualToString:@"wav"];
+}
+
+static NSString *waimmortal_audioExtensionFromHeaderAtPath(NSString *path) {
+    if (!path.length) return nil;
+    NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:path];
+    if (!fh) return nil;
+    NSData *hdr = [fh readDataOfLength:12];
+    [fh closeFile];
+    if (hdr.length < 4) return nil;
+    const uint8_t *b = (const uint8_t *)hdr.bytes;
+    if (b[0] == 'O' && b[1] == 'g' && b[2] == 'g' && b[3] == 'S') return @"opus";
+    if (b[0] == 'I' && b[1] == 'D' && b[2] == '3') return @"mp3";
+    if (b[0] == 'c' && b[1] == 'a' && b[2] == 'f' && b[3] == 'f') return @"caf";
+    if (hdr.length >= 12 && b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p' &&
+        b[8] == 'M' && b[9] == '4' && b[10] == 'A' && b[11] == ' ') return @"m4a";
+    if (hdr.length >= 12 && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' &&
+        b[8] == 'W' && b[9] == 'A' && b[10] == 'V' && b[11] == 'E') return @"wav";
+    return nil;
+}
+
+static BOOL waimmortal_isAudioHeaderAtPath(NSString *path) {
+    return waimmortal_audioExtensionFromHeaderAtPath(path) != nil;
+}
+
+static void waimmortal_presentActivityControllerWithRetries(int remainingRetries, UIActivityViewController *avc, NSString *cleanupPath, UIViewController *preferredPresenter) {
+    UIViewController *host = (preferredPresenter && preferredPresenter.viewIfLoaded.window)
+        ? preferredPresenter
+        : waimmortal_getTopViewController();
+    while (host.presentedViewController && !host.presentedViewController.isBeingDismissed) {
+        host = host.presentedViewController;
+    }
+    if (!host || !host.viewIfLoaded.window) {
+        if (cleanupPath.length) {
+            [[NSFileManager defaultManager] removeItemAtPath:cleanupPath error:nil];
+        }
+        waimmortal_showToastKind(WAI_LOC(@"Couldn't export audio", @"Ses dışa aktarılamadı"), WAIToastKindError);
+        return;
+    }
+    if (host.isBeingDismissed || host.isBeingPresented || host.presentedViewController != nil) {
+        if (remainingRetries > 0) {
+            __weak UIViewController *weakPresenter = preferredPresenter;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                waimmortal_presentActivityControllerWithRetries(remainingRetries - 1, avc, cleanupPath, weakPresenter);
+            });
+            return;
+        }
+        if (cleanupPath.length) {
+            [[NSFileManager defaultManager] removeItemAtPath:cleanupPath error:nil];
+        }
+        waimmortal_showToastKind(WAI_LOC(@"Couldn't export audio", @"Ses dışa aktarılamadı"), WAIToastKindError);
+        return;
+    }
+    if (avc.popoverPresentationController) {
+        UIView *anchorView = host.viewIfLoaded ?: waimmortal_activeKeyWindow();
+        if (anchorView) {
+            avc.popoverPresentationController.sourceView = anchorView;
+            avc.popoverPresentationController.sourceRect = CGRectMake(MAX(0, anchorView.bounds.size.width - 44.0), 64.0, 24.0, 24.0);
+        }
+    }
+    [host presentViewController:avc animated:YES completion:nil];
+}
+
+static void waimmortal_shareAudioFile(NSString *path, NSString *filenamePrefix, UIViewController *presenter) {
+    if (!path.length) {
+        waimmortal_showToastKind(WAI_LOC(@"Couldn't export audio", @"Ses dışa aktarılamadı"), WAIToastKindError);
+        return;
+    }
+    NSString *pathCopy = [path copy];
+    NSString *prefixCopy = [filenamePrefix copy];
+    __weak UIViewController *weakPresenter = presenter;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *ext = pathCopy.pathExtension;
+        NSString *cleanExt = ext.length > 0 ? [ext lowercaseString] : (waimmortal_audioExtensionFromHeaderAtPath(pathCopy) ?: @"opus");
+        NSString *tmpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"%@_%@.%@", prefixCopy ?: @"Audio", [NSUUID UUID].UUIDString, cleanExt]];
+        if (![[NSFileManager defaultManager] copyItemAtPath:pathCopy toPath:tmpPath error:nil]) {
+            tmpPath = pathCopy;
+        }
+        NSString *cleanupPath = ![tmpPath isEqualToString:pathCopy] ? [tmpPath copy] : nil;
+        NSURL *shareURL = [NSURL fileURLWithPath:tmpPath];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIActivityViewController *avc = [[UIActivityViewController alloc] initWithActivityItems:@[shareURL] applicationActivities:nil];
+            if (cleanupPath.length) {
+                avc.completionWithItemsHandler = ^(UIActivityType activityType, BOOL completed, NSArray *returnedItems, NSError *activityError) {
+                    [[NSFileManager defaultManager] removeItemAtPath:cleanupPath error:nil];
+                };
+            }
+            waimmortal_presentActivityControllerWithRetries(4, avc, cleanupPath, weakPresenter);
+        });
+    });
+}
+
+static void waimmortal_saveSelectedStatus(id item, id displayed, UIViewController *presenter) {
     @try {
         NSString *path = waimmortal_selectedStatusPath(item) ?: waimmortal_selectedStatusPath(displayed);
-        if (path) waimmortal_saveMediaFileToPhotos(path);
-        else waimmortal_showToastKind(WAI_LOC(@"Status media isn't downloaded yet", @"Durum medyası henüz indirilmedi"), WAIToastKindError);
+        if (!path) {
+            waimmortal_showToastKind(WAI_LOC(@"Status media isn't downloaded yet", @"Durum medyası henüz indirilmedi"), WAIToastKindError);
+            return;
+        }
+        id msgA = waimmortal_unwrapMessageObject(item);
+        id msgB = waimmortal_unwrapMessageObject(displayed);
+        if (waimmortal_isAudioExtension(path.pathExtension) ||
+            waimmortal_isVoiceOrAudioMessage(msgA) ||
+            waimmortal_isVoiceOrAudioMessage(msgB) ||
+            waimmortal_isAudioHeaderAtPath(path)) {
+            waimmortal_shareAudioFile(path, @"Status_Audio", presenter);
+            return;
+        }
+        waimmortal_saveMediaFileToPhotos(path);
     } @catch (NSException *exception) {
         waimmortal_showToastKind(WAI_LOC(@"Couldn't save to Photos", @"Fotoğraflara kaydedilemedi"), WAIToastKindError);
     }
@@ -3135,7 +3447,7 @@ static void waimmortal_saveStatusFromSection(UIView *section) {
         }
         id selected = [viewer respondsToSelector:@selector(currentStatusItem)] ? [viewer currentStatusItem] : nil;
         id displayed = [viewer respondsToSelector:@selector(displayedStatus)] ? [viewer displayedStatus] : nil;
-        waimmortal_saveSelectedStatus(selected, displayed);
+        waimmortal_saveSelectedStatus(selected, displayed, (UIViewController *)viewer);
     } @catch (NSException *exception) {
         waimmortal_showToast(WAI_LOC(@"Couldn't save to Photos", @"Fotoğraflara kaydedilemedi"));
     }
@@ -3200,7 +3512,7 @@ static id waimmortal_makeWDSSaveActionGroup(UIView *section) {
             if ([actionSheet respondsToSelector:@selector(addButtonWithTitle:image:useBoldText:handler:)]) {
                 id selected = arg2 ?: ([self respondsToSelector:@selector(displayedStatus)] ? [self displayedStatus] : nil);
                 [actionSheet addButtonWithTitle:WAI_LOC(@"Save to Photos", @"Fotoğraflara Kaydet") image:nil useBoldText:NO handler:^(id action) {
-                    waimmortal_saveSelectedStatus(selected, nil);
+                    waimmortal_saveSelectedStatus(selected, nil, (UIViewController *)self);
                 }];
             }
         } @catch (NSException *e) {}
@@ -3450,15 +3762,6 @@ static UIImage *waimmortal_findLargestRenderedImage(UIView *view, int depth) {
     return best;
 }
 
-static BOOL waimmortal_isAudioExtension(NSString *ext) {
-    if (!ext.length) return NO;
-    NSString *lower = [ext lowercaseString];
-    return [lower isEqualToString:@"opus"] || [lower isEqualToString:@"ogg"] ||
-           [lower isEqualToString:@"m4a"] || [lower isEqualToString:@"aac"] ||
-           [lower isEqualToString:@"mp3"] || [lower isEqualToString:@"caf"] ||
-           [lower isEqualToString:@"wav"];
-}
-
 static void waimmortal_saveViewOnceFromController(UIViewController *vc, id rawMsg) {
     if (!vc) return;
     uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -3474,33 +3777,8 @@ static void waimmortal_saveViewOnceFromController(UIViewController *vc, id rawMs
         }
         if (path.length > 0) {
             NSString *ext = path.pathExtension;
-            if (waimmortal_isVoiceOrAudioMessage(msg) || waimmortal_isAudioExtension(ext)) {
-                NSString *cleanExt = ext.length > 0 ? [ext lowercaseString] : @"opus";
-                NSString *tmpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
-                    [NSString stringWithFormat:@"ViewOnce_Audio_%@.%@", [NSUUID UUID].UUIDString, cleanExt]];
-                if (![[NSFileManager defaultManager] copyItemAtPath:path toPath:tmpPath error:nil]) {
-                    tmpPath = path;
-                }
-                NSURL *shareURL = [NSURL fileURLWithPath:tmpPath];
-                UIActivityViewController *avc = [[UIActivityViewController alloc] initWithActivityItems:@[shareURL] applicationActivities:nil];
-                if (![tmpPath isEqualToString:path]) {
-                    NSString *cleanupPath = [tmpPath copy];
-                    avc.completionWithItemsHandler = ^(UIActivityType activityType, BOOL completed, NSArray *returnedItems, NSError *activityError) {
-                        [[NSFileManager defaultManager] removeItemAtPath:cleanupPath error:nil];
-                    };
-                }
-                UIViewController *presenter = vc;
-                while (presenter.presentedViewController && !presenter.presentedViewController.isBeingDismissed) {
-                    presenter = presenter.presentedViewController;
-                }
-                if (avc.popoverPresentationController) {
-                    UIView *anchorView = presenter.viewIfLoaded ?: waimmortal_activeKeyWindow();
-                    if (anchorView) {
-                        avc.popoverPresentationController.sourceView = anchorView;
-                        avc.popoverPresentationController.sourceRect = CGRectMake(MAX(0, anchorView.bounds.size.width - 44.0), 64.0, 24.0, 24.0);
-                    }
-                }
-                [presenter presentViewController:avc animated:YES completion:nil];
+            if (waimmortal_isVoiceOrAudioMessage(msg) || waimmortal_isAudioExtension(ext) || waimmortal_isAudioHeaderAtPath(path)) {
+                waimmortal_shareAudioFile(path, @"ViewOnce_Audio", vc);
                 return;
             }
             waimmortal_saveMediaFileToPhotos(path);
@@ -4799,20 +5077,19 @@ static void waimmortal_leaveLockedChat(UIViewController *vc) {
         return;
     }
     waimmortal_setChatNavBarDisabled(vc, NO);
-    if (vc.presentedViewController && !vc.presentedViewController.isBeingDismissed) {
-        [vc dismissViewControllerAnimated:NO completion:nil];
-    }
-    if (nav && idx != NSNotFound) {
+    if (canPop) {
+        if (vc.presentedViewController && !vc.presentedViewController.isBeingDismissed) {
+            [vc dismissViewControllerAnimated:NO completion:nil];
+        }
         UIViewController *navPresented = nav.presentedViewController;
         if (navPresented && !navPresented.isBeingDismissed) {
             [nav dismissViewControllerAnimated:NO completion:nil];
         }
-    }
-    if (canPop) {
         [nav popToViewController:stack[idx - 1] animated:YES];
         return;
     }
-    [vc dismissViewControllerAnimated:YES completion:nil];
+    // Dismiss via presentingViewController so vc and any presented child dismiss in one transition.
+    [vc.presentingViewController dismissViewControllerAnimated:YES completion:nil];
 }
 
 static void waimmortal_authenticateChat(UIViewController *vc) {
@@ -5099,6 +5376,51 @@ static BOOL waimmortal_isInsideCallBypassWindow(BOOL isVideo, BOOL isGroup, NSSt
     return active;
 }
 
+static void waimmortal_presentCallConfirmAlert(int remainingRetries, BOOL isVideo, BOOL isGroup, NSString *callIDCopy, NSString *targetKeyCopy, void (^proceedCopy)(void), void (^cancelCopy)(void)) {
+    if (!atomic_load(&gWAIAppIsActive) || gWAICallPrompt) {
+        if (cancelCopy) cancelCopy();
+        return;
+    }
+    UIViewController *top = waimmortal_getTopViewController();
+    if (!top || !top.viewIfLoaded.window) {
+        waimmortal_showToastKind(WAI_LOC(@"Couldn't show call confirmation. Try again.", @"Arama onayı gösterilemedi. Tekrar deneyin."), WAIToastKindError);
+        if (cancelCopy) cancelCopy();
+        return;
+    }
+    if (top.isBeingDismissed || top.isBeingPresented || top.presentedViewController != nil) {
+        if (remainingRetries > 0) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                waimmortal_presentCallConfirmAlert(remainingRetries - 1, isVideo, isGroup, callIDCopy, targetKeyCopy, proceedCopy, cancelCopy);
+            });
+            return;
+        }
+        waimmortal_showToastKind(WAI_LOC(@"Couldn't show call confirmation. Try again.", @"Arama onayı gösterilemedi. Tekrar deneyin."), WAIToastKindError);
+        if (cancelCopy) cancelCopy();
+        return;
+    }
+    NSString *title = isGroup
+        ? (isVideo ? WAI_LOC(@"Confirm Group Video Call", @"Grup Görüntülü Aramasını Onayla") : WAI_LOC(@"Confirm Group Voice Call", @"Grup Sesli Aramasını Onayla"))
+        : (isVideo ? WAI_LOC(@"Confirm Video Call", @"Görüntülü Aramayı Onayla") : WAI_LOC(@"Confirm Voice Call", @"Sesli Aramayı Onayla"));
+    NSString *msg = isGroup
+        ? (isVideo ? WAI_LOC(@"Are you sure you want to start a group video call?", @"Grup görüntülü araması başlatmak istediğinize emin misiniz?") : WAI_LOC(@"Are you sure you want to start a group voice call?", @"Grup sesli araması başlatmak istediğinize emin misiniz?"))
+        : (isVideo ? WAI_LOC(@"Are you sure you want to start a video call?", @"Görüntülü arama başlatmak istediğinize emin misiniz?") : WAI_LOC(@"Are you sure you want to start a voice call?", @"Sesli arama başlatmak istediğinize emin misiniz?"));
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Call", @"Ara") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        gWAICallPrompt = nil;
+        waimmortal_armCallBypassWindow(isVideo, isGroup, callIDCopy, targetKeyCopy);
+        tWAICallBypassDepth++;
+        @try { proceedCopy(); }
+        @finally { tWAICallBypassDepth--; }
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Cancel", @"İptal") style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
+        gWAICallPrompt = nil;
+        waimmortal_clearCallBypassWindow();
+        if (cancelCopy) cancelCopy();
+    }]];
+    gWAICallPrompt = alert;
+    [top presentViewController:alert animated:YES completion:nil];
+}
+
 static BOOL waimmortal_interceptOutgoingCall(BOOL isVideo, BOOL isGroup, NSString *callID, NSString *targetKey, void (^proceed)(void), void (^cancel)(void)) {
     if (![WAImmortalSettings sharedSettings].callConfirm) return NO;
     if (tWAICallBypassDepth > 0) return NO;
@@ -5109,34 +5431,9 @@ static BOOL waimmortal_interceptOutgoingCall(BOOL isVideo, BOOL isGroup, NSStrin
     NSString *callIDCopy = [callID copy];
     NSString *targetKeyCopy = [targetKey copy];
     void (^proceedCopy)(void) = [proceed copy];
+    void (^cancelCopy)(void) = [cancel copy];
     dispatch_async(dispatch_get_main_queue(), ^{
-        UIViewController *top = waimmortal_getTopViewController();
-        if (gWAICallPrompt || !top.viewIfLoaded.window ||
-            !atomic_load(&gWAIAppIsActive) || top.isBeingDismissed || top.isBeingPresented) {
-            if (cancel) cancel();
-            return;
-        }
-        NSString *title = isGroup
-            ? (isVideo ? WAI_LOC(@"Confirm Group Video Call", @"Grup Görüntülü Aramasını Onayla") : WAI_LOC(@"Confirm Group Voice Call", @"Grup Sesli Aramasını Onayla"))
-            : (isVideo ? WAI_LOC(@"Confirm Video Call", @"Görüntülü Aramayı Onayla") : WAI_LOC(@"Confirm Voice Call", @"Sesli Aramayı Onayla"));
-        NSString *msg = isGroup
-            ? (isVideo ? WAI_LOC(@"Are you sure you want to start a group video call?", @"Grup görüntülü araması başlatmak istediğinize emin misiniz?") : WAI_LOC(@"Are you sure you want to start a group voice call?", @"Grup sesli araması başlatmak istediğinize emin misiniz?"))
-            : (isVideo ? WAI_LOC(@"Are you sure you want to start a video call?", @"Görüntülü arama başlatmak istediğinize emin misiniz?") : WAI_LOC(@"Are you sure you want to start a voice call?", @"Sesli arama başlatmak istediğinize emin misiniz?"));
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Call", @"Ara") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-            gWAICallPrompt = nil;
-            waimmortal_armCallBypassWindow(isVideo, isGroup, callIDCopy, targetKeyCopy);
-            tWAICallBypassDepth++;
-            @try { proceedCopy(); }
-            @finally { tWAICallBypassDepth--; }
-        }]];
-        [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Cancel", @"İptal") style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
-            gWAICallPrompt = nil;
-            waimmortal_clearCallBypassWindow();
-            if (cancel) cancel();
-        }]];
-        gWAICallPrompt = alert;
-        [top presentViewController:alert animated:YES completion:nil];
+        waimmortal_presentCallConfirmAlert(4, isVideo, isGroup, callIDCopy, targetKeyCopy, proceedCopy, cancelCopy);
     });
     return YES;
 }
@@ -5270,6 +5567,7 @@ static IMP _orig_WAMessage_viewOnceCount_obj = NULL;
 static id _new_WAMessage_viewOnceCount_obj(id receiver, SEL _cmd) {
     id orig = _orig_WAMessage_viewOnceCount_obj ? ((id (*)(id, SEL))_orig_WAMessage_viewOnceCount_obj)(receiver, _cmd) : nil;
     if ([WAImmortalSettings sharedSettings].antiViewOnce &&
+        !waimmortal_isFromMeMessage(receiver) &&
         [orig respondsToSelector:@selector(integerValue)] &&
         [orig integerValue] > 0) {
         return @0;
@@ -5279,19 +5577,19 @@ static id _new_WAMessage_viewOnceCount_obj(id receiver, SEL _cmd) {
 
 static IMP _orig_WAMessage_viewOnceCount_i32 = NULL;
 static int _new_WAMessage_viewOnceCount_i32(id receiver, SEL _cmd) {
-    if ([WAImmortalSettings sharedSettings].antiViewOnce) return 0;
+    if ([WAImmortalSettings sharedSettings].antiViewOnce && !waimmortal_isFromMeMessage(receiver)) return 0;
     return _orig_WAMessage_viewOnceCount_i32 ? ((int (*)(id, SEL))_orig_WAMessage_viewOnceCount_i32)(receiver, _cmd) : 0;
 }
 
 static IMP _orig_WAMessage_viewOnceCount_i64 = NULL;
 static long long _new_WAMessage_viewOnceCount_i64(id receiver, SEL _cmd) {
-    if ([WAImmortalSettings sharedSettings].antiViewOnce) return 0;
+    if ([WAImmortalSettings sharedSettings].antiViewOnce && !waimmortal_isFromMeMessage(receiver)) return 0;
     return _orig_WAMessage_viewOnceCount_i64 ? ((long long (*)(id, SEL))_orig_WAMessage_viewOnceCount_i64)(receiver, _cmd) : 0;
 }
 
 static IMP _orig_WAMessage_setViewOnceCount_obj = NULL;
 static void _new_WAMessage_setViewOnceCount_obj(id receiver, SEL _cmd, id count) {
-    if ([WAImmortalSettings sharedSettings].antiViewOnce) return;
+    if ([WAImmortalSettings sharedSettings].antiViewOnce && !waimmortal_isFromMeMessage(receiver)) return;
     if (_orig_WAMessage_setViewOnceCount_obj) {
         ((void (*)(id, SEL, id))_orig_WAMessage_setViewOnceCount_obj)(receiver, _cmd, count);
     }
@@ -5299,7 +5597,7 @@ static void _new_WAMessage_setViewOnceCount_obj(id receiver, SEL _cmd, id count)
 
 static IMP _orig_WAMessage_setViewOnceCount_i32 = NULL;
 static void _new_WAMessage_setViewOnceCount_i32(id receiver, SEL _cmd, int count) {
-    if ([WAImmortalSettings sharedSettings].antiViewOnce) return;
+    if ([WAImmortalSettings sharedSettings].antiViewOnce && !waimmortal_isFromMeMessage(receiver)) return;
     if (_orig_WAMessage_setViewOnceCount_i32) {
         ((void (*)(id, SEL, int))_orig_WAMessage_setViewOnceCount_i32)(receiver, _cmd, count);
     }
@@ -5307,7 +5605,7 @@ static void _new_WAMessage_setViewOnceCount_i32(id receiver, SEL _cmd, int count
 
 static IMP _orig_WAMessage_setViewOnceCount_i64 = NULL;
 static void _new_WAMessage_setViewOnceCount_i64(id receiver, SEL _cmd, long long count) {
-    if ([WAImmortalSettings sharedSettings].antiViewOnce) return;
+    if ([WAImmortalSettings sharedSettings].antiViewOnce && !waimmortal_isFromMeMessage(receiver)) return;
     if (_orig_WAMessage_setViewOnceCount_i64) {
         ((void (*)(id, SEL, long long))_orig_WAMessage_setViewOnceCount_i64)(receiver, _cmd, count);
     }
@@ -5359,25 +5657,49 @@ static void waimmortal_installViewOnceCountHooks(void) {
     }
 }
 
+static NSArray<NSString *> *gWAIMissingHooks = nil;
+static NSUInteger gWAICheckedHooksCount = 0;
+
+NSArray<NSString *> *waimmortal_missingHooks(void) {
+    return gWAIMissingHooks ?: @[];
+}
+
+NSUInteger waimmortal_checkedHooksCount(void) {
+    return gWAICheckedHooksCount;
+}
+
 static void waimmortal_logMissingHooks(void) {
     static const struct {
         const char *cls;
         const char *sel;
         BOOL isClassMethod;
     } kChecks[] = {
+        {"WARootViewController", "isBuildExpired", NO},
+        {"WhatsAppAppDelegate", "setBuildExpiredByServer", NO},
+        {"WamEventDaily", "setIphone_jailbroken:", NO},
+        {"WAPBClientPayload_UserAgent", "osVersion", NO},
+        {"WAABProperties", "enable_calling_optic_camera_ios", NO},
+        {"WAGraphQLHTTPUserAgent", "facebookStyleUserAgentWithUnprocessedLanguageWithAbProperties:", YES},
         {"WASettingsViewController", "viewDidLoad", NO},
         {"WAChatListViewController", "shouldShowArchivedChatsRow", NO},
         {"WAChatViewController", "setChatSession:", NO},
+        {"UITabBarController", "wa_setViewControllers:selectedIndex:", NO},
         {"WAChatStorage", "revokeIncomingMessage:triggeredByMessageWithID:onDate:outOfOrder:revokedByAdminUserJID:deferAction:", NO},
         {"WAChatStorage", "deleteExpiredViewOnceContent:completion:", NO},
         {"WADecryptedMessagePayloadMessageProcessorRevoke", "shouldQuietlyIgnoreDisallowedRevokeMessageStanza:input:messageToRevoke:messageRevocationSignal:revokeTooOld:revokePayment:pollAddOptionRevoke:", NO},
         {"XMPPConnectionMain", "sendReadReceiptsForMessagesIfNeeded:", NO},
         {"XMPPConnectionMain", "sendReadReceiptsForMessagesIfNeeded:peripheralDeviceOrigin:", NO},
+        {"XMPPConnectionMain", "sendViewReceiptsForMessagesIfNeeded:isStatusReceipt:", NO},
+        {"XMPPConnectionMain", "sendPlayedReceiptsForMessages:", NO},
         {"XMPPPresenceControllerMain", "sendPresenceWithNickname:", NO},
+        {"XMPPPresenceControllerMain", "reallySendPresenceWithNickname:presence:", NO},
+        {"XMPPPresenceControllerMain", "reportChatState:forJID:needsChatStateUpdate:isMetaAIMentioned:mentionedAgentJID:", NO},
+        {"WAChatManager", "changeOutgoingChatState:forChatJID:needsChatStateUpdate:isMetaAIMentioned:mentionedAgentJID:", NO},
         {"WAMessageSender", "sendMessage:", NO},
         {"WAMessage", "isViewOnce", NO},
         {"WAMessage", "saveMediaToCameraRoll", NO},
         {"WAMessage", "isEligibleForPlayedReceipts", NO},
+        {"WAMessage", "needsSendPlayedReceipt", NO},
         {"WAViewOnceMessageViewController", "initWithMessage:dependencies:userContext:protectedViewController:", NO},
         {"WAMediaBrowserViewController", "updateOverflowMenuItemsForMedia:", NO},
         {"WABlockScreenshotViewProvider", "isProtected", NO},
@@ -5399,16 +5721,18 @@ static void waimmortal_logMissingHooks(void) {
         {"WAPictureContainerViewControllerV3", "installProfilePictureScreenshotProtectionIfNeeded", NO},
         {"_TtC21WAGroupAndContactInfo24CoverPhotoViewController", "isShareButtonVisible", NO},
     };
+    gWAICheckedHooksCount = sizeof(kChecks) / sizeof(kChecks[0]);
     NSMutableArray<NSString *> *missing = nil;
-    for (size_t i = 0; i < sizeof(kChecks) / sizeof(kChecks[0]); i++) {
+    for (size_t i = 0; i < gWAICheckedHooksCount; i++) {
         Class cls = objc_getClass(kChecks[i].cls);
         SEL sel = sel_registerName(kChecks[i].sel);
-        Method m = cls ? (kChecks[i].isClassMethod ? class_getClassMethod(cls, sel) : class_getInstanceMethod(cls, sel)) : NULL;
+        Method m = cls ? (kChecks[i].isClassMethod ? waimmortal_resolveClassMethod(cls, sel) : waimmortal_resolveInstanceMethod(cls, sel)) : NULL;
         if (!m) {
             if (!missing) missing = [NSMutableArray array];
             [missing addObject:[NSString stringWithFormat:@"%s.%s%s", kChecks[i].cls, kChecks[i].isClassMethod ? "+" : "-", kChecks[i].sel]];
         }
     }
+    gWAIMissingHooks = missing ? [missing copy] : @[];
     if (missing.count > 0) {
         NSLog(@"[WAImmortal] Missing hooks (%lu): %@", (unsigned long)missing.count, [missing componentsJoinedByString:@", "]);
     }
@@ -5434,13 +5758,13 @@ static BOOL waimmortal_anyOtherSceneActive(UIScene *excludedScene) {
         NSLog(@"[WAImmortal] Initializing v%s suite with dual-layer spoofing...", WAIMMORTAL_VERSION);
 
         waimmortal_prepareCoreRuntime("WAImmortal");
+        waimmortal_logMissingHooks();
         waimmortal_initCoreHooks();
         %init;
         waimmortal_installCoreRuntimeHooks("WAImmortal");
         waimmortal_installViewOnceCountHooks();
         waimmortal_installProfilePhotoABHooks();
         waimmortal_preloadRevokedStoreAsync();
-        waimmortal_logMissingHooks();
 
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
         NSOperationQueue *mainQueue = [NSOperationQueue mainQueue];
@@ -5462,6 +5786,17 @@ static BOOL waimmortal_anyOtherSceneActive(UIScene *excludedScene) {
             if (all || [changedKey isEqualToString:@"hideMetaAIButton"]) {
                 waimmortal_updateMetaAIVisibility();
             }
+            if (all || [changedKey isEqualToString:@"hideOSUpdateBanner"]) {
+                if ([WAImmortalSettings sharedSettings].hideOSUpdateBanner) {
+                    for (UIViewController *vc in waimmortal_trackedChatListVCs().allObjects) {
+                        if (vc.viewIfLoaded) {
+                            waimmortal_scanAndHideOSUpdateBanner(vc.viewIfLoaded, 0);
+                        }
+                    }
+                } else {
+                    waimmortal_restoreAllCollapsedBannerViews();
+                }
+            }
             if ((all || [changedKey isEqualToString:@"manualBlueTicks"]) &&
                 ![WAImmortalSettings sharedSettings].manualBlueTicks) {
                 waimmortal_flushAllPendingReceipts();
@@ -5481,6 +5816,9 @@ static BOOL waimmortal_anyOtherSceneActive(UIScene *excludedScene) {
             atomic_store(&gWAIAppIsActive, YES);
             gWAICachedBiometryName = nil;
             waimmortal_chatLockDidBecomeActive(nil);
+        }];
+        [nc addObserverForName:UIApplicationProtectedDataDidBecomeAvailable object:nil queue:mainQueue usingBlock:^(NSNotification * _Nonnull note) {
+            waimmortal_flushRevokedStoreIfNeeded();
         }];
         [nc addObserverForName:UISceneWillDeactivateNotification object:nil queue:mainQueue usingBlock:^(NSNotification *note) {
             if (!waimmortal_anyOtherSceneActive(note.object)) atomic_store(&gWAIAppIsActive, NO);

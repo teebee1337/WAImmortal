@@ -21,6 +21,7 @@
 #include <errno.h>
 #include <time.h>
 
+#define WAIMMORTAL_LITE 1
 static NSInteger waimmortal_configuredProfile(void) { return 0; }
 #import "../WAImmortal/WAVersionRuntime.h"
 
@@ -109,18 +110,21 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
         return;
     }
     if ([v isKindOfClass:[UITableViewCell class]]) {
-        if (!v.hidden &&
-            waimmortal_isBannerLikeClass([v class]) &&
-            waimmortal_bannerViewContainsOSUpdateWarning(v, 0)) {
-            waimmortal_collapseBannerView(v);
+        if (waimmortal_isBannerLikeClass([v class])) {
+            if (waimmortal_bannerViewContainsOSUpdateWarning(v, 0)) {
+                waimmortal_collapseBannerView(v);
+            } else {
+                waimmortal_restoreCollapsedBannerViewIfNeeded(v);
+            }
         }
         return;
     }
     if (waimmortal_isBannerLikeClass([v class])) {
-        if (!v.hidden && waimmortal_bannerViewContainsOSUpdateWarning(v, 0)) {
+        if (waimmortal_bannerViewContainsOSUpdateWarning(v, 0)) {
             waimmortal_collapseBannerView(v);
             return;
         }
+        waimmortal_restoreCollapsedBannerViewIfNeeded(v);
     }
     for (UIView *sub in v.subviews) {
         waimmortal_scanAndHideOSUpdateBanner(sub, depth + 1);
@@ -133,8 +137,10 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
     %orig;
     if (!self.window) return;
     if (waimmortal_isBannerLikeClass([self class])) {
-        if (!self.hidden && waimmortal_bannerViewContainsOSUpdateWarning(self, 0)) {
+        if (waimmortal_bannerViewContainsOSUpdateWarning(self, 0)) {
             waimmortal_collapseBannerView(self);
+        } else {
+            waimmortal_restoreCollapsedBannerViewIfNeeded(self);
         }
     }
 }
@@ -150,8 +156,23 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
     dispatch_once(&onceToken, ^{ chatListClass = NSClassFromString(@"WAChatListViewController"); });
     if (chatListClass && [self class] == chatListClass) {
         static uint64_t lastChatListScanNs = 0;
+        static BOOL trailingChatListScanPending = NO;
         uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        if (lastChatListScanNs != 0 && nowNs - lastChatListScanNs < 500000000ULL) return;
+        if (lastChatListScanNs != 0 && nowNs - lastChatListScanNs < 500000000ULL) {
+            if (!trailingChatListScanPending) {
+                trailingChatListScanPending = YES;
+                __weak UIViewController *weakSelf = self;
+                int64_t delayNs = (int64_t)(500000000ULL - (nowNs - lastChatListScanNs));
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delayNs), dispatch_get_main_queue(), ^{
+                    trailingChatListScanPending = NO;
+                    UIViewController *vc = weakSelf;
+                    if (!vc || !vc.viewIfLoaded.window) return;
+                    lastChatListScanNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+                    waimmortal_scanAndHideOSUpdateBanner(vc.view, 0);
+                });
+            }
+            return;
+        }
         lastChatListScanNs = nowNs;
         waimmortal_scanAndHideOSUpdateBanner(self.view, 0);
     }

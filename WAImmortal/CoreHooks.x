@@ -20,6 +20,7 @@ extern NSData *waimmortal_coreRewriteSystemVersionData(NSData *data, id pathOrUR
 
 @interface WhatsAppAppDelegate : NSObject
 - (bool)isBuildExpired;
+- (void)setBuildExpiredByServer;
 @end
 
 @interface WARootViewControllerInitializationManager : NSObject
@@ -29,6 +30,7 @@ extern NSData *waimmortal_coreRewriteSystemVersionData(NSData *data, id pathOrUR
 
 @interface WamEventDaily : NSObject
 - (double)iphone_jailbroken;
+- (void)setIphone_jailbroken:(double)jb;
 - (NSString *)os_build_number;
 - (void)setOs_build_number:(NSString *)build;
 @end
@@ -216,9 +218,10 @@ extern NSData *waimmortal_coreRewriteSystemVersionData(NSData *data, id pathOrUR
 - (void)layoutSubviews {
     %orig;
     if (waimmortal_shouldHideOSUpdateBanner() &&
-        !self.hidden &&
         waimmortal_bannerViewContainsOSUpdateWarning(self, 0)) {
         waimmortal_collapseBannerView(self);
+    } else {
+        waimmortal_restoreCollapsedBannerViewIfNeeded(self);
     }
 }
 
@@ -239,6 +242,10 @@ extern NSData *waimmortal_coreRewriteSystemVersionData(NSData *data, id pathOrUR
     return NO;
 }
 
+- (void)setBuildExpiredByServer {
+    return;
+}
+
 %end
 
 %hook WARootViewControllerInitializationManager
@@ -257,6 +264,10 @@ extern NSData *waimmortal_coreRewriteSystemVersionData(NSData *data, id pathOrUR
 
 - (double)iphone_jailbroken {
     return 0;
+}
+
+- (void)setIphone_jailbroken:(double)jb {
+    %orig(0);
 }
 
 - (NSString *)os_build_number {

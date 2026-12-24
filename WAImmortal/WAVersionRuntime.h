@@ -33,6 +33,32 @@ static NSString *waimmortal_readSystemString(const char *key) {
     return [NSString stringWithUTF8String:buf];
 }
 
+static BOOL waimmortal_loadCustomSpoofOverride(NSString *realVersion, NSString * __autoreleasing *outVersion, NSString * __autoreleasing *outBuild) {
+    // 1. Optional file override in app Documents/WAImmortal.spoof ("<version> <build>"), works in both Full and Lite.
+    NSString *fileVer = nil, *fileBuild = nil;
+    if (waimmortal_readFileSpoofOverride(&fileVer, &fileBuild) &&
+        waimmortal_isUsableSpoofOverride(fileVer, fileBuild, realVersion)) {
+        if (outVersion) *outVersion = fileVer;
+        if (outBuild) *outBuild = fileBuild;
+        return YES;
+    }
+#ifndef WAIMMORTAL_LITE
+    // 2. Optional Settings override from WAImmortal's dedicated preferences suite (Full only).
+    NSUserDefaults *suite = [[NSUserDefaults alloc] initWithSuiteName:@"com.turkbro.waimmortal"];
+    if (suite && suite != [NSUserDefaults standardUserDefaults]) {
+        NSString *v = [suite stringForKey:@"customSpoofVersion"];
+        NSString *b = [suite stringForKey:@"customSpoofBuild"];
+        if (waimmortal_isUsableSpoofOverride(v, b, realVersion)) {
+            NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+            if (outVersion) *outVersion = [v stringByTrimmingCharactersInSet:ws];
+            if (outBuild) *outBuild = [b stringByTrimmingCharactersInSet:ws];
+            return YES;
+        }
+    }
+#endif
+    return NO;
+}
+
 static void waimmortal_initSpoofConfig(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -46,9 +72,16 @@ static void waimmortal_initSpoofConfig(void) {
         gNetworkOSVersion = gRealVersionStr;
         gNetworkOSBuild = gRealBuildStr;
         if (!gDeviceMachine.length || !gRealBuildStr.length || !gRealVersionStr.length ||
-            gRealMajor <= 0 || gRealMajor > 27) return;
+            gRealMajor <= 0 || gRealMajor > 99) return;
         NSString *version = nil, *build = nil;
-        waimmortal_selectSpoofTarget(gDeviceMachine, gRealMajor, waimmortal_configuredProfile(), &version, &build);
+        NSString *customVer = nil, *customBuild = nil;
+        if (waimmortal_loadCustomSpoofOverride(gRealVersionStr, &customVer, &customBuild) &&
+            [customBuild lengthOfBytesUsingEncoding:NSUTF8StringEncoding] < sizeof(gNetworkOSBuildCStr)) {
+            version = customVer;
+            build = customBuild;
+        } else {
+            waimmortal_selectSpoofTarget(gDeviceMachine, gRealMajor, waimmortal_configuredProfile(), &version, &build);
+        }
         if (!version.length || !build.length || [version compare:gRealVersionStr options:NSNumericSearch] == NSOrderedAscending ||
             [build lengthOfBytesUsingEncoding:NSUTF8StringEncoding] >= sizeof(gNetworkOSBuildCStr)) return;
         gNetworkOSVersion = version;
@@ -797,14 +830,9 @@ static CFReadStreamRef _new_CFReadStreamCreateWithFile(CFAllocatorRef alloc, CFU
     return (_orig_CFReadStreamCreateWithFile ?: CFReadStreamCreateWithFile)(alloc, url);
 }
 
-static NSDate * (*_orig_WADeprecatedPlatformCutOffDate)(void);
-static NSDate * (*_orig_WAAppExpirationDate)(void);
-static BOOL (*_orig_WAIsAfterDeprecatedPlatformCutoffDate)(void);
 static NSString * (*_orig_WASystemVersion)(void);
 static NSString * (*_orig_WASystemVersionFromOSVersion)(NSOperatingSystemVersion);
 static NSString * (*_orig_WABuildHTTPUserAgentString)(void);
-static BOOL (*_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded)(id);
-static BOOL (*_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion)(id, void (^)(void), id);
 
 static NSDate *_new_FarFutureDate(void) {
     return [NSDate distantFuture];
@@ -973,13 +1001,13 @@ static void waimmortal_installCoreRuntimeHooks(const char *logTag) {
         {"WAGetIsDeviceJailbroken", (void *)&_new_ReturnNO, NULL},
         {"WADeferredCheckMethodExistsInClassFastCheck", (void *)&_new_ReturnNO, NULL},
         {"METADeviceAppearsJailbroken", (void *)&_new_ReturnNO, NULL},
-        {"WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, inlineHook ? NULL : (void **)&_orig_WADeprecatedPlatformCutOffDate},
-        {"WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, inlineHook ? NULL : (void **)&_orig_WAIsAfterDeprecatedPlatformCutoffDate},
+        {"WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, NULL},
+        {"WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, NULL},
         {"WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL},
         {"WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL},
-        {"WAAppExpirationDate", (void *)&_new_FarFutureDate, inlineHook ? NULL : (void **)&_orig_WAAppExpirationDate},
-        {"WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, inlineHook ? NULL : (void **)&_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded},
-        {"WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, inlineHook ? NULL : (void **)&_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion}
+        {"WAAppExpirationDate", (void *)&_new_FarFutureDate, NULL},
+        {"WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, NULL},
+        {"WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, NULL}
     };
     waimmortal_rebind_symbols(rebindings, sizeof(rebindings) / sizeof(rebindings[0]));
 
@@ -1003,13 +1031,13 @@ static void waimmortal_installCoreRuntimeHooks(const char *logTag) {
         waimmortal_safelyHookSymbol("WAGetIsDeviceJailbroken", (void *)&_new_ReturnNO, NULL, inlineHook, logTag);
         waimmortal_safelyHookSymbol("WADeferredCheckMethodExistsInClassFastCheck", (void *)&_new_ReturnNO, NULL, inlineHook, logTag);
         waimmortal_safelyHookSymbol("METADeviceAppearsJailbroken", (void *)&_new_ReturnNO, NULL, inlineHook, logTag);
-        waimmortal_safelyHookSymbol("WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, (void **)&_orig_WADeprecatedPlatformCutOffDate, inlineHook, logTag);
-        waimmortal_safelyHookSymbol("WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, (void **)&_orig_WAIsAfterDeprecatedPlatformCutoffDate, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, NULL, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, NULL, inlineHook, logTag);
         waimmortal_safelyHookSymbol("WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL, inlineHook, logTag);
         waimmortal_safelyHookSymbol("WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL, inlineHook, logTag);
-        waimmortal_safelyHookSymbol("WAAppExpirationDate", (void *)&_new_FarFutureDate, (void **)&_orig_WAAppExpirationDate, inlineHook, logTag);
-        waimmortal_safelyHookSymbol("WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, (void **)&_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded, inlineHook, logTag);
-        waimmortal_safelyHookSymbol("WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, (void **)&_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("WAAppExpirationDate", (void *)&_new_FarFutureDate, NULL, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, NULL, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, NULL, inlineHook, logTag);
     }
 
     NSLog(@"[%s] Active spoof: network=%@ (%@), runtime=%@ (%@)", logTag, gNetworkOSVersion, gNetworkOSBuild, gRealVersionStr, gDeviceMachine);

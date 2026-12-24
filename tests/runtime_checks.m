@@ -13,6 +13,66 @@
 #include <unistd.h>
 #import "../WAImmortal/WAImmortalShared.h"
 
+@interface WAPBClientPayload_UserAgent : NSObject
+@property (nonatomic, copy) NSString *osVersion;
+@property (nonatomic, copy) NSString *osBuildNumber;
+@end
+@implementation WAPBClientPayload_UserAgent {
+    NSString *_dynOsVersion;
+    NSString *_dynOsBuildNumber;
+}
+@dynamic osVersion, osBuildNumber;
+static id watest_ua_getOsVersion(id self, SEL _cmd) { return ((WAPBClientPayload_UserAgent *)self)->_dynOsVersion; }
+static void watest_ua_setOsVersion(id self, SEL _cmd, id v) { ((WAPBClientPayload_UserAgent *)self)->_dynOsVersion = [v copy]; }
+static id watest_ua_getOsBuildNumber(id self, SEL _cmd) { return ((WAPBClientPayload_UserAgent *)self)->_dynOsBuildNumber; }
+static void watest_ua_setOsBuildNumber(id self, SEL _cmd, id v) { ((WAPBClientPayload_UserAgent *)self)->_dynOsBuildNumber = [v copy]; }
++ (BOOL)resolveInstanceMethod:(SEL)sel {
+    if (sel == @selector(osVersion)) {
+        return class_addMethod(self, sel, (IMP)watest_ua_getOsVersion, "@@:");
+    }
+    if (sel == @selector(setOsVersion:)) {
+        return class_addMethod(self, sel, (IMP)watest_ua_setOsVersion, "v@:@");
+    }
+    if (sel == @selector(osBuildNumber)) {
+        return class_addMethod(self, sel, (IMP)watest_ua_getOsBuildNumber, "@@:");
+    }
+    if (sel == @selector(setOsBuildNumber:)) {
+        return class_addMethod(self, sel, (IMP)watest_ua_setOsBuildNumber, "v@:@");
+    }
+    return [super resolveInstanceMethod:sel];
+}
+@end
+
+@interface WhatsAppAppDelegate : NSObject
+@property BOOL expiredByServer;
+- (bool)isBuildExpired;
+- (void)setBuildExpiredByServer;
+@end
+@implementation WhatsAppAppDelegate
+- (bool)isBuildExpired { return self.expiredByServer; }
+- (void)setBuildExpiredByServer { self.expiredByServer = YES; }
+@end
+
+@interface WamEventDaily : NSObject
+@property double rawJailbroken;
+@property (copy) NSString *rawBuild;
+- (double)iphone_jailbroken;
+- (void)setIphone_jailbroken:(double)jb;
+- (NSString *)os_build_number;
+- (void)setOs_build_number:(NSString *)build;
+@end
+@implementation WamEventDaily
+- (double)iphone_jailbroken { return self.rawJailbroken; }
+- (void)setIphone_jailbroken:(double)jb { self.rawJailbroken = jb; }
+- (NSString *)os_build_number { return self.rawBuild; }
+- (void)setOs_build_number:(NSString *)build { self.rawBuild = build; }
+@end
+
+@interface WDSBanner : UIView
+@end
+@implementation WDSBanner
+@end
+
 @interface WATestCameraBase : NSObject
 - (BOOL)enable_calling_optic_camera_ios;
 @end
@@ -219,16 +279,35 @@
 }
 @end
 
+@interface WATestModalPresenter : UIViewController
+@property NSUInteger dismissCalls;
+@end
+@implementation WATestModalPresenter
+- (void)dismissViewControllerAnimated:(BOOL)flag completion:(void (^)(void))completion {
+    self.dismissCalls++;
+    if (completion) completion();
+}
+@end
+
 @interface WAChatViewController : UIViewController
 @property (strong) id chatSession;
 @property (strong) UIView *mockAccessory;
 @property BOOL mockMovingFromParent;
+@property (weak) UIViewController *mockPresentingVC;
+@property (strong) UIViewController *mockPresentedVC;
+@property NSUInteger dismissCalls;
 @end
 @implementation WAChatViewController
 - (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; }
 - (void)viewDidDisappear:(BOOL)animated { [super viewDidDisappear:animated]; }
 - (BOOL)isMovingFromParentViewController { return self.mockMovingFromParent || [super isMovingFromParentViewController]; }
 - (UIView *)inputAccessoryView { return self.mockAccessory; }
+- (UIViewController *)presentingViewController { return self.mockPresentingVC ?: [super presentingViewController]; }
+- (UIViewController *)presentedViewController { return self.mockPresentedVC ?: [super presentedViewController]; }
+- (void)dismissViewControllerAnimated:(BOOL)flag completion:(void (^)(void))completion {
+    self.dismissCalls++;
+    if (completion) completion();
+}
 @end
 
 @interface WACallManager : NSObject
@@ -309,8 +388,13 @@
 @property (strong) id userContext;
 @property BOOL loggedIn;
 @property (strong) NSArray<NSManagedObjectID *> *submitted;
+@property (strong) NSArray *sentViewReceipts;
+@property NSUInteger sentPlayedCount;
 - (void)sendReadReceiptsForMessagesIfNeeded:(NSArray *)messages;
 - (void)sendReadReceiptsForMessagesIfNeeded:(NSArray *)messages peripheralDeviceOrigin:(id)origin;
+- (void)sendViewReceiptsForMessagesIfNeeded:(NSArray *)messages;
+- (void)sendViewReceiptsForMessagesIfNeeded:(NSArray *)messages isStatusReceipt:(BOOL)isStatus;
+- (void)sendPlayedReceiptsForMessages:(NSArray *)messages;
 @end
 @implementation XMPPConnectionMain
 - (BOOL)isUserLoggedInWithLogName:(NSString *)name { return self.loggedIn; }
@@ -319,6 +403,40 @@
 }
 - (void)sendReadReceiptsForMessagesIfNeeded:(NSArray *)messages peripheralDeviceOrigin:(id)origin {
     if (self.loggedIn) self.submitted = [(self.submitted ?: @[]) arrayByAddingObjectsFromArray:[messages valueForKey:@"objectID"]];
+}
+- (void)sendViewReceiptsForMessagesIfNeeded:(NSArray *)messages {
+    self.sentViewReceipts = [(self.sentViewReceipts ?: @[]) arrayByAddingObjectsFromArray:messages];
+}
+- (void)sendViewReceiptsForMessagesIfNeeded:(NSArray *)messages isStatusReceipt:(BOOL)isStatus {
+    self.sentViewReceipts = [(self.sentViewReceipts ?: @[]) arrayByAddingObjectsFromArray:messages];
+}
+- (void)sendPlayedReceiptsForMessages:(NSArray *)messages {
+    self.sentPlayedCount += messages.count;
+}
+@end
+
+@interface XMPPPresenceControllerMain : NSObject
+@property NSUInteger presenceCalls;
+@property NSUInteger chatStateCalls;
+- (void)sendPresence;
+- (void)sendPresenceWithNickname:(id)nick;
+- (void)reallySendPresenceWithNickname:(id)nick presence:(unsigned long long)presence;
+- (void)reportChatState:(unsigned long long)state forJID:(id)jid needsChatStateUpdate:(BOOL)upd isMetaAIMentioned:(BOOL)ai mentionedAgentJID:(id)agent;
+@end
+@implementation XMPPPresenceControllerMain
+- (void)sendPresence { self.presenceCalls++; }
+- (void)sendPresenceWithNickname:(id)nick { self.presenceCalls++; }
+- (void)reallySendPresenceWithNickname:(id)nick presence:(unsigned long long)presence { self.presenceCalls++; }
+- (void)reportChatState:(unsigned long long)state forJID:(id)jid needsChatStateUpdate:(BOOL)upd isMetaAIMentioned:(BOOL)ai mentionedAgentJID:(id)agent { self.chatStateCalls++; }
+@end
+
+@interface WAChatManager : NSObject
+@property NSUInteger chatStateCalls;
+- (void)changeOutgoingChatState:(unsigned long long)state forChatJID:(id)jid needsChatStateUpdate:(BOOL)upd isMetaAIMentioned:(BOOL)ai mentionedAgentJID:(id)agent;
+@end
+@implementation WAChatManager
+- (void)changeOutgoingChatState:(unsigned long long)state forChatJID:(id)jid needsChatStateUpdate:(BOOL)upd isMetaAIMentioned:(BOOL)ai mentionedAgentJID:(id)agent {
+    self.chatStateCalls++;
 }
 @end
 
@@ -356,6 +474,8 @@
 - (BOOL)canSaveMedia;
 - (BOOL)canForwardMedia;
 - (id)saveableMediaItem;
+- (BOOL)isEligibleForPlayedReceipts;
+- (BOOL)needsSendPlayedReceipt;
 @end
 @implementation WAMessage
 - (BOOL)isViewOnce { return self.realViewOnce; }
@@ -371,6 +491,8 @@
 - (BOOL)canSaveMedia { return NO; }
 - (BOOL)canForwardMedia { return NO; }
 - (id)saveableMediaItem { return [self isViewOnce] ? nil : self.mediaItem; }
+- (BOOL)isEligibleForPlayedReceipts { return YES; }
+- (BOOL)needsSendPlayedReceipt { return YES; }
 @end
 
 @interface WABlockScreenshotViewProvider : NSObject
@@ -650,6 +772,15 @@
 
 static void settleMainQueue(void) {
     [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.08]];
+}
+
+static BOOL waitForCondition(NSTimeInterval timeoutSeconds, BOOL (^condition)(void)) {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeoutSeconds];
+    while (YES) {
+        if (condition()) return YES;
+        if ([deadline timeIntervalSinceNow] <= 0) return condition();
+        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
 }
 
 static int checkStatusDownloader(id settings) {
@@ -974,6 +1105,23 @@ static int checkChatLock(id settings) {
     [detachNav setViewControllers:@[rootChatList] animated:NO];
     CHECK(orphanedLockedChat.navigationController == nil && !detachNav.navigationBar.userInteractionEnabled);
     pendingUnlock = nil;
+
+    // Modal locked chat with a presented child must dismiss once via presentingViewController (no double-dismiss).
+    {
+        WATestModalPresenter *modalHost = [WATestModalPresenter new];
+        WAChatViewController *modalChat = [WAChatViewController new];
+        modalChat.chatSession = [NSObject new];
+        modalChat.mockPresentingVC = modalHost;
+        modalChat.mockPresentedVC = [UIViewController new];
+        [modalChat loadViewIfNeeded];
+        [modalChat viewWillAppear:NO];
+        settleMainQueue();
+        CHECK(pendingUnlock != nil);
+        pendingUnlock(NO, [NSError errorWithDomain:LAErrorDomain code:LAErrorUserCancel userInfo:nil]);
+        pendingUnlock = nil;
+        settleMainQueue();
+        CHECK(modalHost.dismissCalls == 1 && modalChat.dismissCalls == 0);
+    }
     deferUnlock = NO;
 
     // Turning off Chat Lock must still work if the device passcode was later removed,
@@ -1074,9 +1222,8 @@ static int checkCallConfirm(id settings) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         [manager attemptOutgoingVoiceCallWithParams:params completion:completion];
     });
-    usleep(50000);
-    settleMainQueue();
-    CHECK(manager.starts == 2 && completions == 4 && presenter.prompt == nil);
+    CHECK(waitForCondition(1.0, ^BOOL{ return manager.starts == 2 && completions == 4; }));
+    CHECK(presenter.prompt == nil);
 
     WATestCallParams *voiceParams = [WATestCallParams new];
     voiceParams.video = NO;
@@ -1092,13 +1239,17 @@ static int checkCallConfirm(id settings) {
     CHECK(manager.starts == 2 && completions == 5 && !result);
     presenter.prompt = nil;
 
-    // A dismissing modal must be skipped by waimmortal_getTopViewController so Call Guard still prompts on the parent.
+    // Keep the fixture application active across the retry timer without prematurely restoring on first lookup.
+    application.restoreApplication = nil;
+    // A dismissing modal must cause Call Guard to wait and retry until dismissal finishes, rather than dropping the alert.
     presenter.mockDismissingPresented = [WATestDismissingVC new];
     method_setImplementation(sharedApplication, fixtureApplication);
     [manager attemptOutgoingVoiceCallWithParams:voiceParams completion:completion];
     settleMainQueue();
-    method_setImplementation(sharedApplication, originalApplication);
+    CHECK(presenter.prompt == nil && completions == 5);
     presenter.mockDismissingPresented = nil;
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
+    method_setImplementation(sharedApplication, originalApplication);
     CHECK([presenter.prompt.title isEqualToString:@"Confirm Voice Call"]);
     UIAlertAction *cancelDismissVoice = presenter.prompt.actions.lastObject;
     void (^cancelDismissVoiceAction)(UIAlertAction *) = [cancelDismissVoice valueForKey:@"handler"];
@@ -1106,6 +1257,7 @@ static int checkCallConfirm(id settings) {
     cancelDismissVoiceAction(cancelDismissVoice);
     CHECK(manager.starts == 2 && completions == 6 && !result);
     presenter.prompt = nil;
+    application.restoreApplication = ^{ method_setImplementation(sharedApplication, originalApplication); };
 
     // Confirming Group A must NOT bypass Group B of the same call type.
     WATestCallParams *groupAParams = [WATestCallParams new];
@@ -1293,14 +1445,13 @@ static int checkAntiRevoke(id settings) {
     CHECK(lateBadge && !lateBadge.hidden);
 
     // Flush revoked store via background notification and confirm it is excluded from backups.
-    [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationDidEnterBackgroundNotification object:nil];
-    usleep(150000);
-    settleMainQueue();
     NSString *revokedPath = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"WAImmortal/revoked_messages.plist"];
-    if ([[NSFileManager defaultManager] fileExistsAtPath:revokedPath]) {
-        NSNumber *excluded = nil;
-        CHECK([[NSURL fileURLWithPath:revokedPath] getResourceValue:&excluded forKey:NSURLIsExcludedFromBackupKey error:nil] && excluded.boolValue);
-    }
+    [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationDidEnterBackgroundNotification object:nil];
+    CHECK(waitForCondition(2.0, ^BOOL{
+        return [[NSFileManager defaultManager] fileExistsAtPath:revokedPath];
+    }));
+    NSNumber *excluded = nil;
+    CHECK([[NSURL fileURLWithPath:revokedPath] getResourceValue:&excluded forKey:NSURLIsExcludedFromBackupKey error:nil] && excluded.boolValue);
     [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationDidBecomeActiveNotification object:nil];
 
     puts("PASS Anti-Revoke preserves original text, draws non-mutating Deleted badge and excludes store from backups");
@@ -1396,6 +1547,37 @@ static int checkManualReceipts(id settings) {
     CHECK([coordConn.submitted isEqualToArray:@[transientMsgID]]);
     [settings setValue:@NO forKey:@"manualBlueTicks"];
 
+    // Turning Manual Blue Ticks off with no sibling MOC must create a private-queue context from the coordinator.
+    NSPersistentStoreCoordinator *toggleStore = [[NSPersistentStoreCoordinator alloc] initWithManagedObjectModel:model];
+    CHECK([toggleStore addPersistentStoreWithType:NSInMemoryStoreType configuration:nil URL:nil options:nil error:nil]);
+    XMPPConnectionMain *toggleConn = [XMPPConnectionMain new];
+    toggleConn.loggedIn = YES;
+    [settings setValue:@YES forKey:@"manualBlueTicks"];
+    __block NSManagedObjectID *toggleMsgID = nil;
+    __weak NSManagedObjectContext *weakToggleCtx = nil;
+    @autoreleasepool {
+        NSManagedObjectContext *toggleCtx = [[NSManagedObjectContext alloc] initWithConcurrencyType:NSPrivateQueueConcurrencyType];
+        toggleCtx.persistentStoreCoordinator = toggleStore;
+        weakToggleCtx = toggleCtx;
+        __block WATestReceiptMessage *incoming = nil;
+        __block BOOL saved = NO;
+        [toggleCtx performBlockAndWait:^{
+            incoming = [[WATestReceiptMessage alloc] initWithEntity:entity insertIntoManagedObjectContext:toggleCtx];
+            incoming.chatJID = @"toggle-off-chat";
+            saved = [toggleCtx save:nil];
+            toggleMsgID = incoming.objectID;
+        }];
+        CHECK(saved && toggleMsgID && !toggleMsgID.isTemporaryID);
+        [toggleConn sendReadReceiptsForMessagesIfNeeded:@[incoming]];
+        incoming = nil;
+    }
+    settleMainQueue();
+    CHECK(weakToggleCtx == nil && !toggleConn.submitted.count);
+    [settings setValue:@NO forKey:@"manualBlueTicks"];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil userInfo:@{@"key": @"manualBlueTicks"}];
+    settleMainQueue();
+    CHECK([toggleConn.submitted isEqualToArray:@[toggleMsgID]]);
+
     // Legacy confinement-queue contexts must not crash when flushing receipts.
     [settings setValue:@YES forKey:@"manualBlueTicks"];
 #pragma clang diagnostic push
@@ -1451,6 +1633,16 @@ static int checkManualReceipts(id settings) {
 @end
 @implementation WATestCallInfoViewController
 @end
+@interface UITabBarController (WATestCategory)
+- (void)wa_setViewControllers:(NSArray *)viewControllers selectedIndex:(NSUInteger)selectedIndex;
+@end
+@implementation UITabBarController (WATestCategory)
+- (void)wa_setViewControllers:(NSArray *)viewControllers selectedIndex:(NSUInteger)selectedIndex {
+    [self setViewControllers:viewControllers animated:NO];
+    self.selectedIndex = selectedIndex;
+}
+@end
+
 @interface WATabBarController : UITabBarController
 @end
 @implementation WATabBarController
@@ -1568,6 +1760,32 @@ static int checkFullFeatures(void) {
     voMsg.mediaItem = dummyMediaItem;
     CHECK([voMsg saveableMediaItem] == dummyMediaItem);
     CHECK([voMsg isViewOnce]); // Still YES outside save contexts so viewer opens!
+
+    // Outgoing (isFromMe) view-once messages must NOT have opened/expired/count state overridden.
+    {
+        WAMessage *sentVO = [WAMessage new];
+        sentVO.isFromMe = YES;
+        sentVO.realViewOnce = YES;
+        sentVO.opened = YES;
+        sentVO.expired = YES;
+        CHECK(![sentVO canOpenViewOnceMessages] && [sentVO shouldExpireViewOnceContent]);
+        CHECK([sentVO isViewOnceOpened] && [sentVO isViewOnceExpired]);
+        [sentVO setViewOnceOpened:NO];
+        CHECK(![sentVO isViewOnceOpened]);
+        [sentVO setViewOnceOpened:YES];
+        CHECK([sentVO isViewOnceOpened]);
+        sentVO.expired = NO;
+        [sentVO markViewOnceMessageExpiredIfPossible];
+        CHECK([sentVO isViewOnceExpired]);
+        [sentVO setViewOnceDefaultExpiration];
+        [sentVO setViewOnceMessageExpirationDate:[NSDate date] postUpdateNotification:YES];
+        CHECK(sentVO.expirations == 2);
+        sentVO.viewOnceCount = @2;
+        CHECK([[sentVO viewOnceCount] integerValue] == 2);
+        WAChatStorage *sentStorage = [WAChatStorage new];
+        [sentStorage deleteExpiredViewOnceContent:sentVO completion:nil];
+        CHECK(sentStorage.deletedViewOnceCount == 1);
+    }
 
     WABlockScreenshotViewProvider *ssProv = [[WABlockScreenshotViewProvider alloc] initWithIsProtected:YES];
     CHECK(!ssProv.isProtected);
@@ -1751,18 +1969,162 @@ static int checkFullFeatures(void) {
     CHECK([section0Footer containsString:@"force-quit"]);
     UITableViewCell *spoofCell = [settingsVC tableView:settingsVC.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:4]];
     CHECK(spoofCell.accessoryType == UITableViewCellAccessoryCheckmark);
-    // Descriptor table + Reset to Defaults row check
-    CHECK([settingsVC tableView:settingsVC.tableView numberOfRowsInSection:4] == 4);
-    UITableViewCell *resetCell = [settingsVC tableView:settingsVC.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:3 inSection:4]];
+    // Descriptor table + Custom Override + Hook Status + Reset to Defaults row check
+    CHECK([settingsVC tableView:settingsVC.tableView numberOfRowsInSection:4] == 6);
+    UITableViewCell *customSpoofCell = [settingsVC tableView:settingsVC.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:2 inSection:4]];
+    CHECK([customSpoofCell.textLabel.text isEqualToString:@"Custom Spoof Override"]);
+    UITableViewCell *hookStatusCell = [settingsVC tableView:settingsVC.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:4 inSection:4]];
+    CHECK([hookStatusCell.textLabel.text isEqualToString:@"Hook Status"]);
+    // Dynamically resolved GPBMessage-style WAPBClientPayload_UserAgent.-osVersion must not be reported missing.
+    {
+        __block UIAlertController *hookAlert = nil;
+        Method presM = class_getInstanceMethod(UIViewController.class, @selector(presentViewController:animated:completion:));
+        IMP origPres = method_getImplementation(presM);
+        IMP capPres = imp_implementationWithBlock(^(id selfVC, UIViewController *toPresent, BOOL anim, void (^comp)(void)) {
+            if ([toPresent isKindOfClass:[UIAlertController class]]) hookAlert = (UIAlertController *)toPresent;
+        });
+        method_setImplementation(presM, capPres);
+        ((void (*)(id, SEL))objc_msgSend)(settingsVC, NSSelectorFromString(@"showHookStatusDetails"));
+        method_setImplementation(presM, origPres);
+        imp_removeBlock(capPres);
+        CHECK(hookAlert && ![hookAlert.message containsString:@"WAPBClientPayload_UserAgent.-osVersion"]);
+    }
+    CHECK(waimmortal_isValidSpoofOverride(@"27.3.2", @"24C105") && !waimmortal_isValidSpoofOverride(@"27", @"24C105") && !waimmortal_isValidSpoofOverride(@"27.3.2", @"bad build"));
+    // Stale override (older than real OS) must show as ignored; file override must show as active and clear cleanly.
+    {
+        [settings setValue:@"14.0.0" forKey:@"customSpoofVersion"];
+        [settings setValue:@"18A373" forKey:@"customSpoofBuild"];
+        UITableViewCell *staleCell = [settingsVC tableView:settingsVC.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:2 inSection:4]];
+        CHECK([staleCell.detailTextLabel.text containsString:@"Ignored"]);
+
+        NSString *spoofFile = waimmortal_spoofOverrideFilePath();
+        // Expired file override must be described as ignored (not overriding Settings) in the edit dialog.
+        CHECK([@"14.0.0 18A373\n" writeToFile:spoofFile atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+        __block UIAlertController *editAlert = nil;
+        Method presM = class_getInstanceMethod(UIViewController.class, @selector(presentViewController:animated:completion:));
+        IMP origPres = method_getImplementation(presM);
+        IMP capPres = imp_implementationWithBlock(^(id selfVC, UIViewController *toPresent, BOOL anim, void (^comp)(void)) {
+            if ([toPresent isKindOfClass:[UIAlertController class]]) editAlert = (UIAlertController *)toPresent;
+        });
+        method_setImplementation(presM, capPres);
+        ((void (*)(id, SEL))objc_msgSend)(settingsVC, NSSelectorFromString(@"editCustomSpoofOverride"));
+        CHECK(editAlert && [editAlert.message containsString:@"ignored"] && ![editAlert.message containsString:@"overrides Settings"]);
+        editAlert = nil;
+
+        CHECK([@"27.3.9 24C199\n" writeToFile:spoofFile atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+        UITableViewCell *fileCell = [settingsVC tableView:settingsVC.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:2 inSection:4]];
+        CHECK([fileCell.detailTextLabel.text containsString:@"File override active"] && [fileCell.detailTextLabel.text containsString:@"27.3.9"]);
+
+        ((void (*)(id, SEL))objc_msgSend)(settingsVC, NSSelectorFromString(@"editCustomSpoofOverride"));
+        CHECK(editAlert && [editAlert.message containsString:@"WAImmortal.spoof"] && [editAlert.message containsString:@"overrides Settings"]);
+        UIAlertAction *clearAct = nil;
+        for (UIAlertAction *act in editAlert.actions) {
+            if ([act.title isEqualToString:@"Clear"]) { clearAct = act; break; }
+        }
+        CHECK(clearAct != nil);
+        void (^clearHandler)(UIAlertAction *) = [clearAct valueForKey:@"handler"];
+        CHECK(clearHandler != nil);
+        clearHandler(clearAct);
+        method_setImplementation(presM, origPres);
+        imp_removeBlock(capPres);
+        CHECK(![[NSFileManager defaultManager] fileExistsAtPath:spoofFile]);
+        UITableViewCell *clearedCell = [settingsVC tableView:settingsVC.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:2 inSection:4]];
+        CHECK([clearedCell.detailTextLabel.text containsString:@"Off (using built-in table)"]);
+    }
+    UITableViewCell *resetCell = [settingsVC tableView:settingsVC.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:5 inSection:4]];
     CHECK([resetCell.textLabel.text isEqualToString:@"Reset to Defaults"]);
     [settings setValue:@YES forKey:@"unlimitedPinnedChats"];
     [settings setValue:@2 forKey:@"archivedChatsPosition"];
     [settings setValue:@1 forKey:@"spoofProfile"];
+    [settings setValue:@"27.3.2" forKey:@"customSpoofVersion"];
+    [settings setValue:@"24C105" forKey:@"customSpoofBuild"];
     ((void (*)(id, SEL))objc_msgSend)(settings, NSSelectorFromString(@"resetToDefaults"));
     CHECK(![[settings valueForKey:@"unlimitedPinnedChats"] boolValue]);
     CHECK([[settings valueForKey:@"archivedChatsPosition"] integerValue] == 0);
     CHECK([[settings valueForKey:@"spoofProfile"] integerValue] == 0);
+    CHECK([[[settings valueForKey:@"customSpoofVersion"] description] length] == 0);
+    CHECK([[[settings valueForKey:@"customSpoofBuild"] description] length] == 0);
     CHECK([[settings valueForKey:@"antiViewOnce"] boolValue]);
+
+    // performResetToDefaults must also delete Documents/WAImmortal.spoof and prompt for restart.
+    {
+        NSString *spoofFile = waimmortal_spoofOverrideFilePath();
+        CHECK([@"27.3.9 24C199\n" writeToFile:spoofFile atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+        __block UIAlertController *resetAlert = nil;
+        Method presM = class_getInstanceMethod(UIViewController.class, @selector(presentViewController:animated:completion:));
+        IMP origPres = method_getImplementation(presM);
+        IMP capPres = imp_implementationWithBlock(^(id selfVC, UIViewController *toPresent, BOOL anim, void (^comp)(void)) {
+            if ([toPresent isKindOfClass:[UIAlertController class]]) resetAlert = (UIAlertController *)toPresent;
+        });
+        method_setImplementation(presM, capPres);
+        ((void (*)(id, SEL))objc_msgSend)(settingsVC, NSSelectorFromString(@"performResetToDefaults"));
+        method_setImplementation(presM, origPres);
+        imp_removeBlock(capPres);
+        CHECK(![[NSFileManager defaultManager] fileExistsAtPath:spoofFile]);
+        CHECK(resetAlert && [resetAlert.title isEqualToString:@"Restart Required"]);
+    }
+
+    // XMPP view/played receipt transport hooks + 5-arg typing state hook.
+    {
+        XMPPConnectionMain *xmpp = [XMPPConnectionMain new];
+        WAMessage *statusMsg = [WAMessage new]; statusMsg.chatJID = @"status@broadcast";
+        WAMessage *chatMsg = [WAMessage new]; chatMsg.chatJID = @"123@s.whatsapp.net";
+        [settings setValue:@YES forKey:@"anonymousStatus"];
+        [xmpp sendViewReceiptsForMessagesIfNeeded:@[statusMsg, chatMsg]];
+        CHECK([xmpp.sentViewReceipts isEqualToArray:@[chatMsg]]);
+        xmpp.sentViewReceipts = nil;
+        [xmpp sendViewReceiptsForMessagesIfNeeded:@[chatMsg] isStatusReceipt:YES];
+        CHECK(xmpp.sentViewReceipts.count == 0);
+        [settings setValue:@NO forKey:@"anonymousStatus"];
+        [xmpp sendViewReceiptsForMessagesIfNeeded:@[statusMsg] isStatusReceipt:YES];
+        CHECK([xmpp.sentViewReceipts isEqualToArray:@[statusMsg]]);
+
+        [settings setValue:@YES forKey:@"stealthVoiceNotes"];
+        CHECK(![chatMsg isEligibleForPlayedReceipts] && ![chatMsg needsSendPlayedReceipt]);
+        [xmpp sendPlayedReceiptsForMessages:@[chatMsg]];
+        CHECK(xmpp.sentPlayedCount == 0);
+        [settings setValue:@NO forKey:@"stealthVoiceNotes"];
+        CHECK([chatMsg isEligibleForPlayedReceipts] && [chatMsg needsSendPlayedReceipt]);
+        [xmpp sendPlayedReceiptsForMessages:@[chatMsg]];
+        CHECK(xmpp.sentPlayedCount == 1);
+        [settings setValue:@YES forKey:@"anonymousStatus"];
+        [settings setValue:@YES forKey:@"stealthVoiceNotes"];
+
+        WAChatManager *cm = [WAChatManager new];
+        [settings setValue:@YES forKey:@"disableTyping"];
+        [cm changeOutgoingChatState:1 forChatJID:@"123@s.whatsapp.net" needsChatStateUpdate:YES isMetaAIMentioned:NO mentionedAgentJID:nil];
+        [cm changeOutgoingChatState:2 forChatJID:@"123@s.whatsapp.net" needsChatStateUpdate:YES isMetaAIMentioned:NO mentionedAgentJID:nil];
+        CHECK(cm.chatStateCalls == 0);
+        [cm changeOutgoingChatState:0 forChatJID:@"123@s.whatsapp.net" needsChatStateUpdate:YES isMetaAIMentioned:NO mentionedAgentJID:nil];
+        CHECK(cm.chatStateCalls == 1);
+        [settings setValue:@NO forKey:@"disableTyping"];
+        [cm changeOutgoingChatState:1 forChatJID:@"123@s.whatsapp.net" needsChatStateUpdate:YES isMetaAIMentioned:NO mentionedAgentJID:nil];
+        CHECK(cm.chatStateCalls == 2);
+        [settings setValue:@YES forKey:@"disableTyping"];
+
+        // XMPPPresenceControllerMain lower-level presence & chat-state transport hooks.
+        XMPPPresenceControllerMain *pres = [XMPPPresenceControllerMain new];
+        [settings setValue:@YES forKey:@"freezeLastSeen"];
+        [pres sendPresence];
+        [pres reallySendPresenceWithNickname:@"me" presence:1];
+        CHECK(pres.presenceCalls == 0);
+        [settings setValue:@NO forKey:@"freezeLastSeen"];
+        [pres sendPresence];
+        [pres reallySendPresenceWithNickname:@"me" presence:1];
+        CHECK(pres.presenceCalls == 2);
+
+        [settings setValue:@YES forKey:@"disableTyping"];
+        [pres reportChatState:1 forJID:@"123@s.whatsapp.net" needsChatStateUpdate:YES isMetaAIMentioned:NO mentionedAgentJID:nil];
+        [pres reportChatState:2 forJID:@"123@s.whatsapp.net" needsChatStateUpdate:YES isMetaAIMentioned:NO mentionedAgentJID:nil];
+        CHECK(pres.chatStateCalls == 0);
+        [pres reportChatState:0 forJID:@"123@s.whatsapp.net" needsChatStateUpdate:YES isMetaAIMentioned:NO mentionedAgentJID:nil];
+        CHECK(pres.chatStateCalls == 1);
+        [settings setValue:@NO forKey:@"disableTyping"];
+        [pres reportChatState:1 forJID:@"123@s.whatsapp.net" needsChatStateUpdate:YES isMetaAIMentioned:NO mentionedAgentJID:nil];
+        CHECK(pres.chatStateCalls == 2);
+        [settings setValue:@YES forKey:@"disableTyping"];
+        puts("PASS XMPP view/played receipt hooks, needsSendPlayedReceipt, presence and typing transport hooks");
+    }
 
     // Check spoofProfileChanged: alert wording ("Close WhatsApp").
     {
@@ -1977,6 +2339,15 @@ static int checkFullFeatures(void) {
     UIView *origFooter = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 32)];
     origFooter.tag = 55555;
     chatList.tableView.tableFooterView = origFooter;
+    // Without -showAllArchivedChats the footer cannot navigate, so Bottom must keep the native row.
+    CHECK(![chatList respondsToSelector:NSSelectorFromString(@"showAllArchivedChats")]);
+    CHECK([chatList shouldShowArchivedChatsRow]);
+    ((void (*)(id, SEL))objc_msgSend)(chatList, NSSelectorFromString(@"waimmortal_updateArchivedFooter"));
+    CHECK(chatList.tableView.tableFooterView == origFooter);
+    __block NSUInteger showArchivedCount = 0;
+    class_addMethod([WAChatListViewController class], NSSelectorFromString(@"showAllArchivedChats"),
+                    imp_implementationWithBlock(^(id vc) { showArchivedCount++; }), "v@:");
+    CHECK(![chatList shouldShowArchivedChatsRow]);
     [chatList.tableView reloadData];
     [chatList.tableView layoutIfNeeded];
     ((void (*)(id, SEL))objc_msgSend)(chatList, NSSelectorFromString(@"waimmortal_updateArchivedFooter"));
@@ -1997,6 +2368,14 @@ static int checkFullFeatures(void) {
     for (UIView *sub in archBtn.subviews) {
         CHECK(!sub.isAccessibilityElement);
     }
+    // Tapping the replacement must actually open the archive. This harness has no UIApplication to
+    // route sendActionsForControlEvents:, so fire the button's registered TouchUpInside actions directly.
+    for (id target in archBtn.allTargets) {
+        for (NSString *action in [archBtn actionsForTarget:target forControlEvent:UIControlEventTouchUpInside]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(target, NSSelectorFromString(action), archBtn);
+        }
+    }
+    CHECK(showArchivedCount == 1);
     [settings setValue:@2 forKey:@"archivedChatsPosition"];
     CHECK([chatList tableView:chatList.tableView heightForHeaderInSection:18] == 24.0f);
     CHECK([chatList tableView:chatList.tableView heightForHeaderInSection:19] == 0.0001f);
@@ -2062,7 +2441,75 @@ static int checkFullFeatures(void) {
     CHECK(!metaBtn.hidden && fabs(metaBtn.alpha - 0.85) < 0.01 && metaBtn.userInteractionEnabled);
     CHECK(chatList.metaAISetupCount == 1);
     [metaBtn removeFromSuperview];
-    puts("PASS Hide Meta AI toggle restores original view state and replays skipped setup once");
+    // Media browser FloatingButtonHostView must not be hidden by Hide Meta AI.
+    {
+        Class mediaHostCls = NSClassFromString(@"_TtC25WAMediaBrowserControllers22FloatingButtonHostView");
+        if (!mediaHostCls) {
+            mediaHostCls = objc_allocateClassPair([UIView class], "_TtC25WAMediaBrowserControllers22FloatingButtonHostView", 0);
+            if (mediaHostCls) objc_registerClassPair(mediaHostCls);
+        }
+        CHECK(mediaHostCls != Nil);
+        UIView *mediaHost = [[mediaHostCls alloc] initWithFrame:CGRectMake(10, 10, 44, 44)];
+        [settings setValue:@YES forKey:@"hideMetaAIButton"];
+        [chatList.view addSubview:mediaHost];
+        [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil userInfo:@{@"key": @"hideMetaAIButton"}];
+        settleMainQueue();
+        CHECK(!mediaHost.hidden && mediaHost.alpha > 0.9 && mediaHost.userInteractionEnabled);
+        [mediaHost removeFromSuperview];
+        [settings setValue:@NO forKey:@"hideMetaAIButton"];
+    }
+    // Reused banner view must share collapsed state across CoreHooks.x (WDSBanner -layoutSubviews)
+    // and Tweak.x (UIView -didMoveToWindow & hideOSUpdateBanner toggle restoration).
+    {
+        Class bannerCls = NSClassFromString(@"WDSBanner");
+        CHECK(bannerCls != Nil);
+        UIWindow *bannerWin = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 320, 480)];
+        UIView *banner = [[bannerCls alloc] initWithFrame:CGRectMake(0, 0, 320, 60)];
+        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 320, 60)];
+        lbl.text = @"Update to the latest version of iOS to continue using WhatsApp";
+        [banner addSubview:lbl];
+        [settings setValue:@YES forKey:@"hideOSUpdateBanner"];
+        [bannerWin addSubview:banner];
+        // Collapse via CoreHooks.x WDSBanner -layoutSubviews
+        [banner layoutSubviews];
+        CHECK(banner.hidden && banner.alpha == 0.0 && banner.frame.size.height < 0.5);
+        // Toggle hideOSUpdateBanner OFF -> Tweak.x waimmortal_restoreAllCollapsedBannerViews must restore it
+        [settings setValue:@NO forKey:@"hideOSUpdateBanner"];
+        [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification"
+                                                            object:nil
+                                                          userInfo:@{@"key": @"hideOSUpdateBanner"}];
+        settleMainQueue();
+        CHECK(!banner.hidden && banner.alpha > 0.9 && banner.userInteractionEnabled && fabs(banner.frame.size.height - 60.0) < 0.5);
+        // Re-collapse via CoreHooks.x, then reuse with non-OS text via Tweak.x -didMoveToWindow
+        [settings setValue:@YES forKey:@"hideOSUpdateBanner"];
+        [banner layoutSubviews];
+        CHECK(banner.hidden && banner.alpha == 0.0 && banner.frame.size.height < 0.5);
+        lbl.text = @"Backup complete";
+        [banner didMoveToWindow];
+        CHECK(!banner.hidden && banner.alpha > 0.9 && banner.userInteractionEnabled && fabs(banner.frame.size.height - 60.0) < 0.5);
+        [banner removeFromSuperview];
+
+        // Collapsing a tableHeaderView banner via didMoveToWindow/layoutSubviews must refresh UITableView header height,
+        // and toggling hideOSUpdateBanner OFF -> ON must re-hide banners in tracked chatList immediately.
+        UIView *hdrBanner = [[bannerCls alloc] initWithFrame:CGRectMake(0, 0, 320, 80)];
+        UILabel *hdrLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 320, 80)];
+        hdrLbl.text = @"Update to the latest version of iOS to continue using WhatsApp";
+        [hdrBanner addSubview:hdrLbl];
+        [settings setValue:@NO forKey:@"hideOSUpdateBanner"];
+        chatList.tableView.tableHeaderView = hdrBanner;
+        [bannerWin addSubview:chatList.view];
+        CHECK(!hdrBanner.hidden && fabs(chatList.tableView.tableHeaderView.frame.size.height - 80.0) < 0.5);
+        [settings setValue:@YES forKey:@"hideOSUpdateBanner"];
+        [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification"
+                                                            object:nil
+                                                          userInfo:@{@"key": @"hideOSUpdateBanner"}];
+        settleMainQueue();
+        CHECK(hdrBanner.hidden && hdrBanner.frame.size.height < 0.5);
+        CHECK(chatList.tableView.tableHeaderView == hdrBanner && chatList.tableView.tableHeaderView.frame.size.height < 0.5);
+        chatList.tableView.tableHeaderView = nil;
+        [chatList.view removeFromSuperview];
+    }
+    puts("PASS Hide Meta AI toggle, banner tableHeaderView collapse and hideOSUpdateBanner ON/OFF sync");
 
     // Settings footer must preserve WhatsApp's native footer, stay idempotent and re-wrap if WhatsApp replaces it.
     WASettingsViewController *waSettings = [WASettingsViewController new];
@@ -2086,6 +2533,10 @@ static int checkFullFeatures(void) {
     CHECK(buttonCount == 1 && fabs(wrapped1.frame.size.height - wrapped1H) < 0.5);
     CHECK(settingsCardBtn && settingsCardBtn.isAccessibilityElement && (settingsCardBtn.accessibilityTraits & UIAccessibilityTraitButton) && settingsCardBtn.accessibilityHint.length > 0);
     {
+        UIImageView *cardIcon = (UIImageView *)[settingsCardBtn viewWithTag:99915];
+        CHECK([cardIcon isKindOfClass:[UIImageView class]] && cardIcon.image != nil && cardIcon.layer.cornerRadius > 0.0);
+    }
+    {
         UITraitCollection *darkTraits = [UITraitCollection traitCollectionWithUserInterfaceStyle:UIUserInterfaceStyleDark];
         UIColor *cardDark = [settingsCardBtn.backgroundColor resolvedColorWithTraitCollection:darkTraits];
         CGFloat cr = 0, cg = 0, cb = 0, ca = 0;
@@ -2105,6 +2556,7 @@ static int checkFullFeatures(void) {
     CHECK(waSettings.navigationItem.leftBarButtonItem == nativeSearch);
     CHECK(waSettings.navigationItem.leftBarButtonItems.count == 2);
     CHECK(waSettings.navigationItem.leftBarButtonItems[1].tag == 99911);
+    CHECK(waSettings.navigationItem.leftBarButtonItems[1].image != nil && waSettings.navigationItem.leftBarButtonItems[1].image.renderingMode == UIImageRenderingModeAlwaysOriginal);
     puts("PASS Settings footer preserves native footer, appends shield after search, stays idempotent and wraps replacements");
 
     // Shake while a UITextInput is active must be ignored even when applicationSupportsShakeToEdit is NO;
@@ -2147,9 +2599,46 @@ static int checkFullFeatures(void) {
         method_setImplementation(sharedAppM, origSharedApp);
         method_setImplementation(keyWinM, origKeyWin);
         CHECK(shakeRoot.prompt != nil);
+
+        // Mid-dismissal child must cause Settings modal presentation to retry instead of silently dropping,
+        // and presenting while Settings is already shown must not stack a duplicate sheet.
+        shakeRoot.prompt = nil;
+        shakeRoot.mockDismissingPresented = [WATestDismissingVC new];
+        method_setImplementation(sharedAppM, fakeSharedApp);
+        method_setImplementation(keyWinM, fakeKeyWin);
+        [shakeWin motionEnded:UIEventSubtypeMotionShake withEvent:nil];
+        method_setImplementation(sharedAppM, origSharedApp);
+        method_setImplementation(keyWinM, origKeyWin);
+        CHECK(shakeRoot.prompt == nil);
+        shakeRoot.mockDismissingPresented = nil;
+        CHECK(waitForCondition(0.6, ^BOOL{ return shakeRoot.prompt != nil; }));
+
+        // Rapid double-tap on WASettingsViewController while already showing Settings must not stack a second sheet.
+        UIViewController *presentedSettingsNav = (UIViewController *)shakeRoot.prompt;
+        shakeRoot.prompt = nil;
+        shakeRoot.mockDismissingPresented = presentedSettingsNav; // presentedViewController returns settings nav (not dismissing)
+        // Use a non-dismissing nav directly via a lightweight presenter check:
+        UIViewController *navHost = [UIViewController new];
+        UINavigationController *shownNav = (UINavigationController *)presentedSettingsNav;
+        UIWindow *dupWin = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 320, 480)];
+        dupWin.rootViewController = navHost;
+        [dupWin addSubview:shownNav.view];
+        __block NSUInteger dupPresents = 0;
+        Method presM = class_getInstanceMethod(UIViewController.class, @selector(presentViewController:animated:completion:));
+        IMP origPres = method_getImplementation(presM);
+        IMP cntPres = imp_implementationWithBlock(^(id selfVC, UIViewController *toPresent, BOOL anim, void (^comp)(void)) { dupPresents++; });
+        method_setImplementation(presM, cntPres);
+        ((void (*)(id, SEL))objc_msgSend)(waSettings, NSSelectorFromString(@"waimmortal_openSettingsModal"));
+        method_setImplementation(presM, origPres);
+        imp_removeBlock(cntPres);
+        [shownNav.view removeFromSuperview];
+        dupWin.rootViewController = nil;
+        shakeRoot.mockDismissingPresented = nil;
+        CHECK(dupPresents == 0);
+
         imp_removeBlock(fakeSharedApp);
         imp_removeBlock(fakeKeyWin);
-        puts("PASS Shake to Open is ignored while typing even with Shake to Undo disabled and opens elsewhere");
+        puts("PASS Shake/button Settings modal ignores typing, retries mid-dismissal and prevents duplicate stacking");
     }
 
     // Pushing a *Call* VC inside the Chats navigation stack must not misclassify Chats as the Calls tab.
@@ -2180,9 +2669,98 @@ static int checkFullFeatures(void) {
     jaCalls.tabBarItem.title = @"通話";
     tabs.viewControllers = @[frChats, deUpdates, faUpdates, jaComm, jaCalls];
     CHECK(tabs.viewControllers.count == 2 && tabs.viewControllers[0] == frChats && tabs.viewControllers[1] == jaCalls);
+
+    // Hidden-tab index mapping: wa_setViewControllers:selectedIndex: maps unfiltered indices,
+    // out-of-range setSelectedIndex: maps via original tab list, and in-range user taps pass through untouched.
+    {
+        [settings setValue:@YES forKey:@"hideChannelsTab"];
+        [settings setValue:@NO forKey:@"hideCommunitiesTab"];
+        UIViewController *tUpdates = [UIViewController new]; tUpdates.tabBarItem.title = @"Updates";
+        UIViewController *tCalls = [UIViewController new]; tCalls.tabBarItem.title = @"Calls";
+        UIViewController *tComm = [UIViewController new]; tComm.tabBarItem.title = @"Communities";
+        UIViewController *tChats = [UIViewController new]; tChats.tabBarItem.title = @"Chats";
+        UIViewController *tSettings = [UIViewController new]; tSettings.tabBarItem.title = @"Settings";
+        NSArray *allTabs = @[tUpdates, tCalls, tComm, tChats, tSettings];
+
+        [tabs viewDidAppear:NO]; // Mark initial cold-start tab selection complete.
+        [tabs wa_setViewControllers:allTabs selectedIndex:3];
+        CHECK(tabs.viewControllers.count == 4 && tabs.selectedIndex == 2 && tabs.selectedViewController == tChats);
+
+        [tabs wa_setViewControllers:allTabs selectedIndex:4];
+        CHECK(tabs.selectedIndex == 3 && tabs.selectedViewController == tSettings);
+
+        [tabs wa_setViewControllers:allTabs selectedIndex:0];
+        CHECK(tabs.selectedIndex == 2 && tabs.selectedViewController == tChats);
+
+        // Out-of-range index from unfiltered layout maps to Settings (not Chats).
+        tabs.selectedIndex = 4;
+        CHECK(tabs.selectedIndex == 3 && tabs.selectedViewController == tSettings);
+
+        // In-range visible tab tap (index 0 = Calls) must NOT be remapped.
+        tabs.selectedIndex = 0;
+        CHECK(tabs.selectedIndex == 0 && tabs.selectedViewController == tCalls);
+    }
+
     [settings setValue:@NO forKey:@"hideChannelsTab"];
     [settings setValue:@NO forKey:@"hideCommunitiesTab"];
-    puts("PASS Tab classification uses root VC and 41-locale title fallbacks without breaking Chats tab");
+    puts("PASS Tab classification, 41-locale title fallbacks and hidden-tab index mapping");
+    return 0;
+}
+
+static int checkCorruptRevokedStore(void) {
+    Class settingsClass = NSClassFromString(@"WAImmortalSettings");
+    id settings = [(Class<WATestSettings>)settingsClass sharedSettings];
+    [settings setValue:@YES forKey:@"antiRevoke"];
+
+    NSString *appSupport = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) firstObject];
+    NSString *revokedPath = [[appSupport stringByAppendingPathComponent:@"WAImmortal"] stringByAppendingPathComponent:@"revoked_messages.plist"];
+    NSData *corruptBytes = [@"CORRUPT_STORE_DO_NOT_CLOBBER" dataUsingEncoding:NSUTF8StringEncoding];
+
+    // Settle main queue; preload runs on the same serial queue as persist writes.
+    settleMainQueue();
+
+    WAChatStorage *storage = [WAChatStorage new];
+    WAMessage *incoming = [WAMessage new];
+    incoming.uniqueKey = @"chat-corrupt|stanza-1";
+    incoming.stanzaID = @"stanza-1";
+    incoming.chatJID = @"999@s.whatsapp.net";
+    incoming.isFromMe = NO;
+    [storage revokeIncomingMessage:incoming updatedStanzaID:nil outOfOrder:NO revokeDate:[NSDate date] deferAction:nil];
+    CHECK(storage.revokedCount == 0);
+
+    // Trigger background flush and run main loop past the 1s debounced write timer.
+    [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationDidEnterBackgroundNotification object:nil];
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.15]];
+
+    // Unreadable/corrupt file on disk MUST NOT be overwritten.
+    NSData *afterFlush = [NSData dataWithContentsOfFile:revokedPath];
+    CHECK([afterFlush isEqualToData:corruptBytes]);
+
+    // In-memory badge must still render for the newly revoked message.
+    WAMessageBubbleTableViewCell *cell = [[WAMessageBubbleTableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"cmsg"];
+    cell.frame = CGRectMake(0, 0, 320, 64);
+    cell.contentView.frame = cell.bounds;
+    UIView *bubble = [[UIView alloc] initWithFrame:CGRectMake(12, 6, 180, 50)];
+    cell.containerView = bubble;
+    [cell.contentView addSubview:bubble];
+    WAChatCellData *cellData = [WAChatCellData new];
+    cellData.messages = @[incoming];
+    cell.cellData = cellData;
+    [cell layoutSubviews];
+    UIView *badge = [cell.contentView viewWithTag:88412];
+    CHECK(badge && !badge.hidden);
+
+    // Once the disk file becomes readable again (e.g. Data Protection unlock), ProtectedData notification
+    // must reload and merge prior keys with in-memory keys without waiting for backgrounding.
+    CHECK([@[@"prior-disk-key"] writeToFile:revokedPath atomically:YES]);
+    [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationProtectedDataDidBecomeAvailable object:nil];
+    CHECK(waitForCondition(2.0, ^BOOL{
+        NSArray *merged = [NSArray arrayWithContentsOfFile:revokedPath];
+        return [merged isKindOfClass:[NSArray class]] &&
+               [merged containsObject:@"prior-disk-key"] &&
+               [merged containsObject:@"chat-corrupt|stanza-1"];
+    }));
+    puts("PASS Anti-Revoke refuses to overwrite unreadable store and merges on ProtectedData unlock");
     return 0;
 }
 
@@ -2191,23 +2769,23 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         NSString *sv = nil, *sb = nil;
         waimmortal_selectSpoofTarget(@"iPhone14,2", 15, 0, &sv, &sb);
-        CHECK([sv isEqualToString:@"27.3"] && [sb isEqualToString:@"24C69"]);
+        CHECK([sv isEqualToString:@"27.3.1"] && [sb isEqualToString:@"24C101"]);
         waimmortal_selectSpoofTarget(@"iPhone14,2", 15, 1, &sv, &sb);
         CHECK([sv isEqualToString:@"15.8.8"] && [sb isEqualToString:@"19H422"]);
         waimmortal_selectSpoofTarget(@"iPhone14,2", 26, 1, &sv, &sb);
-        CHECK([sv isEqualToString:@"26.7.4"] && [sb isEqualToString:@"23H226"]);
+        CHECK([sv isEqualToString:@"26.7.5"] && [sb isEqualToString:@"23H250"]);
         waimmortal_selectSpoofTarget(@"iPad8,1", 16, 0, &sv, &sb);
-        CHECK([sv isEqualToString:@"26.7.4"] && [sb isEqualToString:@"23H226"]);
+        CHECK([sv isEqualToString:@"26.7.5"] && [sb isEqualToString:@"23H250"]);
         waimmortal_selectSpoofTarget(@"iPad11,6", 15, 0, &sv, &sb);
-        CHECK([sv isEqualToString:@"26.7.4"] && [sb isEqualToString:@"23H226"]);
+        CHECK([sv isEqualToString:@"26.7.5"] && [sb isEqualToString:@"23H250"]);
         waimmortal_selectSpoofTarget(@"iPad8,9", 16, 0, &sv, &sb);
-        CHECK([sv isEqualToString:@"27.3"] && [sb isEqualToString:@"24C69"]);
+        CHECK([sv isEqualToString:@"27.3.1"] && [sb isEqualToString:@"24C101"]);
         waimmortal_selectSpoofTarget(@"iPad12,1", 15, 0, &sv, &sb);
-        CHECK([sv isEqualToString:@"27.3"] && [sb isEqualToString:@"24C69"]);
+        CHECK([sv isEqualToString:@"27.3.1"] && [sb isEqualToString:@"24C101"]);
         waimmortal_selectSpoofTarget(@"iPhone11,2", 15, 0, &sv, &sb);
-        CHECK([sv isEqualToString:@"18.7.12"] && [sb isEqualToString:@"22H390"]);
+        CHECK([sv isEqualToString:@"18.7.13"] && [sb isEqualToString:@"22H401"]);
         waimmortal_selectSpoofTarget(@"iPad7,5", 15, 0, &sv, &sb);
-        CHECK([sv isEqualToString:@"17.7.11"] && [sb isEqualToString:@"21H461"]);
+        CHECK([sv isEqualToString:@"17.7.12"] && [sb isEqualToString:@"21H472"]);
         waimmortal_selectSpoofTarget(@"iPhone10,6", 15, 0, &sv, &sb);
         CHECK([sv isEqualToString:@"16.7.16"] && [sb isEqualToString:@"20H392"]);
         waimmortal_selectSpoofTarget(@"iPhone9,1", 14, 0, &sv, &sb);
@@ -2216,10 +2794,18 @@ int main(int argc, char **argv) {
         NSString *home = @(argv[2]);
         CHECK([NSHomeDirectory() isEqualToString:home] && getuid() == 501);
         BOOL disabled = !strcmp(argv[3], "off");
+        BOOL corruptStore = !strcmp(argv[3], "corrupt");
         NSFileManager *files = NSFileManager.defaultManager;
         NSString *documents = [home stringByAppendingPathComponent:@"Documents"];
         CHECK([files createDirectoryAtPath:documents withIntermediateDirectories:YES attributes:nil error:nil]);
         if (disabled) CHECK([files createFileAtPath:[documents stringByAppendingPathComponent:@"WAImmortal.disabled"] contents:nil attributes:nil]);
+        if (corruptStore) {
+            NSString *appSupport = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) firstObject];
+            NSString *waiDir = [appSupport stringByAppendingPathComponent:@"WAImmortal"];
+            CHECK([files createDirectoryAtPath:waiDir withIntermediateDirectories:YES attributes:nil error:nil]);
+            NSData *corruptBytes = [@"CORRUPT_STORE_DO_NOT_CLOBBER" dataUsingEncoding:NSUTF8StringEncoding];
+            CHECK([corruptBytes writeToFile:[waiDir stringByAppendingPathComponent:@"revoked_messages.plist"] atomically:YES]);
+        }
         NSOperatingSystemVersion os = NSProcessInfo.processInfo.operatingSystemVersion;
         NSString *version = UIDevice.currentDevice.systemVersion;
         NSString *description = NSProcessInfo.processInfo.operatingSystemVersionString;
@@ -2335,7 +2921,37 @@ int main(int argc, char **argv) {
         CHECK(CFReadStreamRead(stream, &byte, 1) == 1);
         CFReadStreamClose(stream);
         CFRelease(stream);
-        if (!disabled && NSClassFromString(@"WAImmortalSettings")) CHECK(checkFullFeatures() == 0);
+        // Verify WhatsAppAppDelegate -setBuildExpiredByServer & -isBuildExpired (shared CoreHooks.x, Full & Lite).
+        {
+            WhatsAppAppDelegate *appDel = [WhatsAppAppDelegate new];
+            [appDel setBuildExpiredByServer];
+            if (disabled) {
+                CHECK(appDel.expiredByServer && [appDel isBuildExpired]);
+            } else {
+                CHECK(!appDel.expiredByServer && ![appDel isBuildExpired]);
+            }
+        }
+        // Verify WamEventDaily setter/getter spoofing (shared in CoreHooks.x for both Full & Lite).
+        {
+            WamEventDaily *ev = [WamEventDaily new];
+            [ev setIphone_jailbroken:1.0];
+            [ev setOs_build_number:system[@"ProductBuildVersion"]];
+            if (disabled) {
+                CHECK(ev.rawJailbroken == 1.0 && [ev iphone_jailbroken] == 1.0);
+                CHECK([ev.rawBuild isEqual:system[@"ProductBuildVersion"]]);
+            } else {
+                CHECK(ev.rawJailbroken == 0.0 && [ev iphone_jailbroken] == 0.0);
+                if (shouldSpoofHere) {
+                    CHECK(![ev.rawBuild isEqual:system[@"ProductBuildVersion"]]);
+                }
+            }
+        }
+        CHECK(waimmortal_isUsableSpoofOverride(@"28.1.0", @"25A100", @"28.0.0"));
+        if (corruptStore && NSClassFromString(@"WAImmortalSettings")) {
+            CHECK(checkCorruptRevokedStore() == 0);
+        } else if (!disabled && NSClassFromString(@"WAImmortalSettings")) {
+            CHECK(checkFullFeatures() == 0);
+        }
         printf("PASS %s, real OS %s, camera scope, plist isolation, cache and availability\n", argv[3], version.UTF8String);
     }
     return 0;

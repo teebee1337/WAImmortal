@@ -8,7 +8,7 @@ import unicodedata
 import zipfile
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BANNER_H = os.path.join(REPO_ROOT, "WAImmortal", "WABannerHelpers.h")
+BANNER_SRC = os.path.join(REPO_ROOT, "WAImmortal", "WABannerHelpers.m")
 LOCALES_H = os.path.join(REPO_ROOT, "WAImmortal", "WAAppLocales.h")
 
 EXPECTED_LOCALES = {
@@ -61,7 +61,7 @@ def find_localite_slot(en_slots: list, needle: str) -> int:
 
 
 def main() -> int:
-    with open(BANNER_H, "r", encoding="utf-8") as f:
+    with open(BANNER_SRC, "r", encoding="utf-8") as f:
         banner_src = f.read()
     with open(LOCALES_H, "r", encoding="utf-8") as f:
         locales_src = f.read()
@@ -71,7 +71,7 @@ def main() -> int:
     # 1. Check kWAI_OSWarningLocales covers all 41 WhatsApp locales and all phrases are pre-normalized.
     m_table = re.search(r"kWAI_OSWarningLocales\[\]\s*=\s*\{(.*?)\n\};", banner_src, re.S)
     if not m_table:
-        raise AssertionError("Could not find kWAI_OSWarningLocales in WABannerHelpers.h")
+        raise AssertionError("Could not find kWAI_OSWarningLocales in WABannerHelpers.m")
     banner_entries = re.findall(r'WAI_LOCALE_ENTRY\("([^"]+)",\s*([A-Za-z0-9_]+)\)', m_table.group(1))
     banner_locales = [code for code, _ in banner_entries]
     if len(banner_locales) != len(set(banner_locales)):
@@ -152,19 +152,19 @@ def main() -> int:
                     raw = raw.replace("%1$@", "WhatsApp").replace("%@", "May 5, 2027" if label == "stop_supporting" else "WhatsApp")
                     normed = normalize_banner_text(raw).lower()
                     if not any(needle in normed for needle in own_phrases):
-                        errors.append(f"IPA {code} {kind}:{label} (slot {idx}) not matched by its own locale array in WABannerHelpers.h: {raw!r}")
+                        errors.append(f"IPA {code} {kind}:{label} (slot {idx}) not matched by its own locale array in WABannerHelpers.m: {raw!r}")
                 ipa_checked += 1
 
-            # Ensure Russian phrases never false-positive on legitimate non-OS banners (e.g. business offers / glasses).
-            ru_phrases = phrases_by_locale.get("ru", [])
-            for fp_sample in (
-                "Отключите или возобновите получение предложений и объявлений от этой компании.",
-                "Обновите ПО очков",
-            ):
-                fp_norm = normalize_banner_text(fp_sample).lower()
-                for p in ru_phrases:
-                    if p in fp_norm:
-                        errors.append(f"False positive in ru phrases ({p!r}) on {fp_sample!r}")
+    # Ensure Russian phrases never false-positive on legitimate non-OS banners (runs with or without an IPA).
+    ru_phrases = phrases_by_locale.get("ru", [])
+    for fp_sample in (
+        "Отключите или возобновите получение предложений и объявлений от этой компании.",
+        "Обновите ПО очков",
+    ):
+        fp_norm = normalize_banner_text(fp_sample).lower()
+        for p in ru_phrases:
+            if p in fp_norm:
+                errors.append(f"False positive in ru phrases ({p!r}) on {fp_sample!r}")
 
     if errors:
         for e in errors:

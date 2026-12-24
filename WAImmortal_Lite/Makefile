@@ -11,7 +11,7 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = WAImmortalLite
 
-WAImmortalLite_FILES = Tweak.x ../WAImmortal/JailedHook.m .theos/CoreHooks.m
+WAImmortalLite_FILES = Tweak.x ../WAImmortal/JailedHook.m ../WAImmortal/WABannerHelpers.m .theos/CoreHooks.m
 WAImmortalLite_CFLAGS = -fobjc-arc -Wall -fvisibility=hidden -Wno-deprecated-declarations -Wno-unused-function -I../WAImmortal
 WAImmortalLite_FRAMEWORKS = UIKit Foundation CoreFoundation CoreGraphics QuartzCore
 
