@@ -2,6 +2,7 @@
 #import "WABannerHelpers.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
+#include <os/lock.h>
 
 BOOL waimmortal_isProxyObject(id obj) {
     if (!obj) return YES;
@@ -659,20 +660,20 @@ static NSArray<NSString *> *waimmortal_allOSWarningPhrases(void) {
         if (![priority containsObject:@"en"]) [priority addObject:@"en"];
 
         NSMutableArray<NSString *> *all = [NSMutableArray array];
-        size_t localeCount = sizeof(kWAI_OSWarningLocales) / sizeof(kWAI_OSWarningLocales[0]);
-        BOOL added[64] = {0};
+        enum { kWAILocaleCount = sizeof(kWAI_OSWarningLocales) / sizeof(kWAI_OSWarningLocales[0]) };
+        BOOL added[kWAILocaleCount] = {0};
         for (NSString *pref in priority) {
-            for (size_t i = 0; i < localeCount; i++) {
-                if (i < 64 && added[i]) continue;
+            for (size_t i = 0; i < kWAILocaleCount; i++) {
+                if (added[i]) continue;
                 NSString *code = [NSString stringWithUTF8String:kWAI_OSWarningLocales[i].locale];
                 if ([code isEqualToString:pref]) {
                     [all addObjectsFromArray:waimmortal_buildNSStringArray(kWAI_OSWarningLocales[i].phrases, kWAI_OSWarningLocales[i].count)];
-                    if (i < 64) added[i] = YES;
+                    added[i] = YES;
                 }
             }
         }
-        for (size_t i = 0; i < localeCount; i++) {
-            if (i < 64 && added[i]) continue;
+        for (size_t i = 0; i < kWAILocaleCount; i++) {
+            if (added[i]) continue;
             [all addObjectsFromArray:waimmortal_buildNSStringArray(kWAI_OSWarningLocales[i].phrases, kWAI_OSWarningLocales[i].count)];
         }
         phrases = [all copy];
@@ -854,27 +855,31 @@ BOOL waimmortal_bannerViewContainsOSUpdateWarning(UIView *v, int depth) {
 
     if ([v isKindOfClass:[UILabel class]]) {
         UILabel *lbl = (UILabel *)v;
-        if (waimmortal_textIsOSUpdateWarning(lbl.text) ||
-            waimmortal_textIsOSUpdateWarning(lbl.attributedText.string)) {
+        NSString *plain = lbl.text;
+        NSString *candidate = plain.length > 0 ? plain : lbl.attributedText.string;
+        if (waimmortal_textIsOSUpdateWarning(candidate)) {
             return YES;
         }
     } else if ([v isKindOfClass:[UITextView class]]) {
         UITextView *tv = (UITextView *)v;
-        if (waimmortal_textIsOSUpdateWarning(tv.text) ||
-            waimmortal_textIsOSUpdateWarning(tv.attributedText.string)) {
+        NSString *plain = tv.text;
+        NSString *candidate = plain.length > 0 ? plain : tv.attributedText.string;
+        if (waimmortal_textIsOSUpdateWarning(candidate)) {
             return YES;
         }
     } else if ([v isKindOfClass:[UIButton class]]) {
         UIButton *btn = (UIButton *)v;
-        if (waimmortal_textIsOSUpdateWarning(btn.currentTitle) ||
-            waimmortal_textIsOSUpdateWarning(btn.currentAttributedTitle.string)) {
+        NSString *plain = btn.currentTitle;
+        NSString *candidate = plain.length > 0 ? plain : btn.currentAttributedTitle.string;
+        if (waimmortal_textIsOSUpdateWarning(candidate)) {
             return YES;
         }
     } else {
         // Handles custom WhatsApp text views such as WDSAttributedLabel (UIView subclass with -text)
         // and WDSInsetBanner (with -config returning WDSBannerConfiguration having -title and -body).
-        if (waimmortal_textIsOSUpdateWarning(waimmortal_safeStringProperty(v, @selector(text))) ||
-            waimmortal_textIsOSUpdateWarning(waimmortal_safeStringProperty(v, @selector(attributedText)))) {
+        NSString *plain = waimmortal_safeStringProperty(v, @selector(text));
+        NSString *candidate = plain.length > 0 ? plain : waimmortal_safeStringProperty(v, @selector(attributedText));
+        if (waimmortal_textIsOSUpdateWarning(candidate)) {
             return YES;
         }
         id cfg = waimmortal_safeObjectProperty(v, NSSelectorFromString(@"config"));
@@ -999,6 +1004,70 @@ void waimmortal_collapseOSUpdateTableHeader(UITableView *tv) {
         }
     } else if (waimmortal_restoreCollapsedBannerViewIfNeeded(header)) {
         waimmortal_refreshTableHeaderIfNeeded(tv, header);
+    }
+}
+
+BOOL waimmortal_isBannerLikeClassName(NSString *className) {
+    if (!className.length) return NO;
+    return [className containsString:@"Banner"] ||
+           [className containsString:@"Notice"] ||
+           [className containsString:@"Promotion"];
+}
+
+static CFMutableDictionaryRef gWAIBannerClassCache = NULL;
+static os_unfair_lock gWAIBannerClassLock = OS_UNFAIR_LOCK_INIT;
+
+BOOL waimmortal_isBannerLikeClass(Class cls) {
+    if (!cls) return NO;
+    os_unfair_lock_lock(&gWAIBannerClassLock);
+    if (!gWAIBannerClassCache) {
+        gWAIBannerClassCache = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, NULL, NULL);
+    }
+    uintptr_t cached = (uintptr_t)CFDictionaryGetValue(gWAIBannerClassCache, (__bridge const void *)cls);
+    os_unfair_lock_unlock(&gWAIBannerClassLock);
+    if (cached) return cached == 2;
+
+    BOOL banner = waimmortal_isBannerLikeClassName(NSStringFromClass(cls));
+    os_unfair_lock_lock(&gWAIBannerClassLock);
+    CFDictionarySetValue(gWAIBannerClassCache, (__bridge const void *)cls, (const void *)(uintptr_t)(banner ? 2 : 1));
+    os_unfair_lock_unlock(&gWAIBannerClassLock);
+    return banner;
+}
+
+void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
+    if (!v || depth > 8) return;
+    if ([v isKindOfClass:[UITabBar class]] ||
+        [v isKindOfClass:[UINavigationBar class]]) {
+        return;
+    }
+    if ([v isKindOfClass:[UITableView class]]) {
+        UITableView *tv = (UITableView *)v;
+        waimmortal_collapseOSUpdateTableHeader(tv);
+        // Walk existing subviews without touching tv.visibleCells (which forces UITableView layout mid-layout).
+        for (UIView *sub in tv.subviews) {
+            waimmortal_scanAndHideOSUpdateBanner(sub, depth + 1);
+        }
+        return;
+    }
+    if ([v isKindOfClass:[UITableViewCell class]]) {
+        if (waimmortal_isBannerLikeClass([v class])) {
+            if (waimmortal_bannerViewContainsOSUpdateWarning(v, 0)) {
+                waimmortal_collapseBannerView(v);
+            } else {
+                waimmortal_restoreCollapsedBannerViewIfNeeded(v);
+            }
+        }
+        return;
+    }
+    if (waimmortal_isBannerLikeClass([v class])) {
+        if (waimmortal_bannerViewContainsOSUpdateWarning(v, 0)) {
+            waimmortal_collapseBannerView(v);
+            return;
+        }
+        waimmortal_restoreCollapsedBannerViewIfNeeded(v);
+    }
+    for (UIView *sub in v.subviews) {
+        waimmortal_scanAndHideOSUpdateBanner(sub, depth + 1);
     }
 }
 

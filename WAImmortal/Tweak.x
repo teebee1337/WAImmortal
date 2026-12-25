@@ -1139,8 +1139,21 @@ static void waimmortal_handleOutgoingMessageSent(id msg, id sender) {
 // mutating WAMessage.text, so forwarded, quoted, copied and searched text stays untouched.
 static const NSInteger kWAIRevokedBadgeTag = 88412;
 static char kWAIRevokedBadgeKey;
+static char kWAICellRevokedCacheKey;
 static NSHashTable<UIView *> *gWAITrackedMessageCells = nil;
 static atomic_bool gWAIHasShownAnyRevokedBadge = false;
+
+@interface WAImmortalCellRevokedCache : NSObject
+@property (nonatomic, weak) id cellData;
+@property (nonatomic) BOOL hadCellData;
+@property (nonatomic, weak) id focusedMessage;
+@property (nonatomic) BOOL hadFocused;
+@property (nonatomic) uint64_t generation;
+@property (nonatomic) BOOL hasRevoked;
+@end
+
+@implementation WAImmortalCellRevokedCache
+@end
 
 static NSString *waimmortal_revokedMessageKey(id message) {
     if (!message || waimmortal_isProxyObject(message)) return nil;
@@ -1181,9 +1194,11 @@ static BOOL waimmortal_isFromMeMessage(id message) {
 }
 
 static BOOL waimmortal_isMessageRevoked(id message) {
-    waimmortal_ensureRevokedLoaded();
     if (waimmortal_revokedStoreCount() == 0) return NO;
-    return waimmortal_isMessageRevokedByKey(waimmortal_revokedMessageKey(message));
+    NSString *key = waimmortal_revokedMessageKey(message);
+    return [NSThread isMainThread]
+        ? waimmortal_isMessageRevokedByKeyNonBlocking(key)
+        : waimmortal_isMessageRevokedByKey(key);
 }
 
 static void waimmortal_refreshTrackedMessageCells(void);
@@ -1201,23 +1216,57 @@ static NSHashTable<UIView *> *waimmortal_trackedMessageCells(void) {
     return gWAITrackedMessageCells;
 }
 
+static void waimmortal_invalidateCellRevokedCache(UIView *view) {
+    if (!view) return;
+    objc_setAssociatedObject(view, &kWAICellRevokedCacheKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 static BOOL waimmortal_cellHasRevokedMessage(UIView *target) {
-    waimmortal_ensureRevokedLoaded();
     if (waimmortal_revokedStoreCount() == 0 || !target) return NO;
+    uint64_t gen = waimmortal_revokedStoreGeneration();
     id cellData = waimmortal_safeObjectProperty(target, @selector(cellData));
+    id focused = waimmortal_safeObjectProperty(target, @selector(focusedMessage));
+    BOOL hadCellData = (cellData != nil);
+    BOOL hadFocused = (focused != nil);
+
+    WAImmortalCellRevokedCache *cache = objc_getAssociatedObject(target, &kWAICellRevokedCacheKey);
+    if (cache &&
+        cache.generation == gen &&
+        cache.cellData == cellData &&
+        cache.hadCellData == hadCellData &&
+        cache.focusedMessage == focused &&
+        cache.hadFocused == hadFocused) {
+        return cache.hasRevoked;
+    }
+
+    BOOL found = NO;
     if (cellData) {
         id messages = waimmortal_safeObjectProperty(cellData, @selector(messages));
         if ([messages isKindOfClass:[NSArray class]]) {
             for (id msg in (NSArray *)messages) {
-                if (waimmortal_isMessageRevoked(msg)) return YES;
+                if (waimmortal_isMessageRevoked(msg)) { found = YES; break; }
             }
         }
-        id single = waimmortal_safeObjectProperty(cellData, @selector(message));
-        if (single && waimmortal_isMessageRevoked(single)) return YES;
+        if (!found) {
+            id single = waimmortal_safeObjectProperty(cellData, @selector(message));
+            if (single && waimmortal_isMessageRevoked(single)) found = YES;
+        }
     }
-    id focused = waimmortal_safeObjectProperty(target, @selector(focusedMessage));
-    if (focused && waimmortal_isMessageRevoked(focused)) return YES;
-    return NO;
+    if (!found && focused && waimmortal_isMessageRevoked(focused)) {
+        found = YES;
+    }
+
+    if (!cache) {
+        cache = [[WAImmortalCellRevokedCache alloc] init];
+        objc_setAssociatedObject(target, &kWAICellRevokedCacheKey, cache, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    cache.cellData = cellData;
+    cache.hadCellData = hadCellData;
+    cache.focusedMessage = focused;
+    cache.hadFocused = hadFocused;
+    cache.generation = gen;
+    cache.hasRevoked = found;
+    return found;
 }
 
 static UIView *waimmortal_resolveRevokedBadgeTarget(UIView *view) {
@@ -1246,8 +1295,11 @@ static UIView *waimmortal_cachedRevokedBadge(UIView *host) {
 }
 
 static void waimmortal_hideRevokedBadgeOnView(UIView *view) {
-    if (!view || ![NSThread isMainThread] || !atomic_load(&gWAIHasShownAnyRevokedBadge)) return;
+    if (!view || ![NSThread isMainThread]) return;
+    waimmortal_invalidateCellRevokedCache(view);
+    if (!atomic_load(&gWAIHasShownAnyRevokedBadge)) return;
     UIView *target = waimmortal_resolveRevokedBadgeTarget(view);
+    if (target != view) waimmortal_invalidateCellRevokedCache(target);
     UIView *host = waimmortal_badgeHostForTarget(target);
     UIView *badge = waimmortal_cachedRevokedBadge(host);
     if (badge) badge.hidden = YES;
@@ -1295,8 +1347,10 @@ static void waimmortal_updateRevokedBadgeWithTarget(UIView *view, UIView *preRes
     BOOL antiRevokeOn = [WAImmortalSettings sharedSettings].antiRevoke;
     size_t revokedCount = 0;
     if (antiRevokeOn) {
-        waimmortal_ensureRevokedLoaded();
         revokedCount = waimmortal_revokedStoreCount();
+        waimmortal_preloadRevokedStoreAsyncWithCompletion(^{
+            waimmortal_refreshTrackedMessageCells();
+        });
     }
     if (!antiRevokeOn || revokedCount == 0) {
         if (!atomic_load(&gWAIHasShownAnyRevokedBadge)) {
@@ -1380,7 +1434,9 @@ static void waimmortal_updateRevokedBadgeWithTarget(UIView *view, UIView *preRes
     }
 
     badge.frame = CGRectMake(floor(bx), floor(by), bw, bh);
-    [host bringSubviewToFront:badge];
+    if (host.subviews.lastObject != badge) {
+        [host bringSubviewToFront:badge];
+    }
 }
 
 static void waimmortal_updateRevokedBadgeForView(UIView *view) {
@@ -1393,6 +1449,7 @@ static void waimmortal_refreshTrackedMessageCells(void) {
         return;
     }
     for (UIView *cell in waimmortal_trackedMessageCells().allObjects) {
+        waimmortal_invalidateCellRevokedCache(cell);
         waimmortal_updateRevokedBadgeForView(cell);
     }
 }
@@ -1428,13 +1485,19 @@ static void waimmortal_refreshTrackedMessageCells(void) {
 
 - (void)setCellData:(id)cellData bindingProps:(id)props alwaysHighlighted:(BOOL)highlighted highlightedWords:(id)words {
     %orig(cellData, props, highlighted, words);
-    if ([NSThread isMainThread]) [waimmortal_trackedMessageCells() addObject:self];
+    if ([NSThread isMainThread]) {
+        waimmortal_invalidateCellRevokedCache(self);
+        [waimmortal_trackedMessageCells() addObject:self];
+    }
     waimmortal_updateRevokedBadgeForView(self);
 }
 
 - (void)updateContainerViewWithCellData:(id)cellData bindingProps:(id)props {
     %orig(cellData, props);
-    if ([NSThread isMainThread]) [waimmortal_trackedMessageCells() addObject:self];
+    if ([NSThread isMainThread]) {
+        waimmortal_invalidateCellRevokedCache(self);
+        [waimmortal_trackedMessageCells() addObject:self];
+    }
     waimmortal_updateRevokedBadgeForView(self);
 }
 
@@ -1442,7 +1505,9 @@ static void waimmortal_refreshTrackedMessageCells(void) {
     %orig;
     if (!atomic_load(&gWAIHasShownAnyRevokedBadge)) {
         if (![WAImmortalSettings sharedSettings].antiRevoke) return;
-        waimmortal_ensureRevokedLoaded();
+        waimmortal_preloadRevokedStoreAsyncWithCompletion(^{
+            waimmortal_refreshTrackedMessageCells();
+        });
         if (waimmortal_revokedStoreCount() == 0) return;
     }
     UIView *target = waimmortal_resolveRevokedBadgeTarget(self);
@@ -1600,7 +1665,10 @@ static BOOL waimmortal_shouldBlockIncomingRevoke(WAMessage *message) {
             Class blkCls = NSClassFromString(@"NSBlock");
             if (!blkCls || [completion isKindOfClass:blkCls]) {
                 id completionCopy = [completion copy];
-                dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                dispatch_queue_t targetQueue = [NSThread isMainThread]
+                    ? dispatch_get_main_queue()
+                    : dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
+                dispatch_async(targetQueue, ^{
                     waimmortal_invokeDeleteExpiredCompletion(completionCopy);
                 });
             }
@@ -1900,9 +1968,7 @@ static NSUInteger waimmortal_computeClassFlags(Class cls) {
         [cName containsString:@"AIFloatingAction"]) {
         flags |= kWAIClassFlagMetaAI;
     }
-    if ([cName containsString:@"Banner"] ||
-        [cName containsString:@"Notice"] ||
-        [cName containsString:@"Promotion"]) {
+    if (waimmortal_isBannerLikeClassName(cName)) {
         flags |= kWAIClassFlagBanner;
     }
     if ([cName containsString:@"FloatingActionButtonViewController"]) {
@@ -2049,43 +2115,6 @@ static void waimmortal_updateMetaAIVisibility(void) {
         if ([vc respondsToSelector:@selector(setupMetaAIFloatingButton)]) {
             ((void (*)(id, SEL))objc_msgSend)(vc, @selector(setupMetaAIFloatingButton));
         }
-    }
-}
-
-static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
-    if (!v || depth > 8) return;
-    if ([v isKindOfClass:[UITabBar class]] ||
-        [v isKindOfClass:[UINavigationBar class]]) {
-        return;
-    }
-    if ([v isKindOfClass:[UITableView class]]) {
-        UITableView *tv = (UITableView *)v;
-        waimmortal_collapseOSUpdateTableHeader(tv);
-        // Walk existing subviews without touching tv.visibleCells (which forces UITableView layout mid-layout).
-        for (UIView *sub in tv.subviews) {
-            waimmortal_scanAndHideOSUpdateBanner(sub, depth + 1);
-        }
-        return;
-    }
-    if ([v isKindOfClass:[UITableViewCell class]]) {
-        if (waimmortal_classFlags([v class]) & kWAIClassFlagBanner) {
-            if (waimmortal_bannerViewContainsOSUpdateWarning(v, 0)) {
-                waimmortal_collapseBannerView(v);
-            } else {
-                waimmortal_restoreCollapsedBannerViewIfNeeded(v);
-            }
-        }
-        return;
-    }
-    if (waimmortal_classFlags([v class]) & kWAIClassFlagBanner) {
-        if (waimmortal_bannerViewContainsOSUpdateWarning(v, 0)) {
-            waimmortal_collapseBannerView(v);
-            return;
-        }
-        waimmortal_restoreCollapsedBannerViewIfNeeded(v);
-    }
-    for (UIView *sub in v.subviews) {
-        waimmortal_scanAndHideOSUpdateBanner(sub, depth + 1);
     }
 }
 
@@ -2891,7 +2920,10 @@ static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger 
             footer.frame = CGRectMake(0, 0, tv.bounds.size.width, prefH);
             __weak typeof(self) weakSelf = self;
             footer.tapHandler = ^{
-                [weakSelf showAllArchivedChats];
+                id vc = weakSelf;
+                if ([vc respondsToSelector:@selector(showAllArchivedChats)]) {
+                    [vc showAllArchivedChats];
+                }
             };
             tv.tableFooterView = footer;
         } else {
@@ -5750,6 +5782,16 @@ static BOOL waimmortal_anyOtherSceneActive(UIScene *excludedScene) {
     return NO;
 }
 
+static atomic_bool gWAISawSceneLifecycle = false;
+
+static BOOL waimmortal_usesSceneLifecycle(void) {
+    if (atomic_load(&gWAISawSceneLifecycle)) return YES;
+    if (@available(iOS 13.0, *)) {
+        return [UIApplication sharedApplication].connectedScenes.count > 0;
+    }
+    return NO;
+}
+
 %ctor {
     @autoreleasepool {
         if (waimmortal_isAppExtensionProcess() || waimmortal_disabledAtLaunch()) {
@@ -5764,7 +5806,9 @@ static BOOL waimmortal_anyOtherSceneActive(UIScene *excludedScene) {
         waimmortal_installCoreRuntimeHooks("WAImmortal");
         waimmortal_installViewOnceCountHooks();
         waimmortal_installProfilePhotoABHooks();
-        waimmortal_preloadRevokedStoreAsync();
+        waimmortal_preloadRevokedStoreAsyncWithCompletion(^{
+            waimmortal_refreshTrackedMessageCells();
+        });
 
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
         NSOperationQueue *mainQueue = [NSOperationQueue mainQueue];
@@ -5803,28 +5847,36 @@ static BOOL waimmortal_anyOtherSceneActive(UIScene *excludedScene) {
             }
         }];
         [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:mainQueue usingBlock:^(NSNotification * _Nonnull note) {
+            if (waimmortal_usesSceneLifecycle()) return;
             atomic_store(&gWAIAppIsActive, NO);
             waimmortal_clearCallBypassWindow();
             waimmortal_chatLockDidEnterBackground(nil);
             waimmortal_flushRevokedStoreIfNeeded();
         }];
         [nc addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:mainQueue usingBlock:^(NSNotification * _Nonnull note) {
+            if (waimmortal_usesSceneLifecycle()) return;
             atomic_store(&gWAIAppIsActive, NO);
             waimmortal_chatLockWillResignActive(nil);
         }];
         [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:mainQueue usingBlock:^(NSNotification * _Nonnull note) {
+            if (waimmortal_usesSceneLifecycle()) return;
             atomic_store(&gWAIAppIsActive, YES);
             gWAICachedBiometryName = nil;
             waimmortal_chatLockDidBecomeActive(nil);
         }];
         [nc addObserverForName:UIApplicationProtectedDataDidBecomeAvailable object:nil queue:mainQueue usingBlock:^(NSNotification * _Nonnull note) {
+            waimmortal_preloadRevokedStoreAsyncWithCompletion(^{
+                waimmortal_refreshTrackedMessageCells();
+            });
             waimmortal_flushRevokedStoreIfNeeded();
         }];
         [nc addObserverForName:UISceneWillDeactivateNotification object:nil queue:mainQueue usingBlock:^(NSNotification *note) {
+            atomic_store(&gWAISawSceneLifecycle, true);
             if (!waimmortal_anyOtherSceneActive(note.object)) atomic_store(&gWAIAppIsActive, NO);
             waimmortal_chatLockWillResignActive(note.object);
         }];
         [nc addObserverForName:UISceneDidEnterBackgroundNotification object:nil queue:mainQueue usingBlock:^(NSNotification *note) {
+            atomic_store(&gWAISawSceneLifecycle, true);
             if (!waimmortal_anyOtherSceneActive(note.object)) {
                 atomic_store(&gWAIAppIsActive, NO);
                 waimmortal_clearCallBypassWindow();
@@ -5833,6 +5885,7 @@ static BOOL waimmortal_anyOtherSceneActive(UIScene *excludedScene) {
             waimmortal_flushRevokedStoreIfNeeded();
         }];
         [nc addObserverForName:UISceneDidActivateNotification object:nil queue:mainQueue usingBlock:^(NSNotification *note) {
+            atomic_store(&gWAISawSceneLifecycle, true);
             atomic_store(&gWAIAppIsActive, YES);
             gWAICachedBiometryName = nil;
             waimmortal_chatLockDidBecomeActive(note.object);

@@ -7,6 +7,8 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <limits.h>
+#include <os/lock.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -190,6 +192,7 @@ static void waimmortal_safelyHookSymbol(const char *name, void *replacement, voi
 
     void *targetSym = sym;
     const uint32_t *targetInsnPtr = insnPtr;
+    const char *thunkDestName = NULL;
     uint32_t insn0 = 0;
     memcpy(&insn0, insnPtr, sizeof(insn0));
     // For replacement-only hooks (orig == NULL), follow a single same-image unconditional B thunk
@@ -202,21 +205,12 @@ static void waimmortal_safelyHookSymbol(const char *name, void *replacement, voi
         if (dladdr(insnPtr, &srcInfo) != 0 && dladdr(branchTarget, &dstInfo) != 0 &&
             srcInfo.dli_fbase != NULL && srcInfo.dli_fbase == dstInfo.dli_fbase) {
             targetInsnPtr = branchTarget;
+            thunkDestName = dstInfo.dli_sname;
 #if __has_feature(ptrauth_calls)
             targetSym = ptrauth_sign_unauthenticated((void *)branchTarget, ptrauth_key_asia, 0);
 #else
             targetSym = (void *)branchTarget;
 #endif
-        }
-    }
-
-    static uintptr_t hookedTargets[64];
-    static size_t hookedCount = 0;
-    uintptr_t targetAddr = (uintptr_t)targetInsnPtr;
-    for (size_t i = 0; i < hookedCount; i++) {
-        if (hookedTargets[i] == targetAddr) {
-            NSLog(@"[%s] Skipping already-hooked alias %s", logTag, name);
-            return;
         }
     }
 
@@ -227,11 +221,29 @@ static void waimmortal_safelyHookSymbol(const char *name, void *replacement, voi
         return;
     }
 
+    static os_unfair_lock gWAIHookedTargetsLock = OS_UNFAIR_LOCK_INIT;
+    static uintptr_t hookedTargets[64];
+    static size_t hookedCount = 0;
+    uintptr_t targetAddr = (uintptr_t)targetInsnPtr;
+    os_unfair_lock_lock(&gWAIHookedTargetsLock);
+    for (size_t i = 0; i < hookedCount; i++) {
+        if (hookedTargets[i] == targetAddr) {
+            os_unfair_lock_unlock(&gWAIHookedTargetsLock);
+            NSLog(@"[%s] Skipping already-hooked alias %s", logTag, name);
+            return;
+        }
+    }
     if (hookedCount < sizeof(hookedTargets) / sizeof(hookedTargets[0])) {
         hookedTargets[hookedCount++] = targetAddr;
     }
+    os_unfair_lock_unlock(&gWAIHookedTargetsLock);
+
     hookFn(targetSym, replacement, orig);
-    NSLog(@"[%s] Successfully hooked symbol %s%s", logTag, name, (targetInsnPtr != insnPtr) ? " (via thunk)" : "");
+    if (targetInsnPtr != insnPtr) {
+        NSLog(@"[%s] Successfully hooked symbol %s (via thunk -> %s)", logTag, name, thunkDestName ?: "unknown");
+    } else {
+        NSLog(@"[%s] Successfully hooked symbol %s", logTag, name);
+    }
 }
 
 static Method waimmortal_resolveInstanceMethod(Class cls, SEL sel) {
@@ -987,30 +999,6 @@ static void waimmortal_installCoreRuntimeHooks(const char *logTag) {
     inlineHook = (WAHookFnPtr)&MSHookFunction;
 #endif
 
-    struct waimmortal_rebinding rebindings[] = {
-        {"sysctlbyname", (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname},
-        {"sysctl", (void *)&_new_sysctl, (void **)&_orig_sysctl},
-        {"fopen", (void *)&_new_fopen, (void **)&_orig_fopen},
-        {"fopen$DARWIN_EXTSN", (void *)&_new_fopen_darwin_extsn, (void **)&_orig_fopen_darwin_extsn},
-        {"CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile},
-        {"WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion},
-        {"WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion},
-        {"WABuildHTTPUserAgentString", (void *)&_new_WABuildHTTPUserAgentString, (void **)&_orig_WABuildHTTPUserAgentString},
-        {"METAOSGetVersionString", (void *)&_new_METAOSGetVersionString, (void **)&_orig_METAOSGetVersionString},
-        {"WADeferredCheckMethodExistsInClass", (void *)&_new_WADeferredCheckMethodExistsInClass, NULL},
-        {"WAGetIsDeviceJailbroken", (void *)&_new_ReturnNO, NULL},
-        {"WADeferredCheckMethodExistsInClassFastCheck", (void *)&_new_ReturnNO, NULL},
-        {"METADeviceAppearsJailbroken", (void *)&_new_ReturnNO, NULL},
-        {"WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, NULL},
-        {"WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, NULL},
-        {"WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL},
-        {"WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL},
-        {"WAAppExpirationDate", (void *)&_new_FarFutureDate, NULL},
-        {"WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, NULL},
-        {"WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, NULL}
-    };
-    waimmortal_rebind_symbols(rebindings, sizeof(rebindings) / sizeof(rebindings[0]));
-
     if (inlineHook) {
         waimmortal_safelyHookSymbol("sysctlbyname", (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname, inlineHook, logTag);
         waimmortal_safelyHookSymbol("sysctl", (void *)&_new_sysctl, (void **)&_orig_sysctl, inlineHook, logTag);
@@ -1039,6 +1027,31 @@ static void waimmortal_installCoreRuntimeHooks(const char *logTag) {
         waimmortal_safelyHookSymbol("WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, NULL, inlineHook, logTag);
         waimmortal_safelyHookSymbol("WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, NULL, inlineHook, logTag);
     }
+
+    struct waimmortal_rebinding rebindings[] = {
+        {"sysctlbyname", (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname},
+        {"sysctl", (void *)&_new_sysctl, (void **)&_orig_sysctl},
+        {"fopen", (void *)&_new_fopen, (void **)&_orig_fopen},
+        {"fopen$DARWIN_EXTSN", (void *)&_new_fopen_darwin_extsn, (void **)&_orig_fopen_darwin_extsn},
+        {"CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile},
+        {"WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion},
+        {"WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion},
+        {"WABuildHTTPUserAgentString", (void *)&_new_WABuildHTTPUserAgentString, (void **)&_orig_WABuildHTTPUserAgentString},
+        {"METAOSGetVersionString", (void *)&_new_METAOSGetVersionString, (void **)&_orig_METAOSGetVersionString},
+        {"WADeferredCheckMethodExistsInClass", (void *)&_new_WADeferredCheckMethodExistsInClass, NULL},
+        {"WAGetIsDeviceJailbroken", (void *)&_new_ReturnNO, NULL},
+        {"WADeferredCheckMethodExistsInClassFastCheck", (void *)&_new_ReturnNO, NULL},
+        {"METADeviceAppearsJailbroken", (void *)&_new_ReturnNO, NULL},
+        {"WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, NULL},
+        {"WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, NULL},
+        {"WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL},
+        {"WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL},
+        {"WAAppExpirationDate", (void *)&_new_FarFutureDate, NULL},
+        {"WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, NULL},
+        {"WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, NULL}
+    };
+    atomic_thread_fence(memory_order_release);
+    waimmortal_rebind_symbols(rebindings, sizeof(rebindings) / sizeof(rebindings[0]));
 
     NSLog(@"[%s] Active spoof: network=%@ (%@), runtime=%@ (%@)", logTag, gNetworkOSVersion, gNetworkOSBuild, gRealVersionStr, gDeviceMachine);
 }

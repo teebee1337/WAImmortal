@@ -10,6 +10,7 @@
 #include <mach-o/loader.h>
 #include <mach-o/nlist.h>
 #include <os/lock.h>
+#include <stdatomic.h>
 #if __has_feature(ptrauth_calls)
 #include <ptrauth.h>
 #endif
@@ -27,11 +28,16 @@ void MSHookMessageEx(Class _class, SEL message, IMP hook, IMP *old) {
     }
     IMP origImp = method_getImplementation(method);
     const char *typeEncoding = method_getTypeEncoding(method);
-    if (class_addMethod(_class, message, hook, typeEncoding)) {
-        if (old) *old = origImp;
-    } else {
+    if (old) {
+        *old = origImp;
+        atomic_thread_fence(memory_order_release);
+    }
+    if (!class_addMethod(_class, message, hook, typeEncoding)) {
         IMP prev = method_setImplementation(method, hook);
-        if (old) *old = prev;
+        if (old && prev != origImp) {
+            *old = prev;
+            atomic_thread_fence(memory_order_release);
+        }
     }
 }
 #endif
@@ -44,6 +50,7 @@ struct rebindings_entry {
 
 static struct rebindings_entry *_rebindings_head = NULL;
 static os_unfair_lock _rebindings_lock = OS_UNFAIR_LOCK_INIT;
+static os_unfair_lock _rebind_patch_lock = OS_UNFAIR_LOCK_INIT;
 
 static int prepend_rebindings(struct rebindings_entry **rebindings_head,
                               struct waimmortal_rebinding rebindings[],
@@ -115,9 +122,9 @@ static void perform_rebinding_with_section(struct rebindings_entry *rebindings,
                     }
 #endif
                     if (cur->rebindings[j].replaced != NULL &&
-                        *(cur->rebindings[j].replaced) == NULL &&
+                        atomic_load_explicit((_Atomic(void *) *)cur->rebindings[j].replaced, memory_order_relaxed) == NULL &&
                         orig_val != cur->rebindings[j].replacement) {
-                        *(cur->rebindings[j].replaced) = orig_val;
+                        atomic_store_explicit((_Atomic(void *) *)cur->rebindings[j].replaced, orig_val, memory_order_release);
                     }
                     vm_address_t page = trunc_page((vm_address_t)&indirect_symbol_bindings[i]);
                     if (page != last_rw_page) {
@@ -143,7 +150,7 @@ static void perform_rebinding_with_section(struct rebindings_entry *rebindings,
                                                           ptrauth_key_asia, &indirect_symbol_bindings[i]);
                     }
 #endif
-                    indirect_symbol_bindings[i] = new_val;
+                    atomic_store_explicit((_Atomic(void *) *)&indirect_symbol_bindings[i], new_val, memory_order_release);
                     goto symbol_loop;
                 }
             }
@@ -258,7 +265,9 @@ static void _rebind_symbols_for_image(const struct mach_header *header, intptr_t
     struct rebindings_entry *head = _rebindings_head;
     os_unfair_lock_unlock(&_rebindings_lock);
     if (head) {
+        os_unfair_lock_lock(&_rebind_patch_lock);
         rebind_symbols_for_image(head, header, slide);
+        os_unfair_lock_unlock(&_rebind_patch_lock);
     }
 }
 

@@ -1,4 +1,5 @@
 #import "Settings.h"
+#import "WAAntiRevokeStore.h"
 #import "WAImmortalShared.h"
 #import "WAImmortalIconData.h"
 #import "WALocalizedStrings.h"
@@ -444,6 +445,7 @@ static UIColor *waimmortal_settingsSegmentSelectedColor(void) {
 
 @implementation WAImmortalSettingsViewController {
     NSString *_cachedBiometryName;
+    BOOL _authenticatingChatLock;
 }
 
 - (instancetype)init {
@@ -718,13 +720,33 @@ NSString *waimmortal_biometryName(void) {
         NSString *sub = WAI_LOC([NSString stringWithUTF8String:d->subtitleEN], [NSString stringWithUTF8String:d->subtitleTR]);
         cell.detailTextLabel.text = d->requiresBiometrySubtitle ? [NSString stringWithFormat:sub, [self biometryName]] : sub;
         BOOL isOn = [[s valueForKey:key] boolValue];
-        cell.accessoryView = [self makeToggleWithTag:d->tag isOn:isOn];
+        UISwitch *toggle = [self makeToggleWithTag:d->tag isOn:isOn];
+        if (d->requiresAuthOnDisable) {
+            toggle.enabled = !_authenticatingChatLock;
+        }
+        cell.accessoryView = toggle;
     }
     return cell;
 }
 
+- (NSIndexPath *)indexPathForPrefKey:(const char *)key {
+    if (!key) return nil;
+    for (size_t i = 0; i < kWAIPrefDescriptorCount; i++) {
+        if (strcmp(kWAIPrefDescriptors[i].key, key) == 0 &&
+            kWAIPrefDescriptors[i].section >= 0 &&
+            kWAIPrefDescriptors[i].row >= 0) {
+            return [NSIndexPath indexPathForRow:kWAIPrefDescriptors[i].row inSection:kWAIPrefDescriptors[i].section];
+        }
+    }
+    return nil;
+}
+
 - (void)changeChatLock:(UISwitch *)sender {
     WAImmortalSettings *settings = [WAImmortalSettings sharedSettings];
+    if (_authenticatingChatLock) {
+        [sender setOn:settings.lockAllChats animated:NO];
+        return;
+    }
     BOOL enabling = sender.isOn;
     LAContext *context = [[LAContext alloc] init];
     NSError *error = nil;
@@ -750,17 +772,27 @@ NSString *waimmortal_biometryName(void) {
         waimmortal_postSettingsChanged(@"lockAllChats");
         return;
     }
+    _authenticatingChatLock = YES;
     [sender setOn:YES animated:NO];
     sender.enabled = NO;
+    __weak typeof(self) weakSelf = self;
     [context evaluatePolicy:LAPolicyDeviceOwnerAuthentication localizedReason:WAI_LOC(@"Turn off Lock All Chats", @"Tüm Sohbetleri Kilitle özelliğini kapat")
                       reply:^(BOOL success, NSError *authError) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            sender.enabled = YES;
+            WAImmortalSettingsViewController *strongSelf = weakSelf;
             if (success) {
                 settings.lockAllChats = NO;
                 [settings saveSettings];
-                [sender setOn:NO animated:YES];
                 waimmortal_postSettingsChanged(@"lockAllChats");
+            }
+            if (!strongSelf) return;
+            strongSelf->_authenticatingChatLock = NO;
+            if (!strongSelf.isViewLoaded) return;
+            NSIndexPath *ip = [strongSelf indexPathForPrefKey:"lockAllChats"];
+            if (ip && [strongSelf.tableView.indexPathsForVisibleRows containsObject:ip]) {
+                [strongSelf.tableView reloadRowsAtIndexPaths:@[ip] withRowAnimation:UITableViewRowAnimationNone];
+            } else {
+                [strongSelf.tableView reloadData];
             }
         });
     }];
@@ -788,6 +820,7 @@ NSString *waimmortal_biometryName(void) {
     [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Later", @"Sonra") style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Close WhatsApp", @"WhatsApp'ı Kapat") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         [s synchronizeSettings];
+        waimmortal_flushRevokedStoreSync();
         exit(0);
     }]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -850,22 +883,27 @@ NSString *waimmortal_biometryName(void) {
         tf.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
         tf.autocorrectionType = UITextAutocorrectionTypeNo;
     }];
+    __weak UIAlertController *weakAlert = alert;
+    __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Save", @"Kaydet") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        UIAlertController *strongAlert = weakAlert;
+        WAImmortalSettingsViewController *strongSelf = weakSelf;
+        if (!strongAlert || !strongSelf) return;
         NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
-        NSString *ver = [alert.textFields[0].text stringByTrimmingCharactersInSet:ws] ?: @"";
-        NSString *bld = [alert.textFields[1].text stringByTrimmingCharactersInSet:ws] ?: @"";
+        NSString *ver = [strongAlert.textFields[0].text stringByTrimmingCharactersInSet:ws] ?: @"";
+        NSString *bld = [strongAlert.textFields[1].text stringByTrimmingCharactersInSet:ws] ?: @"";
         if (ver.length == 0 && bld.length == 0) {
             if (hasExisting || hasFileOnDisk) {
                 s.customSpoofVersion = @"";
                 s.customSpoofBuild = @"";
                 [s saveSettings];
-                BOOL fileRemoved = [self removeFileSpoofOverrideIfNeeded];
-                [self.tableView reloadData];
+                BOOL fileRemoved = [strongSelf removeFileSpoofOverrideIfNeeded];
+                [strongSelf.tableView reloadData];
                 if (!fileRemoved) {
-                    [self showFileOverrideRemovalFailedAlert];
+                    [strongSelf showFileOverrideRemovalFailedAlert];
                     return;
                 }
-                [self promptRestartForSpoofChange:WAI_LOC(@"Custom override cleared. Close WhatsApp now and reopen it manually to use the built-in spoof table.", @"Özel geçersiz kılma temizlendi. Yerleşik tabloyu kullanmak için WhatsApp'ı şimdi kapatıp tekrar açın.")];
+                [strongSelf promptRestartForSpoofChange:WAI_LOC(@"Custom override cleared. Close WhatsApp now and reopen it manually to use the built-in spoof table.", @"Özel geçersiz kılma temizlendi. Yerleşik tabloyu kullanmak için WhatsApp'ı şimdi kapatıp tekrar açın.")];
             }
             return;
         }
@@ -874,7 +912,7 @@ NSString *waimmortal_biometryName(void) {
                                                                          message:WAI_LOC(@"Use a numeric iOS version (like 27.3.2) and an alphanumeric build (like 24C105).", @"Sayısal bir iOS sürümü (örn. 27.3.2) ve alfasayısal bir yapı (örn. 24C105) girin.")
                                                                   preferredStyle:UIAlertControllerStyleAlert];
             [err addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"OK", @"Tamam") style:UIAlertActionStyleDefault handler:nil]];
-            [self presentViewController:err animated:YES completion:nil];
+            [strongSelf presentViewController:err animated:YES completion:nil];
             return;
         }
         NSString *realVer = waimmortal_activeRuntimeOSVersion();
@@ -883,32 +921,34 @@ NSString *waimmortal_biometryName(void) {
                                                                          message:[NSString stringWithFormat:WAI_LOC(@"Custom iOS version must be %@ or newer.", @"Özel iOS sürümü %@ veya daha yeni olmalıdır."), realVer]
                                                                   preferredStyle:UIAlertControllerStyleAlert];
             [err addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"OK", @"Tamam") style:UIAlertActionStyleDefault handler:nil]];
-            [self presentViewController:err animated:YES completion:nil];
+            [strongSelf presentViewController:err animated:YES completion:nil];
             return;
         }
         s.customSpoofVersion = ver;
         s.customSpoofBuild = bld;
         [s saveSettings];
-        BOOL fileRemoved = [self removeFileSpoofOverrideIfNeeded];
-        [self.tableView reloadData];
+        BOOL fileRemoved = [strongSelf removeFileSpoofOverrideIfNeeded];
+        [strongSelf.tableView reloadData];
         if (!fileRemoved) {
-            [self showFileOverrideRemovalFailedAlert];
+            [strongSelf showFileOverrideRemovalFailedAlert];
             return;
         }
-        [self promptRestartForSpoofChange:WAI_LOC(@"Custom spoof override saved. Close WhatsApp now and reopen it manually to apply.", @"Özel sürüm geçersiz kılma kaydedildi. Uygulamak için WhatsApp'ı şimdi kapatıp tekrar açın.")];
+        [strongSelf promptRestartForSpoofChange:WAI_LOC(@"Custom spoof override saved. Close WhatsApp now and reopen it manually to apply.", @"Özel sürüm geçersiz kılma kaydedildi. Uygulamak için WhatsApp'ı şimdi kapatıp tekrar açın.")];
     }]];
     if (hasExisting || hasFileOnDisk) {
         [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Clear", @"Temizle") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+            WAImmortalSettingsViewController *strongSelf = weakSelf;
+            if (!strongSelf) return;
             s.customSpoofVersion = @"";
             s.customSpoofBuild = @"";
             [s saveSettings];
-            BOOL fileRemoved = [self removeFileSpoofOverrideIfNeeded];
-            [self.tableView reloadData];
+            BOOL fileRemoved = [strongSelf removeFileSpoofOverrideIfNeeded];
+            [strongSelf.tableView reloadData];
             if (!fileRemoved) {
-                [self showFileOverrideRemovalFailedAlert];
+                [strongSelf showFileOverrideRemovalFailedAlert];
                 return;
             }
-            [self promptRestartForSpoofChange:WAI_LOC(@"Custom override cleared. Close WhatsApp now and reopen it manually to use the built-in spoof table.", @"Özel geçersiz kılma temizlendi. Yerleşik tabloyu kullanmak için WhatsApp'ı şimdi kapatıp tekrar açın.")];
+            [strongSelf promptRestartForSpoofChange:WAI_LOC(@"Custom override cleared. Close WhatsApp now and reopen it manually to use the built-in spoof table.", @"Özel geçersiz kılma temizlendi. Yerleşik tabloyu kullanmak için WhatsApp'ı şimdi kapatıp tekrar açın.")];
         }]];
     }
     [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Cancel", @"İptal") style:UIAlertActionStyleCancel handler:nil]];
@@ -959,18 +999,21 @@ NSString *waimmortal_biometryName(void) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:WAI_LOC(@"Reset Settings?", @"Ayarlar Sıfırlansın mı?")
                                                                    message:WAI_LOC(@"All WAImmortal options will return to their default values.", @"Tüm WAImmortal seçenekleri varsayılan değerlerine dönecek.")
                                                             preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Cancel", @"İptal") style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Reset", @"Sıfırla") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        WAImmortalSettingsViewController *strongSelf = weakSelf;
+        if (!strongSelf) return;
         WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
         if (!s.lockAllChats) {
-            [self performResetToDefaults];
+            [strongSelf performResetToDefaults];
             return;
         }
         LAContext *context = [[LAContext alloc] init];
         NSError *err = nil;
         if (![context canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&err]) {
             if (err && err.code == LAErrorPasscodeNotSet) {
-                [self performResetToDefaults];
+                [strongSelf performResetToDefaults];
                 return;
             }
             NSString *message = (err.localizedDescription.length > 0)
@@ -980,14 +1023,15 @@ NSString *waimmortal_biometryName(void) {
                                                                                message:message
                                                                         preferredStyle:UIAlertControllerStyleAlert];
             [failAlert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"OK", @"Tamam") style:UIAlertActionStyleDefault handler:nil]];
-            [self presentViewController:failAlert animated:YES completion:nil];
+            [strongSelf presentViewController:failAlert animated:YES completion:nil];
             return;
         }
         [context evaluatePolicy:LAPolicyDeviceOwnerAuthentication localizedReason:WAI_LOC(@"Reset WAImmortal settings", @"WAImmortal ayarlarını sıfırla")
                           reply:^(BOOL success, NSError *authError) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (success) {
-                    [self performResetToDefaults];
+                WAImmortalSettingsViewController *replySelf = weakSelf;
+                if (success && replySelf) {
+                    [replySelf performResetToDefaults];
                 }
             });
         }];

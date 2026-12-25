@@ -18,7 +18,10 @@ static BOOL gWAIRevokedLoadInProgress = NO;
 static uint64_t gWAIRevokedLastLoadAttemptNs = 0;
 static NSUInteger gWAIRevokedRetryCount = 0;
 static atomic_size_t gWAIRevokedCount = 0;
+static atomic_uint_fast64_t gWAIRevokedGeneration = 1;
 static atomic_int gWAIRevokedLoadState = kWAIRevokedStateUnloaded;
+static atomic_bool gWAIPreloadInFlight = false;
+static char kWAIRevokedPersistQueueKey;
 static const NSUInteger kWAIMaxRevokedKeys = 5000;
 static const NSUInteger kWAIMaxRevokedWriteRetries = 3;
 static const uint64_t kWAILoadRetryIntervalNs = 2000000000ULL;
@@ -34,12 +37,17 @@ static dispatch_queue_t waimmortal_revokedPersistQueue(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         queue = dispatch_queue_create("com.turkbro.waimmortal.revoked.persist", DISPATCH_QUEUE_SERIAL);
+        dispatch_queue_set_specific(queue, &kWAIRevokedPersistQueueKey, &kWAIRevokedPersistQueueKey, NULL);
     });
     return queue;
 }
 
 size_t waimmortal_revokedStoreCount(void) {
     return atomic_load(&gWAIRevokedCount);
+}
+
+uint64_t waimmortal_revokedStoreGeneration(void) {
+    return (uint64_t)atomic_load(&gWAIRevokedGeneration);
 }
 
 static BOOL waimmortal_loadRevokedStore(BOOL force) {
@@ -81,6 +89,17 @@ static BOOL waimmortal_loadRevokedStore(BOOL force) {
                     }
                 }
                 loadSucceeded = YES;
+            } else {
+                NSString *corruptPath = [path stringByAppendingString:@".corrupt"];
+                NSFileManager *fm = [NSFileManager defaultManager];
+                [fm removeItemAtPath:corruptPath error:nil];
+                NSError *moveErr = nil;
+                if (![fm moveItemAtPath:path toPath:corruptPath error:&moveErr]) {
+                    [fm removeItemAtPath:path error:nil];
+                }
+                NSLog(@"[WAImmortal] Quarantined corrupt revoked_messages.plist (%@) and reset store", moveErr ? moveErr.localizedDescription : @"moved to .corrupt");
+                loaded = [NSMutableOrderedSet orderedSet];
+                loadSucceeded = YES;
             }
         } else if ([readErr.domain isEqualToString:NSCocoaErrorDomain] &&
                    readErr.code == NSFileReadNoSuchFileError &&
@@ -107,6 +126,9 @@ static BOOL waimmortal_loadRevokedStore(BOOL force) {
         }
         gWAIRevokedKeys = loaded;
         atomic_store(&gWAIRevokedCount, (size_t)loaded.count);
+        if (loaded.count > 0) {
+            atomic_fetch_add(&gWAIRevokedGeneration, 1);
+        }
         if (mergedInMemory) {
             gWAIRevokedDirty = YES;
         }
@@ -118,10 +140,21 @@ static BOOL waimmortal_loadRevokedStore(BOOL force) {
     return loadSucceeded;
 }
 
-void waimmortal_preloadRevokedStoreAsync(void) {
+void waimmortal_preloadRevokedStoreAsyncWithCompletion(void (^onLoaded)(void)) {
+    if (atomic_load(&gWAIRevokedLoadState) == kWAIRevokedStateLoaded) return;
+    if (atomic_exchange(&gWAIPreloadInFlight, true)) return;
+    void (^completionCopy)(void) = [onLoaded copy];
     dispatch_async(waimmortal_revokedPersistQueue(), ^{
-        waimmortal_ensureRevokedLoaded();
+        BOOL loaded = waimmortal_loadRevokedStore(NO);
+        atomic_store(&gWAIPreloadInFlight, false);
+        if (loaded && completionCopy) {
+            dispatch_async(dispatch_get_main_queue(), completionCopy);
+        }
     });
+}
+
+void waimmortal_preloadRevokedStoreAsync(void) {
+    waimmortal_preloadRevokedStoreAsyncWithCompletion(nil);
 }
 
 void waimmortal_ensureRevokedLoaded(void) {
@@ -129,13 +162,17 @@ void waimmortal_ensureRevokedLoaded(void) {
     waimmortal_loadRevokedStore(NO);
 }
 
-BOOL waimmortal_isMessageRevokedByKey(NSString *key) {
-    waimmortal_ensureRevokedLoaded();
+BOOL waimmortal_isMessageRevokedByKeyNonBlocking(NSString *key) {
     if (atomic_load(&gWAIRevokedCount) == 0 || !key.length) return NO;
     os_unfair_lock_lock(&gWAIRevokedLock);
     BOOL found = [gWAIRevokedKeys containsObject:key];
     os_unfair_lock_unlock(&gWAIRevokedLock);
     return found;
+}
+
+BOOL waimmortal_isMessageRevokedByKey(NSString *key) {
+    waimmortal_ensureRevokedLoaded();
+    return waimmortal_isMessageRevokedByKeyNonBlocking(key);
 }
 
 static void waimmortal_writeRevokedStoreNow(void) {
@@ -161,7 +198,12 @@ static void waimmortal_writeRevokedStoreNow(void) {
     if (!path.length) return;
     NSString *dir = [path stringByDeletingLastPathComponent];
     [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-    if ([snapshot writeToFile:path atomically:YES]) {
+    NSError *serErr = nil;
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:snapshot
+                                                              format:NSPropertyListBinaryFormat_v1_0
+                                                             options:0
+                                                               error:&serErr];
+    if (data && [data writeToFile:path options:NSDataWritingAtomic error:nil]) {
         [[NSURL fileURLWithPath:path] setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
         os_unfair_lock_lock(&gWAIRevokedLock);
         gWAIRevokedRetryCount = 0;
@@ -220,6 +262,22 @@ void waimmortal_flushRevokedStoreIfNeeded(void) {
     });
 }
 
+void waimmortal_flushRevokedStoreSync(void) {
+    os_unfair_lock_lock(&gWAIRevokedLock);
+    BOOL dirty = gWAIRevokedDirty;
+    os_unfair_lock_unlock(&gWAIRevokedLock);
+    if (!dirty) return;
+
+    dispatch_queue_t q = waimmortal_revokedPersistQueue();
+    if (dispatch_get_specific(&kWAIRevokedPersistQueueKey) == &kWAIRevokedPersistQueueKey) {
+        waimmortal_writeRevokedStoreNow();
+    } else {
+        dispatch_sync(q, ^{
+            waimmortal_writeRevokedStoreNow();
+        });
+    }
+}
+
 void waimmortal_markMessageRevokedByKey(NSString *key, void (^onAdded)(void)) {
     if (!key.length) return;
     waimmortal_ensureRevokedLoaded();
@@ -233,6 +291,7 @@ void waimmortal_markMessageRevokedByKey(NSString *key, void (^onAdded)(void)) {
             [gWAIRevokedKeys removeObjectAtIndex:0];
         }
         atomic_store(&gWAIRevokedCount, (size_t)gWAIRevokedKeys.count);
+        atomic_fetch_add(&gWAIRevokedGeneration, 1);
         gWAIRevokedDirty = YES;
         gWAIRevokedRetryCount = 0;
         added = YES;
