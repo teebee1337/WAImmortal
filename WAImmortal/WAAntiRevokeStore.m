@@ -20,7 +20,9 @@ static NSUInteger gWAIRevokedRetryCount = 0;
 static atomic_size_t gWAIRevokedCount = 0;
 static atomic_uint_fast64_t gWAIRevokedGeneration = 1;
 static atomic_int gWAIRevokedLoadState = kWAIRevokedStateUnloaded;
-static atomic_bool gWAIPreloadInFlight = false;
+static BOOL gWAIPreloadInFlight = NO;
+static BOOL gWAIPreloadForcePending = NO;
+static NSMutableArray<void (^)(void)> *gWAIPreloadCompletions = nil;
 static char kWAIRevokedPersistQueueKey;
 static const NSUInteger kWAIMaxRevokedKeys = 5000;
 static const NSUInteger kWAIMaxRevokedWriteRetries = 3;
@@ -94,12 +96,13 @@ static BOOL waimmortal_loadRevokedStore(BOOL force) {
                 NSFileManager *fm = [NSFileManager defaultManager];
                 [fm removeItemAtPath:corruptPath error:nil];
                 NSError *moveErr = nil;
-                if (![fm moveItemAtPath:path toPath:corruptPath error:&moveErr]) {
-                    [fm removeItemAtPath:path error:nil];
+                if ([fm moveItemAtPath:path toPath:corruptPath error:&moveErr]) {
+                    NSLog(@"[WAImmortal] Quarantined corrupt revoked_messages.plist to .corrupt and reset store");
+                    loaded = [NSMutableOrderedSet orderedSet];
+                    loadSucceeded = YES;
+                } else {
+                    NSLog(@"[WAImmortal] Failed to quarantine corrupt revoked_messages.plist (%@); keeping original file untouched", moveErr.localizedDescription ?: @"unknown error");
                 }
-                NSLog(@"[WAImmortal] Quarantined corrupt revoked_messages.plist (%@) and reset store", moveErr ? moveErr.localizedDescription : @"moved to .corrupt");
-                loaded = [NSMutableOrderedSet orderedSet];
-                loadSucceeded = YES;
             }
         } else if ([readErr.domain isEqualToString:NSCocoaErrorDomain] &&
                    readErr.code == NSFileReadNoSuchFileError &&
@@ -140,17 +143,72 @@ static BOOL waimmortal_loadRevokedStore(BOOL force) {
     return loadSucceeded;
 }
 
-void waimmortal_preloadRevokedStoreAsyncWithCompletion(void (^onLoaded)(void)) {
+static void waimmortal_preloadRevokedStoreAsyncInternal(BOOL force, void (^onLoaded)(void)) {
     if (atomic_load(&gWAIRevokedLoadState) == kWAIRevokedStateLoaded) return;
-    if (atomic_exchange(&gWAIPreloadInFlight, true)) return;
-    void (^completionCopy)(void) = [onLoaded copy];
+
+    os_unfair_lock_lock(&gWAIRevokedLock);
+    if (atomic_load(&gWAIRevokedLoadState) == kWAIRevokedStateLoaded) {
+        os_unfair_lock_unlock(&gWAIRevokedLock);
+        return;
+    }
+    if (onLoaded) {
+        if (!gWAIPreloadCompletions) {
+            gWAIPreloadCompletions = [NSMutableArray array];
+        }
+        void (^copied)(void) = [onLoaded copy];
+        if (gWAIPreloadCompletions.count < 64 && ![gWAIPreloadCompletions containsObject:copied]) {
+            [gWAIPreloadCompletions addObject:copied];
+        }
+    }
+    if (force) {
+        gWAIPreloadForcePending = YES;
+    }
+    if (gWAIPreloadInFlight) {
+        os_unfair_lock_unlock(&gWAIRevokedLock);
+        return;
+    }
+    gWAIPreloadInFlight = YES;
+    BOOL shouldForce = force || gWAIPreloadForcePending;
+    gWAIPreloadForcePending = NO;
+    os_unfair_lock_unlock(&gWAIRevokedLock);
+
     dispatch_async(waimmortal_revokedPersistQueue(), ^{
-        BOOL loaded = waimmortal_loadRevokedStore(NO);
-        atomic_store(&gWAIPreloadInFlight, false);
-        if (loaded && completionCopy) {
-            dispatch_async(dispatch_get_main_queue(), completionCopy);
+        BOOL forceAttempt = shouldForce;
+        for (;;) {
+            BOOL loaded = waimmortal_loadRevokedStore(forceAttempt);
+            NSArray<void (^)(void)> *completions = nil;
+            os_unfair_lock_lock(&gWAIRevokedLock);
+            if (!loaded && gWAIPreloadForcePending) {
+                gWAIPreloadForcePending = NO;
+                forceAttempt = YES;
+                os_unfair_lock_unlock(&gWAIRevokedLock);
+                continue;
+            }
+            gWAIPreloadInFlight = NO;
+            gWAIPreloadForcePending = NO;
+            if (gWAIPreloadCompletions.count > 0) {
+                completions = [gWAIPreloadCompletions copy];
+                [gWAIPreloadCompletions removeAllObjects];
+            }
+            os_unfair_lock_unlock(&gWAIRevokedLock);
+            if (loaded && completions.count > 0) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    for (void (^block)(void) in completions) {
+                        block();
+                    }
+                });
+            }
+            break;
         }
     });
+}
+
+void waimmortal_preloadRevokedStoreAsyncWithCompletion(void (^onLoaded)(void)) {
+    waimmortal_preloadRevokedStoreAsyncInternal(NO, onLoaded);
+}
+
+void waimmortal_reloadRevokedStoreAfterUnlockAsync(void (^onLoaded)(void)) {
+    waimmortal_preloadRevokedStoreAsyncInternal(YES, onLoaded);
 }
 
 void waimmortal_preloadRevokedStoreAsync(void) {
@@ -176,7 +234,7 @@ BOOL waimmortal_isMessageRevokedByKey(NSString *key) {
 }
 
 static void waimmortal_writeRevokedStoreNow(void) {
-    // Never overwrite an existing store file whose initial load failed (e.g. Data Protection lock or corrupt plist).
+    // Never overwrite an existing store file whose initial load failed (e.g. Data Protection lock or failed quarantine).
     if (atomic_load(&gWAIRevokedLoadState) != kWAIRevokedStateLoaded &&
         !waimmortal_loadRevokedStore(YES)) {
         os_unfair_lock_lock(&gWAIRevokedLock);

@@ -695,7 +695,7 @@ NSString *waimmortal_biometryName(void) {
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
         cell.textLabel.text = WAI_LOC(@"Hook Status", @"Kanca Durumu");
         if (missing.count == 0) {
-            cell.detailTextLabel.text = [NSString stringWithFormat:WAI_LOC(@"All %lu checked hooks active", @"Kontrol edilen %lu kancanın tümü etkin"), (unsigned long)total];
+            cell.detailTextLabel.text = [NSString stringWithFormat:WAI_LOC(@"All %lu checked hooks matched", @"Kontrol edilen %lu kancanın tümü eşleşti"), (unsigned long)total];
             cell.accessoryType = UITableViewCellAccessoryCheckmark;
         } else {
             cell.textLabel.textColor = [UIColor systemOrangeColor];
@@ -960,7 +960,7 @@ NSString *waimmortal_biometryName(void) {
     NSUInteger total = waimmortal_checkedHooksCount();
     NSString *title = WAI_LOC(@"Hook Status", @"Kanca Durumu");
     NSString *msg = (missing.count == 0)
-        ? [NSString stringWithFormat:WAI_LOC(@"All %lu checked hooks are active on this WhatsApp version.", @"Kontrol edilen %lu kancanın tümü bu WhatsApp sürümünde etkin."), (unsigned long)total]
+        ? [NSString stringWithFormat:WAI_LOC(@"All %lu checked hook targets were found on this WhatsApp version.", @"Kontrol edilen %lu kanca hedefinin tümü bu WhatsApp sürümünde bulundu."), (unsigned long)total]
         : [NSString stringWithFormat:WAI_LOC(@"%lu of %lu checked hooks were not found on this WhatsApp build:\n\n%@", @"Kontrol edilen %lu / %lu kanca bu WhatsApp sürümünde bulunamadı:\n\n%@"), (unsigned long)missing.count, (unsigned long)total, [missing componentsJoinedByString:@"\n"]];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"OK", @"Tamam") style:UIAlertActionStyleDefault handler:nil]];

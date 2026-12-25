@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
 #import "../WAImmortal/WAImmortalShared.h"
@@ -921,35 +922,58 @@ static int checkChatLock(id settings) {
             }
         }));
     SEL change = NSSelectorFromString(@"changeChatLock:");
-    Method changeMethod = class_getInstanceMethod(NSClassFromString(@"WAImmortalSettingsViewController"), change);
+    Class settingsVCCls = NSClassFromString(@"WAImmortalSettingsViewController");
+    Method changeMethod = class_getInstanceMethod(settingsVCCls, change);
     CHECK(changeMethod);
     void (*changeLock)(id, SEL, id) = (void *)method_getImplementation(changeMethod);
-    WATestPresenter *presenter = [WATestPresenter new];
+    Class lockVCClass = NSClassFromString(@"WATestSettingsLockVC");
+    static BOOL lockVCPresented = NO;
+    if (!lockVCClass) {
+        lockVCClass = objc_allocateClassPair(settingsVCCls, "WATestSettingsLockVC", 0);
+        class_addMethod(lockVCClass, @selector(presentViewController:animated:completion:), imp_implementationWithBlock(^(id self, id vc, BOOL animated, void (^completion)(void)) {
+            lockVCPresented = YES;
+            if (completion) completion();
+        }), "v@:@B@?");
+        objc_registerClassPair(lockVCClass);
+    }
+    lockVCPresented = NO;
+    UITableViewController *lockVC = [lockVCClass new];
+    [lockVC loadViewIfNeeded];
+    lockVC.tableView.frame = CGRectMake(0, 0, 320, 800);
+    [lockVC.tableView layoutIfNeeded];
+    NSIndexPath *lockIP = ((NSIndexPath *(*)(id, SEL, const char *))objc_msgSend)(lockVC, NSSelectorFromString(@"indexPathForPrefKey:"), "lockAllChats");
+    CHECK(lockIP != nil);
     WATestSwitch *toggle = [WATestSwitch new];
     [settings setValue:@NO forKey:@"lockAllChats"];
     [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil];
     toggle.on = YES;
-    changeLock(presenter, change, toggle);
-    CHECK(presenter.presented && !toggle.isOn && ![[settings valueForKey:@"lockAllChats"] boolValue]);
+    changeLock(lockVC, change, toggle);
+    CHECK(lockVCPresented && !toggle.isOn && ![[settings valueForKey:@"lockAllChats"] boolValue]);
     available = YES;
     toggle.on = YES;
-    changeLock(presenter, change, toggle);
+    changeLock(lockVC, change, toggle);
     CHECK(toggle.isOn && [[settings valueForKey:@"lockAllChats"] boolValue]);
     toggle.on = NO;
-    changeLock(presenter, change, toggle);
+    changeLock(lockVC, change, toggle);
     settleMainQueue();
-    CHECK(requests == 1 && toggle.isOn && [[settings valueForKey:@"lockAllChats"] boolValue]);
+    {
+        UISwitch *rowSwitch = (UISwitch *)[lockVC tableView:lockVC.tableView cellForRowAtIndexPath:lockIP].accessoryView;
+        CHECK(requests == 1 && [[settings valueForKey:@"lockAllChats"] boolValue] && rowSwitch.isOn && rowSwitch.enabled);
+    }
     approved = YES;
     toggle.on = NO;
-    changeLock(presenter, change, toggle);
+    changeLock(lockVC, change, toggle);
     settleMainQueue();
-    CHECK(requests == 2 && !toggle.isOn && ![[settings valueForKey:@"lockAllChats"] boolValue]);
+    {
+        UISwitch *rowSwitch = (UISwitch *)[lockVC tableView:lockVC.tableView cellForRowAtIndexPath:lockIP].accessoryView;
+        CHECK(requests == 2 && ![[settings valueForKey:@"lockAllChats"] boolValue] && !rowSwitch.isOn && rowSwitch.enabled);
+    }
 
     [UIView setAnimationsEnabled:NO];
     WAChatViewController *chat = [WAChatViewController new];
     [chat loadViewIfNeeded];
     toggle.on = YES;
-    changeLock(presenter, change, toggle);
+    changeLock(lockVC, change, toggle);
     [chat viewWillAppear:NO];
     CHECK(chat.view.subviews.count == 1 && chat.view.subviews.firstObject.accessibilityViewIsModal);
     settleMainQueue();
@@ -977,11 +1001,11 @@ static int checkChatLock(id settings) {
 
     [chat viewDidDisappear:NO];
     toggle.on = NO;
-    changeLock(presenter, change, toggle);
+    changeLock(lockVC, change, toggle);
     settleMainQueue();
-    CHECK(requests == 4 && !toggle.isOn);
+    CHECK(requests == 4 && ![[settings valueForKey:@"lockAllChats"] boolValue]);
     toggle.on = YES;
-    changeLock(presenter, change, toggle);
+    changeLock(lockVC, change, toggle);
     [chat viewWillAppear:NO];
     CHECK(chat.view.subviews.count == 1);
     settleMainQueue();
@@ -994,12 +1018,12 @@ static int checkChatLock(id settings) {
     settleMainQueue();
     CHECK(requests == 6 && pendingUnlock && pendingChat.view.subviews.count == 1);
     toggle.on = NO;
-    changeLock(presenter, change, toggle);
+    changeLock(lockVC, change, toggle);
     settleMainQueue();
-    CHECK(requests == 7 && !toggle.isOn);
+    CHECK(requests == 7 && ![[settings valueForKey:@"lockAllChats"] boolValue]);
     void (^staleUnlock)(BOOL, NSError *) = pendingUnlock;
     toggle.on = YES;
-    changeLock(presenter, change, toggle);
+    changeLock(lockVC, change, toggle);
     [pendingChat viewWillAppear:NO];
     settleMainQueue();
     CHECK(requests == 8 && pendingUnlock != staleUnlock && pendingChat.view.subviews.count == 1);
@@ -1129,7 +1153,7 @@ static int checkChatLock(id settings) {
     available = NO;
     policyError = [NSError errorWithDomain:LAErrorDomain code:LAErrorPasscodeNotSet userInfo:nil];
     toggle.on = NO;
-    changeLock(presenter, change, toggle);
+    changeLock(lockVC, change, toggle);
     settleMainQueue();
     CHECK(!toggle.isOn && ![[settings valueForKey:@"lockAllChats"] boolValue]);
     CHECK([orphanedLockedChat.view viewWithTag:888777] == nil && detachNav.navigationBar.userInteractionEnabled);
@@ -1850,36 +1874,33 @@ static int checkFullFeatures(void) {
     [regMB viewWillAppear:NO];
     CHECK(regNav && regMB.navigationItem.rightBarButtonItems.count == 0);
     WAChatStorage *storage = [WAChatStorage new];
-    dispatch_semaphore_t delSem = dispatch_semaphore_create(0);
     __block BOOL deleteCompleted = NO;
+    __block BOOL deleteDone = NO;
+    __block BOOL deleteOnMain = NO;
     [storage deleteExpiredViewOnceContent:voMsg completion:^(BOOL ok) {
+        deleteOnMain = [NSThread isMainThread];
         deleteCompleted = ok;
-        dispatch_semaphore_signal(delSem);
+        deleteDone = YES;
     }];
-    CHECK(dispatch_semaphore_wait(delSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC))) == 0);
-    CHECK(deleteCompleted && storage.deletedViewOnceCount == 0);
+    CHECK(waitForCondition(2.0, ^BOOL{ return deleteDone; }));
+    CHECK(deleteOnMain && deleteCompleted && storage.deletedViewOnceCount == 0);
 
-    dispatch_semaphore_t errSem = dispatch_semaphore_create(0);
     __block BOOL errCompleted = NO;
     __block id receivedErr = [NSError errorWithDomain:@"test" code:1 userInfo:nil];
     [storage deleteExpiredViewOnceContent:voMsg completion:^(NSError *err) {
         receivedErr = err;
         errCompleted = YES;
-        dispatch_semaphore_signal(errSem);
     }];
-    CHECK(dispatch_semaphore_wait(errSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC))) == 0);
+    CHECK(waitForCondition(2.0, ^BOOL{ return errCompleted; }));
     CHECK(errCompleted && receivedErr == nil && storage.deletedViewOnceCount == 0);
 
-    dispatch_semaphore_t voidSem = dispatch_semaphore_create(0);
     __block BOOL voidCompleted = NO;
     [storage deleteExpiredViewOnceContent:voMsg completion:^{
         voidCompleted = YES;
-        dispatch_semaphore_signal(voidSem);
     }];
-    CHECK(dispatch_semaphore_wait(voidSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC))) == 0);
+    CHECK(waitForCondition(2.0, ^BOOL{ return voidCompleted; }));
     CHECK(voidCompleted && storage.deletedViewOnceCount == 0);
 
-    dispatch_semaphore_t twoObjSem = dispatch_semaphore_create(0);
     __block BOOL twoObjCompleted = NO;
     __block id gotObj1 = @"non-nil-1";
     __block id gotObj2 = @"non-nil-2";
@@ -1887,50 +1908,43 @@ static int checkFullFeatures(void) {
         gotObj1 = obj1;
         gotObj2 = obj2;
         twoObjCompleted = YES;
-        dispatch_semaphore_signal(twoObjSem);
     }];
-    CHECK(dispatch_semaphore_wait(twoObjSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC))) == 0);
+    CHECK(waitForCondition(2.0, ^BOOL{ return twoObjCompleted; }));
     CHECK(twoObjCompleted && gotObj1 == nil && gotObj2 == nil && storage.deletedViewOnceCount == 0);
 
-    dispatch_semaphore_t boolObjSem = dispatch_semaphore_create(0);
+    __block BOOL boolObjDone = NO;
     __block BOOL boolObjOk = NO;
     __block id boolObjErr = @"non-nil-err";
     [storage deleteExpiredViewOnceContent:voMsg completion:^(BOOL ok, NSError *err) {
         boolObjOk = ok;
         boolObjErr = err;
-        dispatch_semaphore_signal(boolObjSem);
+        boolObjDone = YES;
     }];
-    CHECK(dispatch_semaphore_wait(boolObjSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC))) == 0);
+    CHECK(waitForCondition(2.0, ^BOOL{ return boolObjDone; }));
     CHECK(boolObjOk && boolObjErr == nil && storage.deletedViewOnceCount == 0);
 
-    dispatch_semaphore_t structSem = dispatch_semaphore_create(0);
     __block BOOL structCalled = NO;
     [storage deleteExpiredViewOnceContent:voMsg completion:^(CGRect rect) {
         (void)rect;
         structCalled = YES;
-        dispatch_semaphore_signal(structSem);
     }];
-    CHECK(dispatch_semaphore_wait(structSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(100 * NSEC_PER_MSEC))) != 0);
+    settleMainQueue();
     CHECK(!structCalled && storage.deletedViewOnceCount == 0);
 
-    dispatch_semaphore_t fourArgSem = dispatch_semaphore_create(0);
     __block BOOL fourArgCalled = NO;
     [storage deleteExpiredViewOnceContent:voMsg completion:^(id a, id b, id c, id d) {
         (void)a; (void)b; (void)c; (void)d;
         fourArgCalled = YES;
-        dispatch_semaphore_signal(fourArgSem);
     }];
-    CHECK(dispatch_semaphore_wait(fourArgSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(100 * NSEC_PER_MSEC))) != 0);
+    settleMainQueue();
     CHECK(!fourArgCalled && storage.deletedViewOnceCount == 0);
 
-    dispatch_semaphore_t objRetSem = dispatch_semaphore_create(0);
     __block BOOL objRetCalled = NO;
     [storage deleteExpiredViewOnceContent:voMsg completion:^id(BOOL ok) {
         objRetCalled = YES;
-        dispatch_semaphore_signal(objRetSem);
         return @"ret";
     }];
-    CHECK(dispatch_semaphore_wait(objRetSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(100 * NSEC_PER_MSEC))) != 0);
+    settleMainQueue();
     CHECK(!objRetCalled && storage.deletedViewOnceCount == 0);
 
     Class settingsVCClass = NSClassFromString(@"WAImmortalSettingsViewController");
@@ -2714,10 +2728,14 @@ static int checkCorruptRevokedStore(void) {
 
     NSString *appSupport = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) firstObject];
     NSString *revokedPath = [[appSupport stringByAppendingPathComponent:@"WAImmortal"] stringByAppendingPathComponent:@"revoked_messages.plist"];
+    NSString *corruptPath = [revokedPath stringByAppendingString:@".corrupt"];
     NSData *corruptBytes = [@"CORRUPT_STORE_DO_NOT_CLOBBER" dataUsingEncoding:NSUTF8StringEncoding];
 
-    // Settle main queue; preload runs on the same serial queue as persist writes.
-    settleMainQueue();
+    // Wait for startup preload to quarantine the readable corrupt plist.
+    CHECK(waitForCondition(2.0, ^BOOL{
+        NSData *quarantined = [NSData dataWithContentsOfFile:corruptPath];
+        return [quarantined isEqualToData:corruptBytes];
+    }));
 
     WAChatStorage *storage = [WAChatStorage new];
     WAMessage *incoming = [WAMessage new];
@@ -2728,13 +2746,15 @@ static int checkCorruptRevokedStore(void) {
     [storage revokeIncomingMessage:incoming updatedStanzaID:nil outOfOrder:NO revokeDate:[NSDate date] deferAction:nil];
     CHECK(storage.revokedCount == 0);
 
-    // Trigger background flush and run main loop past the 1s debounced write timer.
+    // Background flush must write a binary plist while leaving the quarantined .corrupt copy intact.
     [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationDidEnterBackgroundNotification object:nil];
-    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.15]];
-
-    // Unreadable/corrupt file on disk MUST NOT be overwritten.
-    NSData *afterFlush = [NSData dataWithContentsOfFile:revokedPath];
-    CHECK([afterFlush isEqualToData:corruptBytes]);
+    CHECK(waitForCondition(2.0, ^BOOL{
+        NSData *rawPlist = [NSData dataWithContentsOfFile:revokedPath];
+        BOOL isBinary = rawPlist.length >= 8 && !memcmp(rawPlist.bytes, "bplist00", 8);
+        NSArray *persisted = [NSArray arrayWithContentsOfFile:revokedPath];
+        return isBinary && [persisted isKindOfClass:[NSArray class]] && [persisted containsObject:@"chat-corrupt|stanza-1"];
+    }));
+    CHECK([[NSData dataWithContentsOfFile:corruptPath] isEqualToData:corruptBytes]);
 
     // In-memory badge must still render for the newly revoked message.
     WAMessageBubbleTableViewCell *cell = [[WAMessageBubbleTableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"cmsg"];
@@ -2750,17 +2770,72 @@ static int checkCorruptRevokedStore(void) {
     UIView *badge = [cell.contentView viewWithTag:88412];
     CHECK(badge && !badge.hidden);
 
-    // Once the disk file becomes readable again (e.g. Data Protection unlock), ProtectedData notification
-    // must reload and merge prior keys with in-memory keys without waiting for backgrounding.
-    CHECK([@[@"prior-disk-key"] writeToFile:revokedPath atomically:YES]);
+    puts("PASS Anti-Revoke quarantines corrupt store, persists binary plist, and shows badge");
+    return 0;
+}
+
+static int checkLockedRevokedStore(void) {
+    Class settingsClass = NSClassFromString(@"WAImmortalSettings");
+    id settings = [(Class<WATestSettings>)settingsClass sharedSettings];
+    [settings setValue:@YES forKey:@"antiRevoke"];
+
+    NSString *appSupport = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) firstObject];
+    NSString *revokedPath = [[appSupport stringByAppendingPathComponent:@"WAImmortal"] stringByAppendingPathComponent:@"revoked_messages.plist"];
+
+    settleMainQueue();
+
+    WAChatStorage *storage = [WAChatStorage new];
+    WAMessage *incoming = [WAMessage new];
+    incoming.uniqueKey = @"chat-locked|stanza-1";
+    incoming.stanzaID = @"stanza-1";
+    incoming.chatJID = @"999@s.whatsapp.net";
+    incoming.isFromMe = NO;
+    [storage revokeIncomingMessage:incoming updatedStanzaID:nil outOfOrder:NO revokeDate:[NSDate date] deferAction:nil];
+    CHECK(storage.revokedCount == 0);
+
+    // Trigger background flush and run main loop past the 1s debounced write timer.
+    [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationDidEnterBackgroundNotification object:nil];
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.15]];
+
+    // Restore permissions and confirm the unreadable store was NOT overwritten.
+    CHECK(chmod(revokedPath.fileSystemRepresentation, 0644) == 0);
+    NSArray *beforeUnlock = [NSArray arrayWithContentsOfFile:revokedPath];
+    CHECK([beforeUnlock isKindOfClass:[NSArray class]] && [beforeUnlock isEqualToArray:@[@"prior-disk-key"]]);
+
+    // A cell for prior-disk-key must stay unbadged while the store is still unloaded.
+    WAMessage *priorMsg = [WAMessage new];
+    priorMsg.uniqueKey = @"prior-disk-key";
+    priorMsg.stanzaID = @"stanza-prior";
+    priorMsg.chatJID = @"999@s.whatsapp.net";
+    priorMsg.isFromMe = NO;
+    WAMessageBubbleTableViewCell *cell = [[WAMessageBubbleTableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"cmsg"];
+    cell.frame = CGRectMake(0, 0, 320, 64);
+    cell.contentView.frame = cell.bounds;
+    UIView *bubble = [[UIView alloc] initWithFrame:CGRectMake(12, 6, 180, 50)];
+    cell.containerView = bubble;
+    [cell.contentView addSubview:bubble];
+    WAChatCellData *cellData = [WAChatCellData new];
+    cellData.messages = @[priorMsg];
+    cell.cellData = cellData;
+    [cell layoutSubviews];
+    UIView *badgeBefore = [cell.contentView viewWithTag:88412];
+    CHECK(!badgeBefore || badgeBefore.hidden);
+
+    // Post ProtectedData notification immediately (within <2s of failed load) to verify throttle bypass & cell refresh.
     [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationProtectedDataDidBecomeAvailable object:nil];
+
     CHECK(waitForCondition(2.0, ^BOOL{
+        NSData *raw = [NSData dataWithContentsOfFile:revokedPath];
+        BOOL isBinary = raw.length >= 8 && !memcmp(raw.bytes, "bplist00", 8);
         NSArray *merged = [NSArray arrayWithContentsOfFile:revokedPath];
-        return [merged isKindOfClass:[NSArray class]] &&
+        UIView *badgeAfter = [cell.contentView viewWithTag:88412];
+        return isBinary &&
+               [merged isKindOfClass:[NSArray class]] &&
                [merged containsObject:@"prior-disk-key"] &&
-               [merged containsObject:@"chat-corrupt|stanza-1"];
+               [merged containsObject:@"chat-locked|stanza-1"] &&
+               badgeAfter && !badgeAfter.hidden;
     }));
-    puts("PASS Anti-Revoke refuses to overwrite unreadable store and merges on ProtectedData unlock");
+    puts("PASS Anti-Revoke refuses to overwrite unreadable store, bypasses retry throttle on ProtectedData unlock, and refreshes cells");
     return 0;
 }
 
@@ -2795,16 +2870,23 @@ int main(int argc, char **argv) {
         CHECK([NSHomeDirectory() isEqualToString:home] && getuid() == 501);
         BOOL disabled = !strcmp(argv[3], "off");
         BOOL corruptStore = !strcmp(argv[3], "corrupt");
+        BOOL lockedStore = !strcmp(argv[3], "locked");
         NSFileManager *files = NSFileManager.defaultManager;
         NSString *documents = [home stringByAppendingPathComponent:@"Documents"];
         CHECK([files createDirectoryAtPath:documents withIntermediateDirectories:YES attributes:nil error:nil]);
         if (disabled) CHECK([files createFileAtPath:[documents stringByAppendingPathComponent:@"WAImmortal.disabled"] contents:nil attributes:nil]);
-        if (corruptStore) {
+        if (corruptStore || lockedStore) {
             NSString *appSupport = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) firstObject];
             NSString *waiDir = [appSupport stringByAppendingPathComponent:@"WAImmortal"];
             CHECK([files createDirectoryAtPath:waiDir withIntermediateDirectories:YES attributes:nil error:nil]);
-            NSData *corruptBytes = [@"CORRUPT_STORE_DO_NOT_CLOBBER" dataUsingEncoding:NSUTF8StringEncoding];
-            CHECK([corruptBytes writeToFile:[waiDir stringByAppendingPathComponent:@"revoked_messages.plist"] atomically:YES]);
+            NSString *revokedPath = [waiDir stringByAppendingPathComponent:@"revoked_messages.plist"];
+            if (corruptStore) {
+                NSData *corruptBytes = [@"CORRUPT_STORE_DO_NOT_CLOBBER" dataUsingEncoding:NSUTF8StringEncoding];
+                CHECK([corruptBytes writeToFile:revokedPath atomically:YES]);
+            } else {
+                CHECK([@[@"prior-disk-key"] writeToFile:revokedPath atomically:YES]);
+                CHECK(chmod(revokedPath.fileSystemRepresentation, 0000) == 0);
+            }
         }
         NSOperatingSystemVersion os = NSProcessInfo.processInfo.operatingSystemVersion;
         NSString *version = UIDevice.currentDevice.systemVersion;
@@ -2949,6 +3031,8 @@ int main(int argc, char **argv) {
         CHECK(waimmortal_isUsableSpoofOverride(@"28.1.0", @"25A100", @"28.0.0"));
         if (corruptStore && NSClassFromString(@"WAImmortalSettings")) {
             CHECK(checkCorruptRevokedStore() == 0);
+        } else if (lockedStore && NSClassFromString(@"WAImmortalSettings")) {
+            CHECK(checkLockedRevokedStore() == 0);
         } else if (!disabled && NSClassFromString(@"WAImmortalSettings")) {
             CHECK(checkFullFeatures() == 0);
         }

@@ -1203,6 +1203,10 @@ static BOOL waimmortal_isMessageRevoked(id message) {
 
 static void waimmortal_refreshTrackedMessageCells(void);
 
+static void (^const kWAIRefreshTrackedCellsCompletion)(void) = ^{
+    waimmortal_refreshTrackedMessageCells();
+};
+
 static void waimmortal_markMessageRevoked(id message) {
     NSString *key = waimmortal_revokedMessageKey(message);
     if (!key.length) return;
@@ -1348,9 +1352,7 @@ static void waimmortal_updateRevokedBadgeWithTarget(UIView *view, UIView *preRes
     size_t revokedCount = 0;
     if (antiRevokeOn) {
         revokedCount = waimmortal_revokedStoreCount();
-        waimmortal_preloadRevokedStoreAsyncWithCompletion(^{
-            waimmortal_refreshTrackedMessageCells();
-        });
+        waimmortal_preloadRevokedStoreAsyncWithCompletion(kWAIRefreshTrackedCellsCompletion);
     }
     if (!antiRevokeOn || revokedCount == 0) {
         if (!atomic_load(&gWAIHasShownAnyRevokedBadge)) {
@@ -1505,9 +1507,7 @@ static void waimmortal_refreshTrackedMessageCells(void) {
     %orig;
     if (!atomic_load(&gWAIHasShownAnyRevokedBadge)) {
         if (![WAImmortalSettings sharedSettings].antiRevoke) return;
-        waimmortal_preloadRevokedStoreAsyncWithCompletion(^{
-            waimmortal_refreshTrackedMessageCells();
-        });
+        waimmortal_preloadRevokedStoreAsyncWithCompletion(kWAIRefreshTrackedCellsCompletion);
         if (waimmortal_revokedStoreCount() == 0) return;
     }
     UIView *target = waimmortal_resolveRevokedBadgeTarget(self);
@@ -2807,11 +2807,6 @@ static BOOL waimmortal_isTrailingEmptySection(UITableView *tableView, NSInteger 
     if (!waimmortal_isMainChatListVC(self)) return;
     [waimmortal_trackedChatListVCs() addObject:self];
     objc_setAssociatedObject(self, &kWAILastArchivedPosKey, @([WAImmortalSettings sharedSettings].archivedChatsPosition), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [[NSNotificationCenter defaultCenter] removeObserver:self name:WAImmortalSettingsChangedNotification object:nil];
-    [[NSNotificationCenter defaultCenter] addObserver:self
-                                             selector:@selector(waimmortal_handleSettingsChanged:)
-                                                 name:WAImmortalSettingsChangedNotification
-                                               object:nil];
 }
 
 %new
@@ -5806,9 +5801,7 @@ static BOOL waimmortal_usesSceneLifecycle(void) {
         waimmortal_installCoreRuntimeHooks("WAImmortal");
         waimmortal_installViewOnceCountHooks();
         waimmortal_installProfilePhotoABHooks();
-        waimmortal_preloadRevokedStoreAsyncWithCompletion(^{
-            waimmortal_refreshTrackedMessageCells();
-        });
+        waimmortal_preloadRevokedStoreAsyncWithCompletion(kWAIRefreshTrackedCellsCompletion);
 
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
         NSOperationQueue *mainQueue = [NSOperationQueue mainQueue];
@@ -5816,6 +5809,13 @@ static BOOL waimmortal_usesSceneLifecycle(void) {
         [nc addObserverForName:WAImmortalSettingsChangedNotification object:nil queue:mainQueue usingBlock:^(NSNotification * _Nonnull note) {
             NSString *changedKey = note.userInfo[WAImmortalSettingsChangedKeyUserInfoKey];
             BOOL all = (changedKey.length == 0);
+            if (all || [changedKey isEqualToString:@"archivedChatsPosition"]) {
+                for (UIViewController *vc in waimmortal_trackedChatListVCs().allObjects) {
+                    if ([vc respondsToSelector:@selector(waimmortal_handleSettingsChanged:)]) {
+                        [(id)vc waimmortal_handleSettingsChanged:note];
+                    }
+                }
+            }
             if (all || [changedKey isEqualToString:@"hideChannelsTab"] || [changedKey isEqualToString:@"hideCommunitiesTab"]) {
                 if (gActiveTabBarController) {
                     waimmortal_updateTabsForController(gActiveTabBarController);
@@ -5865,9 +5865,7 @@ static BOOL waimmortal_usesSceneLifecycle(void) {
             waimmortal_chatLockDidBecomeActive(nil);
         }];
         [nc addObserverForName:UIApplicationProtectedDataDidBecomeAvailable object:nil queue:mainQueue usingBlock:^(NSNotification * _Nonnull note) {
-            waimmortal_preloadRevokedStoreAsyncWithCompletion(^{
-                waimmortal_refreshTrackedMessageCells();
-            });
+            waimmortal_reloadRevokedStoreAfterUnlockAsync(kWAIRefreshTrackedCellsCompletion);
             waimmortal_flushRevokedStoreIfNeeded();
         }];
         [nc addObserverForName:UISceneWillDeactivateNotification object:nil queue:mainQueue usingBlock:^(NSNotification *note) {

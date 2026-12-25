@@ -1026,6 +1026,8 @@ static void waimmortal_installCoreRuntimeHooks(const char *logTag) {
         waimmortal_safelyHookSymbol("WAAppExpirationDate", (void *)&_new_FarFutureDate, NULL, inlineHook, logTag);
         waimmortal_safelyHookSymbol("WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, NULL, inlineHook, logTag);
         waimmortal_safelyHookSymbol("WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, NULL, inlineHook, logTag);
+    } else {
+        NSLog(@"[%s] MSHookFunction unavailable; relying on GOT rebinding only", logTag);
     }
 
     struct waimmortal_rebinding rebindings[] = {
