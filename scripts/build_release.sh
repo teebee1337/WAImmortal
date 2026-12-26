@@ -74,6 +74,7 @@ if [ "$SKIP_TESTS" -eq 0 ]; then
             python3 "$REPO_ROOT/tests/check_hooks.py" "${CHECK_IPAS[$i]}"
         done
     else
+        echo "WARNING: no base IPA found (pass --ipa PATH or set WA_CHECK_IPAS); skipping check_hooks.py" >&2
         bash "$REPO_ROOT/tests/run.sh"
     fi
 fi

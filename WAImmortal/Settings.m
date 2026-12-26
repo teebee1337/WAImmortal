@@ -446,6 +446,7 @@ static UIColor *waimmortal_settingsSegmentSelectedColor(void) {
 @implementation WAImmortalSettingsViewController {
     NSString *_cachedBiometryName;
     BOOL _authenticatingChatLock;
+    UIImageView *_headerIconView;
 }
 
 - (instancetype)init {
@@ -475,6 +476,7 @@ static UIColor *waimmortal_settingsSegmentSelectedColor(void) {
     header.backgroundColor = [UIColor clearColor];
 
     UIImageView *iconView = [[UIImageView alloc] init];
+    _headerIconView = iconView;
     iconView.image = waimmortal_appIconImage();
     iconView.contentMode = UIViewContentModeScaleAspectFill;
     iconView.layer.cornerRadius = 14.0;
@@ -526,6 +528,15 @@ static UIColor *waimmortal_settingsSegmentSelectedColor(void) {
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     _cachedBiometryName = waimmortal_biometryName();
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    if (@available(iOS 13.0, *)) {
+        if ([self.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:previousTraitCollection]) {
+            _headerIconView.layer.borderColor = waimmortal_settingsSeparatorColor().CGColor;
+        }
+    }
 }
 
 - (void)dismissSelf {
@@ -916,7 +927,8 @@ NSString *waimmortal_biometryName(void) {
             return;
         }
         NSString *realVer = waimmortal_activeRuntimeOSVersion();
-        if (realVer.length > 0 && [ver compare:realVer options:NSNumericSearch] == NSOrderedAscending) {
+        BOOL realIsNumeric = (realVer.length > 0 && [realVer characterAtIndex:0] >= '0' && [realVer characterAtIndex:0] <= '9');
+        if (realIsNumeric && [ver compare:realVer options:NSNumericSearch] == NSOrderedAscending) {
             UIAlertController *err = [UIAlertController alertControllerWithTitle:WAI_LOC(@"Version Too Old", @"Sürüm Çok Eski")
                                                                          message:[NSString stringWithFormat:WAI_LOC(@"Custom iOS version must be %@ or newer.", @"Özel iOS sürümü %@ veya daha yeni olmalıdır."), realVer]
                                                                   preferredStyle:UIAlertControllerStyleAlert];

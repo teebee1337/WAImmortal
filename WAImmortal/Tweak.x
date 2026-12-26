@@ -668,10 +668,14 @@ static WAImmortalPendingReceipt *waimmortal_pendingReceipt(id message, NSString 
     entry.jid = jid;
     if ([message isKindOfClass:[NSManagedObject class]]) {
         NSManagedObject *managed = message;
-        if (!managed.managedObjectContext || managed.objectID.isTemporaryID) return nil;
+        if (!managed.managedObjectContext) return nil;
         entry.context = managed.managedObjectContext;
         entry.coordinator = managed.managedObjectContext.persistentStoreCoordinator;
-        entry.objectID = managed.objectID;
+        if (managed.objectID.isTemporaryID) {
+            entry.legacyMessage = managed;
+        } else {
+            entry.objectID = managed.objectID;
+        }
     } else {
         entry.legacyMessage = message;
     }
@@ -710,6 +714,11 @@ static void waimmortal_sendReceiptBatch(XMPPConnectionMain *connection, NSArray<
             if (entry.objectID && context) {
                 NSManagedObject *resolved = [context existingObjectWithID:entry.objectID error:nil];
                 if (resolved && !resolved.isDeleted) message = resolved;
+            } else if ([message isKindOfClass:[NSManagedObject class]]) {
+                NSManagedObject *managed = (NSManagedObject *)message;
+                if (!context || managed.managedObjectContext != context || managed.isDeleted) {
+                    message = nil;
+                }
             }
             if (message) [messages addObject:message];
         }
@@ -884,10 +893,16 @@ static NSArray *waimmortal_filterOutgoingReceipts(XMPPConnectionMain *connection
         }
 
         WAImmortalPendingReceipt *entry = waimmortal_pendingReceipt(message, jid);
-        if (!entry) continue;
+        if (!entry) {
+            [passthrough addObject:message];
+            continue;
+        }
         @synchronized (waimmortal_receiptsLock()) {
             NSMutableDictionary *chats = waimmortal_connectionChats(connection, YES);
-            if (!chats) continue;
+            if (!chats) {
+                [passthrough addObject:message];
+                continue;
+            }
             NSMutableArray<WAImmortalPendingReceipt *> *queued = chats[jid];
             if (!queued) {
                 queued = [NSMutableArray array];
@@ -904,7 +919,10 @@ static NSArray *waimmortal_filterOutgoingReceipts(XMPPConnectionMain *connection
                 if (queued.count >= kWAImmortalMaxPendingReceiptsPerChat) {
                     NSUInteger oldest = 0;
                     while (oldest < queued.count && queued[oldest].flushing) oldest++;
-                    if (oldest == queued.count) continue;
+                    if (oldest == queued.count) {
+                        [passthrough addObject:message];
+                        continue;
+                    }
                     [queued removeObjectAtIndex:oldest];
                 }
                 [queued addObject:entry];
@@ -1351,12 +1369,12 @@ static void waimmortal_updateRevokedBadgeWithTarget(UIView *view, UIView *preRes
     BOOL antiRevokeOn = [WAImmortalSettings sharedSettings].antiRevoke;
     size_t revokedCount = 0;
     if (antiRevokeOn) {
-        revokedCount = waimmortal_revokedStoreCount();
         waimmortal_preloadRevokedStoreAsyncWithCompletion(kWAIRefreshTrackedCellsCompletion);
+        revokedCount = waimmortal_revokedStoreCount();
     }
     if (!antiRevokeOn || revokedCount == 0) {
         if (!atomic_load(&gWAIHasShownAnyRevokedBadge)) {
-            if ([view isKindOfClass:[UITableViewCell class]]) {
+            if ([view isKindOfClass:[UITableViewCell class]] || preResolvedTarget == view) {
                 [waimmortal_trackedMessageCells() addObject:view];
             }
             return;
@@ -1508,7 +1526,13 @@ static void waimmortal_refreshTrackedMessageCells(void) {
     if (!atomic_load(&gWAIHasShownAnyRevokedBadge)) {
         if (![WAImmortalSettings sharedSettings].antiRevoke) return;
         waimmortal_preloadRevokedStoreAsyncWithCompletion(kWAIRefreshTrackedCellsCompletion);
-        if (waimmortal_revokedStoreCount() == 0) return;
+        if (waimmortal_revokedStoreCount() == 0) {
+            UIView *target = waimmortal_resolveRevokedBadgeTarget(self);
+            if (target == self) {
+                [waimmortal_trackedMessageCells() addObject:self];
+            }
+            return;
+        }
     }
     UIView *target = waimmortal_resolveRevokedBadgeTarget(self);
     if (target == self) {
@@ -1660,17 +1684,44 @@ static BOOL waimmortal_shouldBlockIncomingRevoke(WAMessage *message) {
 }
 
 - (void)deleteExpiredViewOnceContent:(id)arg1 completion:(id)completion {
-    if ([WAImmortalSettings sharedSettings].antiViewOnce && !waimmortal_isFromMeMessage(arg1)) {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce) {
+        if ([arg1 isKindOfClass:[NSArray class]]) {
+            NSMutableArray *outgoingOnly = [NSMutableArray array];
+            for (id item in (NSArray *)arg1) {
+                if (waimmortal_isFromMeMessage(item)) {
+                    [outgoingOnly addObject:item];
+                }
+            }
+            if (outgoingOnly.count > 0) {
+                %orig(outgoingOnly, completion);
+                return;
+            }
+        } else if ([arg1 isKindOfClass:[NSSet class]]) {
+            NSMutableSet *outgoingOnly = [NSMutableSet set];
+            for (id item in (NSSet *)arg1) {
+                if (waimmortal_isFromMeMessage(item)) {
+                    [outgoingOnly addObject:item];
+                }
+            }
+            if (outgoingOnly.count > 0) {
+                %orig(outgoingOnly, completion);
+                return;
+            }
+        } else if (waimmortal_isFromMeMessage(arg1)) {
+            %orig(arg1, completion);
+            return;
+        }
         if (completion) {
             Class blkCls = NSClassFromString(@"NSBlock");
             if (!blkCls || [completion isKindOfClass:blkCls]) {
                 id completionCopy = [completion copy];
-                dispatch_queue_t targetQueue = [NSThread isMainThread]
-                    ? dispatch_get_main_queue()
-                    : dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
-                dispatch_async(targetQueue, ^{
+                if ([NSThread isMainThread]) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        waimmortal_invokeDeleteExpiredCompletion(completionCopy);
+                    });
+                } else {
                     waimmortal_invokeDeleteExpiredCompletion(completionCopy);
-                });
+                }
             }
         }
         return;
@@ -1839,6 +1890,52 @@ static BOOL waimmortal_shouldUnlockMediaActions(id msg) {
         return;
     }
     %orig(date, notify);
+}
+
+- (BOOL)isExpired {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce &&
+        !waimmortal_isFromMeMessage(self) &&
+        waimmortal_isRealViewOnce(self)) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (void)restoreStateFromViewOnceToEmphemeral {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce &&
+        !waimmortal_isFromMeMessage(self) &&
+        waimmortal_isRealViewOnce(self)) {
+        return;
+    }
+    %orig;
+}
+
+- (void)logMessageView {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce &&
+        !waimmortal_isFromMeMessage(self) &&
+        waimmortal_isRealViewOnce(self)) {
+        return;
+    }
+    %orig;
+}
+
+- (void)markMessageAsPlayedWithXMPPConnection:(id)connection {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce &&
+        !waimmortal_isFromMeMessage(self) &&
+        waimmortal_isRealViewOnce(self)) {
+        return;
+    }
+    %orig(connection);
+}
+
+- (void)setMessageStatus:(int)status allowExternalSideEffects:(BOOL)sideEffects allowsSendingStatusRegression:(BOOL)allowRegression receiptTimestamp:(id)timestamp {
+    if ((status == 5 || status == 14) &&
+        [WAImmortalSettings sharedSettings].antiViewOnce &&
+        !waimmortal_isFromMeMessage(self) &&
+        waimmortal_isRealViewOnce(self)) {
+        return;
+    }
+    %orig(status, sideEffects, allowRegression, timestamp);
 }
 
 - (BOOL)canSaveMedia {
@@ -3180,6 +3277,11 @@ static void waimmortal_saveMediaFileToPhotos(NSString *mediaPath) {
     }
     NSString *pathCopy = [mediaPath copy];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        struct stat st;
+        if (stat(pathCopy.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
+            waimmortal_finishPhotosSave(NO, nil);
+            return;
+        }
         NSString *ext = [pathCopy.pathExtension lowercaseString];
         NSData *data = nil;
         NSString *imageUTI = nil;
@@ -3231,15 +3333,28 @@ static void waimmortal_saveMediaFileToPhotos(NSString *mediaPath) {
             }
         } completionHandler:^(BOOL success, NSError * _Nullable error) {
             if (!success && imageUTI) {
-                // Photos rejected the original bytes: fall back to a re-encoded copy
-                UIImage *fallback = [UIImage imageWithData:data];
-                if (fallback) {
-                    [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
-                        [PHAssetChangeRequest creationRequestForAssetFromImage:fallback];
-                    } completionHandler:^(BOOL ok, NSError * _Nullable err) {
-                        waimmortal_finishPhotosSave(ok, nil);
-                    }];
-                    return;
+                BOOL denied = NO;
+                if (@available(iOS 14.0, *)) {
+                    PHAuthorizationStatus authStatus = [PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelAddOnly];
+                    denied = (authStatus == PHAuthorizationStatusDenied || authStatus == PHAuthorizationStatusRestricted);
+                } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+                    PHAuthorizationStatus authStatus = [PHPhotoLibrary authorizationStatus];
+#pragma clang diagnostic pop
+                    denied = (authStatus == PHAuthorizationStatusDenied || authStatus == PHAuthorizationStatusRestricted);
+                }
+                if (!denied) {
+                    // Photos rejected the original bytes: fall back to a re-encoded copy
+                    UIImage *fallback = [UIImage imageWithData:data];
+                    if (fallback) {
+                        [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
+                            [PHAssetChangeRequest creationRequestForAssetFromImage:fallback];
+                        } completionHandler:^(BOOL ok, NSError * _Nullable err) {
+                            waimmortal_finishPhotosSave(ok, nil);
+                        }];
+                        return;
+                    }
                 }
             }
             waimmortal_finishPhotosSave(success, tempVideoPath);
@@ -3434,6 +3549,34 @@ static void waimmortal_shareAudioFile(NSString *path, NSString *filenamePrefix, 
     });
 }
 
+static void waimmortal_saveOrShareMediaPath(NSString *path, BOOL knownAudio, NSString *audioPrefix, UIViewController *presenter) {
+    if (knownAudio || waimmortal_isAudioExtension(path.pathExtension)) {
+        waimmortal_shareAudioFile(path, audioPrefix, presenter);
+        return;
+    }
+    NSString *ext = [path.pathExtension lowercaseString];
+    if (ext.length > 0 && (waimmortal_isVideoExtension(ext) ||
+                           [ext isEqualToString:@"jpg"] || [ext isEqualToString:@"jpeg"] ||
+                           [ext isEqualToString:@"png"] || [ext isEqualToString:@"heic"] ||
+                           [ext isEqualToString:@"heif"] || [ext isEqualToString:@"webp"] ||
+                           [ext isEqualToString:@"gif"])) {
+        waimmortal_saveMediaFileToPhotos(path);
+        return;
+    }
+    NSString *pathCopy = [path copy];
+    NSString *prefixCopy = [audioPrefix copy];
+    __weak UIViewController *weakPresenter = presenter;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        if (waimmortal_isAudioHeaderAtPath(pathCopy)) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                waimmortal_shareAudioFile(pathCopy, prefixCopy, weakPresenter);
+            });
+        } else {
+            waimmortal_saveMediaFileToPhotos(pathCopy);
+        }
+    });
+}
+
 static void waimmortal_saveSelectedStatus(id item, id displayed, UIViewController *presenter) {
     @try {
         NSString *path = waimmortal_selectedStatusPath(item) ?: waimmortal_selectedStatusPath(displayed);
@@ -3443,14 +3586,8 @@ static void waimmortal_saveSelectedStatus(id item, id displayed, UIViewControlle
         }
         id msgA = waimmortal_unwrapMessageObject(item);
         id msgB = waimmortal_unwrapMessageObject(displayed);
-        if (waimmortal_isAudioExtension(path.pathExtension) ||
-            waimmortal_isVoiceOrAudioMessage(msgA) ||
-            waimmortal_isVoiceOrAudioMessage(msgB) ||
-            waimmortal_isAudioHeaderAtPath(path)) {
-            waimmortal_shareAudioFile(path, @"Status_Audio", presenter);
-            return;
-        }
-        waimmortal_saveMediaFileToPhotos(path);
+        BOOL knownAudio = waimmortal_isVoiceOrAudioMessage(msgA) || waimmortal_isVoiceOrAudioMessage(msgB);
+        waimmortal_saveOrShareMediaPath(path, knownAudio, @"Status_Audio", presenter);
     } @catch (NSException *exception) {
         waimmortal_showToastKind(WAI_LOC(@"Couldn't save to Photos", @"Fotoğraflara kaydedilemedi"), WAIToastKindError);
     }
@@ -3803,12 +3940,7 @@ static void waimmortal_saveViewOnceFromController(UIViewController *vc, id rawMs
             path = waimmortal_findActivePlayerFilePath(vc.viewIfLoaded, 0);
         }
         if (path.length > 0) {
-            NSString *ext = path.pathExtension;
-            if (waimmortal_isVoiceOrAudioMessage(msg) || waimmortal_isAudioExtension(ext) || waimmortal_isAudioHeaderAtPath(path)) {
-                waimmortal_shareAudioFile(path, @"ViewOnce_Audio", vc);
-                return;
-            }
-            waimmortal_saveMediaFileToPhotos(path);
+            waimmortal_saveOrShareMediaPath(path, waimmortal_isVoiceOrAudioMessage(msg), @"ViewOnce_Audio", vc);
             return;
         }
 
@@ -3924,7 +4056,8 @@ static void waimmortal_updateViewOnceSaveButton(UIViewController *vc, id explici
     UINavigationBar *navBar = vc.navigationController.navigationBar;
     BOOL navBarAcceptsButtons = ![vc respondsToSelector:@selector(shouldAddActionButtonsToNavbar)] ||
                                 [(WAGenericMediaBrowserViewController *)vc shouldAddActionButtonsToNavbar];
-    BOOL hasVisibleNavBar = (vc.navigationController != nil &&
+    BOOL isTopOfNav = (vc.navigationController != nil && vc.navigationController.topViewController == vc);
+    BOOL hasVisibleNavBar = (isTopOfNav &&
                              !vc.navigationController.navigationBarHidden &&
                              navBar != nil && !navBar.hidden && navBar.alpha > 0.05 &&
                              navBarAcceptsButtons);
@@ -4136,6 +4269,42 @@ static void waimmortal_updateViewOnceSaveButton(UIViewController *vc, id explici
 
 %end
 
+static BOOL waimmortal_hasViewOnceSaveParent(UIViewController *vc) {
+    Class voCls = NSClassFromString(@"WAViewOnceMessageViewController");
+    Class mbCls = NSClassFromString(@"WAMediaBrowserViewController");
+    UIViewController *p = vc.parentViewController;
+    while (p) {
+        if ((voCls && [p isKindOfClass:voCls]) || (mbCls && [p isKindOfClass:mbCls])) {
+            return YES;
+        }
+        p = p.parentViewController;
+    }
+    return NO;
+}
+
+@interface _TtC23WAViewOnceMessageViewer43ViewOnceMessageContentDisplayViewController : UIViewController
+@end
+
+%hook _TtC23WAViewOnceMessageViewer43ViewOnceMessageContentDisplayViewController
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig(animated);
+    if (![WAImmortalSettings sharedSettings].antiViewOnce) return;
+    if (waimmortal_hasViewOnceSaveParent(self)) {
+        if (self.viewIfLoaded) waimmortal_unprotectCaptureViews(self.viewIfLoaded, 0);
+        return;
+    }
+    waimmortal_updateViewOnceSaveButton(self, nil, YES, YES);
+}
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    if (![WAImmortalSettings sharedSettings].antiViewOnce || waimmortal_hasViewOnceSaveParent(self)) return;
+    waimmortal_updateViewOnceSaveButton(self, nil, YES, NO);
+}
+
+%end
+
 %hook WAGenericMediaBrowserViewController
 
 - (id)initWithGenericMediaManager:(id)mgr toolbar:(id)tb sendingWithForwardPicker:(BOOL)fwd isProtected:(BOOL)prot isReplyViewEnabled:(BOOL)rve isRepliesEnabled:(BOOL)re userContext:(id)ctx {
@@ -4158,9 +4327,35 @@ static void waimmortal_updateViewOnceSaveButton(UIViewController *vc, id explici
     return %orig;
 }
 
+- (BOOL)verifyScreenshotProtection {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce) return NO;
+    return %orig;
+}
+
+- (void)updateNavigationBarItems {
+    %orig;
+    waimmortal_updateViewOnceSaveButton(self, nil, NO, NO);
+}
+
+- (void)setFullScreen:(BOOL)fullScreen animated:(BOOL)animated {
+    %orig(fullScreen, animated);
+    waimmortal_updateViewOnceSaveButton(self, nil, NO, NO);
+}
+
 %end
 
 %hook WAMediaBrowserViewController
+
++ (id)newMediaBrowserViewControllerForMediaInMedia:(id)media sendingWithForwardPicker:(BOOL)fwd singleMediaManager:(BOOL)single mediaBrowserAdditionalMenuItemsProviding:(id)prov entryPoint:(long long)ep userContext:(id)ctx restrictsMediaActions:(BOOL)restricts {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce && waimmortal_isRealViewOnce(media)) {
+        restricts = NO;
+    }
+    id res = %orig(media, fwd, single, prov, ep, ctx, restricts);
+    if (res && media) {
+        objc_setAssociatedObject(res, &kWAIViewOnceMessageAssocKey, media, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return res;
+}
 
 - (id)initWithMediaManager:(id)mgr selectedMedia:(id)media sendingWithForwardPicker:(BOOL)fwd mediaBrowserAdditionalMenuItemsProviding:(id)prov entryPoint:(long long)ep userContext:(id)ctx disableActionAndForward:(BOOL)disableAction restrictsMediaActions:(BOOL)restricts {
     if ([WAImmortalSettings sharedSettings].antiViewOnce && waimmortal_isRealViewOnce(media)) {
@@ -4172,6 +4367,31 @@ static void waimmortal_updateViewOnceSaveButton(UIViewController *vc, id explici
         objc_setAssociatedObject(res, &kWAIViewOnceMessageAssocKey, media, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     return res;
+}
+
+- (BOOL)restrictsMediaActions {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce) {
+        id cand = waimmortal_currentViewOnceCandidate(self);
+        if (waimmortal_cachedIsCandidateViewOnce(self, cand)) {
+            return NO;
+        }
+    }
+    return %orig;
+}
+
+- (void)userDidTakeScreenshot:(id)note {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce) {
+        id cand = waimmortal_currentViewOnceCandidate(self);
+        if (waimmortal_cachedIsCandidateViewOnce(self, cand)) {
+            return;
+        }
+    }
+    %orig(note);
+}
+
+- (void)setFullScreen:(BOOL)fullScreen animated:(BOOL)animated {
+    %orig(fullScreen, animated);
+    waimmortal_updateViewOnceSaveButton(self, nil, NO, NO);
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -4879,7 +5099,7 @@ static NSArray<UIView *> *waimmortal_extraLockHostsForChat(UIViewController *vc)
 }
 
 static BOOL waimmortal_isChatActiveInHierarchy(UIViewController *vc, UIScene *scene) {
-    if (!vc) return NO;
+    if (!vc || vc.isBeingDismissed || vc.isMovingFromParentViewController) return NO;
     UIWindow *chatWindow = vc.viewIfLoaded.window;
     if (chatWindow && [waimmortal_visibleChatVCs() containsObject:vc]) {
         return !scene || chatWindow.windowScene == scene;
@@ -5103,6 +5323,7 @@ static void waimmortal_leaveLockedChat(UIViewController *vc) {
         // e.g. iPad split-view root: keep the overlay and disabled nav bar up so the user can tap to retry.
         return;
     }
+    [waimmortal_visibleChatVCs() removeObject:vc];
     waimmortal_setChatNavBarDisabled(vc, NO);
     if (canPop) {
         if (vc.presentedViewController && !vc.presentedViewController.isBeingDismissed) {
@@ -5120,8 +5341,9 @@ static void waimmortal_leaveLockedChat(UIViewController *vc) {
 }
 
 static void waimmortal_authenticateChat(UIViewController *vc) {
-    if (!vc || !waimmortal_chatNeedsUnlock(vc)) {
-        if (vc) waimmortal_removeChatLockOverlay(vc, NO);
+    if (!vc || vc.isBeingDismissed || vc.isMovingFromParentViewController) return;
+    if (!waimmortal_chatNeedsUnlock(vc)) {
+        waimmortal_removeChatLockOverlay(vc, NO);
         return;
     }
     waimmortal_showChatLockOverlay(vc);
@@ -5646,11 +5868,60 @@ static BOOL waimmortal_is64BitScalarType(char c) {
     return c == 'q' || c == 'Q' || c == 'l' || c == 'L';
 }
 
+static IMP _orig_WAMessage_isPastViewOnceWindow = NULL;
+static BOOL _new_WAMessage_isPastViewOnceWindow(id receiver, SEL _cmd) {
+    if ([WAImmortalSettings sharedSettings].antiViewOnce &&
+        !waimmortal_isFromMeMessage(receiver) &&
+        waimmortal_isRealViewOnce(receiver)) {
+        return NO;
+    }
+    return _orig_WAMessage_isPastViewOnceWindow ? ((BOOL (*)(id, SEL))_orig_WAMessage_isPastViewOnceWindow)(receiver, _cmd) : NO;
+}
+
+static IMP _orig_WAMessage_setMessageStatus5 = NULL;
+static void _new_WAMessage_setMessageStatus5(id receiver, SEL _cmd, int status, BOOL sideEffects, BOOL allowRegression, id timestamp, id serverErrorCode) {
+    if ((status == 5 || status == 14) &&
+        [WAImmortalSettings sharedSettings].antiViewOnce &&
+        !waimmortal_isFromMeMessage(receiver) &&
+        waimmortal_isRealViewOnce(receiver)) {
+        return;
+    }
+    if (_orig_WAMessage_setMessageStatus5) {
+        ((void (*)(id, SEL, int, BOOL, BOOL, id, id))_orig_WAMessage_setMessageStatus5)(receiver, _cmd, status, sideEffects, allowRegression, timestamp, serverErrorCode);
+    }
+}
+
 // Hook viewOnceCount / setViewOnceCount: by actual runtime type encoding so builds with scalar
 // counters never pass an integer through an ARC id-returning/accepting trampoline.
 static void waimmortal_installViewOnceCountHooks(void) {
     Class cls = NSClassFromString(@"WAMessage");
     if (!cls) return;
+
+    SEL pastWindowSel = NSSelectorFromString(@"isPastViewOnceWindow");
+    Method pastWindowM = waimmortal_resolveInstanceMethod(cls, pastWindowSel);
+    if (pastWindowM && method_getNumberOfArguments(pastWindowM) == 2) {
+        char rt[16] = {0};
+        method_getReturnType(pastWindowM, rt, sizeof(rt));
+        if (rt[0] == 'B' || rt[0] == 'c') {
+            MSHookMessageEx(cls, pastWindowSel, (IMP)&_new_WAMessage_isPastViewOnceWindow, &_orig_WAMessage_isPastViewOnceWindow);
+        }
+    }
+
+    SEL status5Sel = NSSelectorFromString(@"setMessageStatus:allowExternalSideEffects:allowsSendingStatusRegression:receiptTimestamp:serverErrorCode:");
+    Method status5M = waimmortal_resolveInstanceMethod(cls, status5Sel);
+    if (status5M && method_getNumberOfArguments(status5M) == 7) {
+        char rt[16] = {0}, a2[16] = {0}, a3[16] = {0}, a4[16] = {0}, a5[16] = {0}, a6[16] = {0};
+        method_getReturnType(status5M, rt, sizeof(rt));
+        method_getArgumentType(status5M, 2, a2, sizeof(a2));
+        method_getArgumentType(status5M, 3, a3, sizeof(a3));
+        method_getArgumentType(status5M, 4, a4, sizeof(a4));
+        method_getArgumentType(status5M, 5, a5, sizeof(a5));
+        method_getArgumentType(status5M, 6, a6, sizeof(a6));
+        if (rt[0] == 'v' && a2[0] == 'i' && (a3[0] == 'B' || a3[0] == 'c') &&
+            (a4[0] == 'B' || a4[0] == 'c') && a5[0] == '@' && a6[0] == '@') {
+            MSHookMessageEx(cls, status5Sel, (IMP)&_new_WAMessage_setMessageStatus5, &_orig_WAMessage_setMessageStatus5);
+        }
+    }
 
     SEL getter = @selector(viewOnceCount);
     Method gm = waimmortal_resolveInstanceMethod(cls, getter);
@@ -5724,10 +5995,18 @@ static void waimmortal_logMissingHooks(void) {
         {"WAChatManager", "changeOutgoingChatState:forChatJID:needsChatStateUpdate:isMetaAIMentioned:mentionedAgentJID:", NO},
         {"WAMessageSender", "sendMessage:", NO},
         {"WAMessage", "isViewOnce", NO},
+        {"WAMessage", "isExpired", NO},
+        {"WAMessage", "restoreStateFromViewOnceToEmphemeral", NO},
+        {"WAMessage", "logMessageView", NO},
+        {"WAMessage", "markMessageAsPlayedWithXMPPConnection:", NO},
+        {"WAMessage", "setMessageStatus:allowExternalSideEffects:allowsSendingStatusRegression:receiptTimestamp:", NO},
         {"WAMessage", "saveMediaToCameraRoll", NO},
         {"WAMessage", "isEligibleForPlayedReceipts", NO},
         {"WAMessage", "needsSendPlayedReceipt", NO},
         {"WAViewOnceMessageViewController", "initWithMessage:dependencies:userContext:protectedViewController:", NO},
+        {"_TtC23WAViewOnceMessageViewer43ViewOnceMessageContentDisplayViewController", "viewDidAppear:", NO},
+        {"WAGenericMediaBrowserViewController", "verifyScreenshotProtection", NO},
+        {"WAMediaBrowserViewController", "restrictsMediaActions", NO},
         {"WAMediaBrowserViewController", "updateOverflowMenuItemsForMedia:", NO},
         {"WABlockScreenshotViewProvider", "isProtected", NO},
         {"WAStatusViewerViewController", "markCurrentStatusAsViewed", NO},

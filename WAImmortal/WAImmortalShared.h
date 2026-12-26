@@ -23,9 +23,10 @@ static inline void waimmortal_selectSpoofTarget(NSString *machine, NSInteger rea
     NSString *v16 = @"16.7.16",  *b16 = @"20H392";
     NSString *v17p = @"17.7.12", *b17p = @"21H472";
     NSString *v17 = @"17.7.2",   *b17 = @"21H221";
-    NSString *v18 = @"18.7.13",  *b18 = @"22H401";
-    NSString *v26 = @"26.7.5",   *b26 = @"23H250";
-    NSString *v27 = @"27.3.1",   *b27 = @"24C101";
+    NSString *v18  = @"18.7.13", *b18  = @"22H401";
+    NSString *v26p = @"26.7.5",  *b26p = @"23H250";
+    NSString *v26  = @"26.7.3",  *b26  = @"23H131";
+    NSString *v27  = @"27.3.1",  *b27  = @"24C101";
 
     BOOL iPadOS17Cap = waimmortal_machineMatches(machine, @[], @[@"iPad7,1", @"iPad7,2", @"iPad7,3", @"iPad7,4", @"iPad7,5", @"iPad7,6"]);
     BOOL iPadOS26Cap = waimmortal_machineMatches(machine, @[@"iPad11,"], @[@"iPad8,1", @"iPad8,2", @"iPad8,3", @"iPad8,4", @"iPad8,5", @"iPad8,6", @"iPad8,7", @"iPad8,8"]);
@@ -36,7 +37,8 @@ static inline void waimmortal_selectSpoofTarget(NSString *machine, NSInteger rea
         else if (realMajor == 16)                { version = v16; build = b16; }
         else if (realMajor == 17)                { version = iPadOS17Cap ? v17p : v17; build = iPadOS17Cap ? b17p : b17; }
         else if (realMajor == 18)                { version = v18; build = b18; }
-        else if (realMajor == 26 || iPadOS26Cap) { version = v26; build = b26; }
+        else if (realMajor == 26)                { version = iPadOS26Cap ? v26p : v26; build = iPadOS26Cap ? b26p : b26; }
+        else if (iPadOS26Cap)                    { version = v26p; build = b26p; }
         else                                     { version = v27; build = b27; }
     } else if (waimmortal_machineMatches(machine, @[@"iPhone8,", @"iPhone9,", @"iPod9,", @"iPad5,"], @[])) {
         version = v15; build = b15;
@@ -47,7 +49,7 @@ static inline void waimmortal_selectSpoofTarget(NSString *machine, NSInteger rea
     } else if (waimmortal_machineMatches(machine, @[@"iPhone11,"], @[@"iPad7,11", @"iPad7,12"])) {
         version = v18; build = b18;
     } else if (iPadOS26Cap) {
-        version = v26; build = b26;
+        version = v26p; build = b26p;
     } else if (waimmortal_machineMatches(machine, @[@"iPhone12,", @"iPhone13,", @"iPhone14,", @"iPhone15,", @"iPhone16,",
                                                     @"iPhone17,", @"iPhone18,", @"iPhone19,", @"iPad8,", @"iPad12,",
                                                     @"iPad13,", @"iPad14,", @"iPad15,", @"iPad16,", @"iPad17,"], @[])) {
@@ -104,7 +106,8 @@ static inline BOOL waimmortal_isUsableSpoofOverride(NSString *version, NSString 
     NSString *v = [version stringByTrimmingCharactersInSet:ws];
     NSString *b = [build stringByTrimmingCharactersInSet:ws];
     if ([b lengthOfBytesUsingEncoding:NSUTF8StringEncoding] >= 32) return NO;
-    if (realVersion.length > 0 && [v compare:realVersion options:NSNumericSearch] == NSOrderedAscending) return NO;
+    BOOL realIsNumeric = (realVersion.length > 0 && [realVersion characterAtIndex:0] >= '0' && [realVersion characterAtIndex:0] <= '9');
+    if (realIsNumeric && [v compare:realVersion options:NSNumericSearch] == NSOrderedAscending) return NO;
     return YES;
 }
 

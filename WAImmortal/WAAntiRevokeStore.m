@@ -14,7 +14,6 @@ static os_unfair_lock gWAIRevokedLock = OS_UNFAIR_LOCK_INIT;
 static NSMutableOrderedSet<NSString *> *gWAIRevokedKeys = nil;
 static BOOL gWAIRevokedDirty = NO;
 static BOOL gWAIRevokedSaveScheduled = NO;
-static BOOL gWAIRevokedLoadInProgress = NO;
 static uint64_t gWAIRevokedLastLoadAttemptNs = 0;
 static NSUInteger gWAIRevokedRetryCount = 0;
 static atomic_size_t gWAIRevokedCount = 0;
@@ -52,7 +51,9 @@ uint64_t waimmortal_revokedStoreGeneration(void) {
     return (uint64_t)atomic_load(&gWAIRevokedGeneration);
 }
 
-static BOOL waimmortal_loadRevokedStore(BOOL force) {
+static void waimmortal_writeRevokedStoreNow(void);
+
+static BOOL waimmortal_loadRevokedStoreOnPersistQueue(BOOL force) {
     if (atomic_load(&gWAIRevokedLoadState) == kWAIRevokedStateLoaded) return YES;
 
     uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -62,13 +63,11 @@ static BOOL waimmortal_loadRevokedStore(BOOL force) {
         os_unfair_lock_unlock(&gWAIRevokedLock);
         return YES;
     }
-    if (gWAIRevokedLoadInProgress ||
-        (!force && curState == kWAIRevokedStateLoadFailed &&
-         gWAIRevokedLastLoadAttemptNs != 0 && nowNs - gWAIRevokedLastLoadAttemptNs < kWAILoadRetryIntervalNs)) {
+    if (!force && curState == kWAIRevokedStateLoadFailed &&
+        gWAIRevokedLastLoadAttemptNs != 0 && nowNs - gWAIRevokedLastLoadAttemptNs < kWAILoadRetryIntervalNs) {
         os_unfair_lock_unlock(&gWAIRevokedLock);
         return NO;
     }
-    gWAIRevokedLoadInProgress = YES;
     gWAIRevokedLastLoadAttemptNs = nowNs;
     os_unfair_lock_unlock(&gWAIRevokedLock);
 
@@ -112,8 +111,8 @@ static BOOL waimmortal_loadRevokedStore(BOOL force) {
         }
     }
 
+    BOOL scheduleMergedWrite = NO;
     os_unfair_lock_lock(&gWAIRevokedLock);
-    gWAIRevokedLoadInProgress = NO;
     if (loadSucceeded) {
         BOOL mergedInMemory = NO;
         if (gWAIRevokedKeys.count > 0) {
@@ -134,13 +133,35 @@ static BOOL waimmortal_loadRevokedStore(BOOL force) {
         }
         if (mergedInMemory) {
             gWAIRevokedDirty = YES;
+            if (!gWAIRevokedSaveScheduled) {
+                gWAIRevokedSaveScheduled = YES;
+                scheduleMergedWrite = YES;
+            }
         }
         atomic_store(&gWAIRevokedLoadState, kWAIRevokedStateLoaded);
     } else {
         atomic_store(&gWAIRevokedLoadState, kWAIRevokedStateLoadFailed);
     }
     os_unfair_lock_unlock(&gWAIRevokedLock);
+    if (scheduleMergedWrite) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)), waimmortal_revokedPersistQueue(), ^{
+            waimmortal_writeRevokedStoreNow();
+        });
+    }
     return loadSucceeded;
+}
+
+static BOOL waimmortal_loadRevokedStore(BOOL force) {
+    if (atomic_load(&gWAIRevokedLoadState) == kWAIRevokedStateLoaded) return YES;
+    dispatch_queue_t q = waimmortal_revokedPersistQueue();
+    if (dispatch_get_specific(&kWAIRevokedPersistQueueKey) == &kWAIRevokedPersistQueueKey) {
+        return waimmortal_loadRevokedStoreOnPersistQueue(force);
+    }
+    __block BOOL loaded = NO;
+    dispatch_sync(q, ^{
+        loaded = waimmortal_loadRevokedStoreOnPersistQueue(force);
+    });
+    return loaded;
 }
 
 static void waimmortal_preloadRevokedStoreAsyncInternal(BOOL force, void (^onLoaded)(void)) {
@@ -243,6 +264,14 @@ static void waimmortal_writeRevokedStoreNow(void) {
         return;
     }
 
+    NSString *path = waimmortal_revokedStorePath();
+    if (!path.length) {
+        os_unfair_lock_lock(&gWAIRevokedLock);
+        gWAIRevokedSaveScheduled = NO;
+        os_unfair_lock_unlock(&gWAIRevokedLock);
+        return;
+    }
+
     NSArray<NSString *> *snapshot = nil;
     os_unfair_lock_lock(&gWAIRevokedLock);
     gWAIRevokedSaveScheduled = NO;
@@ -252,8 +281,6 @@ static void waimmortal_writeRevokedStoreNow(void) {
     }
     os_unfair_lock_unlock(&gWAIRevokedLock);
     if (!snapshot) return;
-    NSString *path = waimmortal_revokedStorePath();
-    if (!path.length) return;
     NSString *dir = [path stringByDeletingLastPathComponent];
     [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
     NSError *serErr = nil;

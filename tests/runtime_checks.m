@@ -458,7 +458,11 @@ static void watest_ua_setOsBuildNumber(id self, SEL _cmd, id v) { ((WAPBClientPa
 @property BOOL realViewOnce;
 @property BOOL opened;
 @property BOOL expired;
+@property BOOL restoredToEphemeral;
 @property NSUInteger expirations;
+@property NSUInteger loggedViews;
+@property NSUInteger playedMarks;
+@property int lastMessageStatus;
 @property (strong) id viewOnceCount;
 @property (strong) id mediaItem;
 @property (copy) NSString *mediaPath;
@@ -468,10 +472,16 @@ static void watest_ua_setOsBuildNumber(id self, SEL _cmd, id v) { ((WAPBClientPa
 - (BOOL)shouldExpireViewOnceContent;
 - (BOOL)isViewOnceOpened;
 - (BOOL)isViewOnceExpired;
+- (BOOL)isExpired;
+- (BOOL)isPastViewOnceWindow;
 - (void)setViewOnceOpened:(BOOL)opened;
 - (void)markViewOnceMessageExpiredIfPossible;
 - (void)setViewOnceDefaultExpiration;
 - (void)setViewOnceMessageExpirationDate:(id)date postUpdateNotification:(BOOL)notify;
+- (void)restoreStateFromViewOnceToEmphemeral;
+- (void)logMessageView;
+- (void)markMessageAsPlayedWithXMPPConnection:(id)connection;
+- (void)setMessageStatus:(int)status allowExternalSideEffects:(BOOL)sideEffects allowsSendingStatusRegression:(BOOL)allowRegression receiptTimestamp:(id)timestamp;
 - (BOOL)canSaveMedia;
 - (BOOL)canForwardMedia;
 - (id)saveableMediaItem;
@@ -485,10 +495,19 @@ static void watest_ua_setOsBuildNumber(id self, SEL _cmd, id v) { ((WAPBClientPa
 - (BOOL)shouldExpireViewOnceContent { return YES; }
 - (BOOL)isViewOnceOpened { return self.opened; }
 - (BOOL)isViewOnceExpired { return self.expired; }
+- (BOOL)isExpired { return self.expired; }
+- (BOOL)isPastViewOnceWindow { return self.expired; }
 - (void)setViewOnceOpened:(BOOL)opened { self.opened = opened; }
 - (void)markViewOnceMessageExpiredIfPossible { self.expired = YES; }
 - (void)setViewOnceDefaultExpiration { self.expirations++; }
 - (void)setViewOnceMessageExpirationDate:(id)date postUpdateNotification:(BOOL)notify { self.expirations++; }
+- (void)restoreStateFromViewOnceToEmphemeral { self.restoredToEphemeral = YES; }
+- (void)logMessageView { self.loggedViews++; }
+- (void)markMessageAsPlayedWithXMPPConnection:(id)connection { (void)connection; self.playedMarks++; }
+- (void)setMessageStatus:(int)status allowExternalSideEffects:(BOOL)sideEffects allowsSendingStatusRegression:(BOOL)allowRegression receiptTimestamp:(id)timestamp {
+    (void)sideEffects; (void)allowRegression; (void)timestamp;
+    self.lastMessageStatus = status;
+}
 - (BOOL)canSaveMedia { return NO; }
 - (BOOL)canForwardMedia { return NO; }
 - (id)saveableMediaItem { return [self isViewOnce] ? nil : self.mediaItem; }
@@ -516,12 +535,18 @@ static void watest_ua_setOsBuildNumber(id self, SEL _cmd, id v) { ((WAPBClientPa
 }
 @end
 
+@interface _TtC23WAViewOnceMessageViewer43ViewOnceMessageContentDisplayViewController : UIViewController
+@end
+@implementation _TtC23WAViewOnceMessageViewer43ViewOnceMessageContentDisplayViewController
+@end
+
 @interface WAGenericMediaBrowserViewController : UIViewController
 @property BOOL fullScreen;
 @property BOOL isProtected;
 @property BOOL useNavbarButtons;
 - (BOOL)isFullScreen;
 - (BOOL)shouldAddActionButtonsToNavbar;
+- (BOOL)verifyScreenshotProtection;
 @end
 @implementation WAGenericMediaBrowserViewController
 - (instancetype)init {
@@ -530,6 +555,7 @@ static void watest_ua_setOsBuildNumber(id self, SEL _cmd, id v) { ((WAPBClientPa
 }
 - (BOOL)isFullScreen { return self.fullScreen; }
 - (BOOL)shouldAddActionButtonsToNavbar { return self.useNavbarButtons; }
+- (BOOL)verifyScreenshotProtection { return YES; }
 @end
 
 @interface WAGroupIconViewController : UIViewController
@@ -602,6 +628,7 @@ static void watest_ua_setOsBuildNumber(id self, SEL _cmd, id v) { ((WAPBClientPa
 
 @interface WAChatStorage : NSObject
 @property NSUInteger deletedViewOnceCount;
+@property (strong) id lastDeletedViewOnceArg;
 @property NSUInteger revokedCount;
 - (void)deleteExpiredViewOnceContent:(id)arg1 completion:(id)completion;
 - (void)revokeIncomingMessage:(WAMessage *)message updatedStanzaID:(id)arg2 outOfOrder:(BOOL)arg3 revokeDate:(NSDate *)date deferAction:(id)arg5;
@@ -609,6 +636,7 @@ static void watest_ua_setOsBuildNumber(id self, SEL _cmd, id v) { ((WAPBClientPa
 @implementation WAChatStorage
 - (void)deleteExpiredViewOnceContent:(id)arg1 completion:(id)completion {
     self.deletedViewOnceCount++;
+    self.lastDeletedViewOnceArg = arg1;
     if (completion) ((void (^)(BOOL))completion)(YES);
 }
 - (void)revokeIncomingMessage:(WAMessage *)message updatedStanzaID:(id)arg2 outOfOrder:(BOOL)arg3 revokeDate:(NSDate *)date deferAction:(id)arg5 {
@@ -710,19 +738,31 @@ static void watest_ua_setOsBuildNumber(id self, SEL _cmd, id v) { ((WAPBClientPa
 @property (copy) void (^deferredWDSActionCallback)(void);
 @property BOOL maskedInDeferredWDSGroups;
 @property BOOL maskedInDeferredWDSCallback;
+@property BOOL rawRestrictsMediaActions;
+@property NSUInteger screenshotEvents;
++ (id)newMediaBrowserViewControllerForMediaInMedia:(id)media sendingWithForwardPicker:(BOOL)fwd singleMediaManager:(BOOL)single mediaBrowserAdditionalMenuItemsProviding:(id)prov entryPoint:(long long)ep userContext:(id)ctx restrictsMediaActions:(BOOL)restricts;
 - (id)initWithMediaManager:(id)mgr selectedMedia:(id)media sendingWithForwardPicker:(BOOL)fwd mediaBrowserAdditionalMenuItemsProviding:(id)prov entryPoint:(long long)ep userContext:(id)ctx disableActionAndForward:(BOOL)disableAction restrictsMediaActions:(BOOL)restricts;
+- (BOOL)restrictsMediaActions;
+- (void)userDidTakeScreenshot:(id)note;
 - (void)addSaveToCameraRollActionTo:(id)dest media:(id)media isGroupSuspended:(BOOL)suspended;
 - (void)updateOverflowMenuItemsForMedia:(id)media;
 @end
 @implementation WAMediaBrowserViewController
++ (id)newMediaBrowserViewControllerForMediaInMedia:(id)media sendingWithForwardPicker:(BOOL)fwd singleMediaManager:(BOOL)single mediaBrowserAdditionalMenuItemsProviding:(id)prov entryPoint:(long long)ep userContext:(id)ctx restrictsMediaActions:(BOOL)restricts {
+    (void)single;
+    return [[self alloc] initWithMediaManager:nil selectedMedia:media sendingWithForwardPicker:fwd mediaBrowserAdditionalMenuItemsProviding:prov entryPoint:ep userContext:ctx disableActionAndForward:NO restrictsMediaActions:restricts];
+}
 - (id)initWithMediaManager:(id)mgr selectedMedia:(id)media sendingWithForwardPicker:(BOOL)fwd mediaBrowserAdditionalMenuItemsProviding:(id)prov entryPoint:(long long)ep userContext:(id)ctx disableActionAndForward:(BOOL)disableAction restrictsMediaActions:(BOOL)restricts {
     if ((self = [super init])) {
         self.currentMessage = media;
         self.capturedDisableAction = disableAction;
         self.capturedRestricts = restricts;
+        self.rawRestrictsMediaActions = YES;
     }
     return self;
 }
+- (BOOL)restrictsMediaActions { return self.rawRestrictsMediaActions; }
+- (void)userDidTakeScreenshot:(id)note { (void)note; self.screenshotEvents++; }
 - (void)addSaveToCameraRollActionTo:(id)dest media:(id)media isGroupSuspended:(BOOL)suspended {
     self.maskedDuringAddSave = ![(WAMessage *)media isViewOnce];
     __weak typeof(self) weakSelf = self;
@@ -1770,12 +1810,21 @@ static int checkFullFeatures(void) {
     voMsg.expired = YES;
     CHECK([voMsg isViewOnce] && [voMsg isMessageViewOnce]);
     CHECK([voMsg canOpenViewOnceMessages] && ![voMsg shouldExpireViewOnceContent]);
-    CHECK(![voMsg isViewOnceOpened] && ![voMsg isViewOnceExpired]);
+    CHECK(![voMsg isViewOnceOpened] && ![voMsg isViewOnceExpired] && ![voMsg isExpired] && ![voMsg isPastViewOnceWindow]);
     CHECK([voMsg canSaveMedia] && [voMsg canForwardMedia]);
     [voMsg setViewOnceOpened:YES];
     [voMsg markViewOnceMessageExpiredIfPossible];
     [voMsg setViewOnceDefaultExpiration];
     [voMsg setViewOnceMessageExpirationDate:[NSDate date] postUpdateNotification:YES];
+    [voMsg restoreStateFromViewOnceToEmphemeral];
+    [voMsg logMessageView];
+    [voMsg markMessageAsPlayedWithXMPPConnection:nil];
+    [voMsg setMessageStatus:5 allowExternalSideEffects:YES allowsSendingStatusRegression:NO receiptTimestamp:nil];
+    [voMsg setMessageStatus:14 allowExternalSideEffects:YES allowsSendingStatusRegression:NO receiptTimestamp:nil];
+    CHECK(!voMsg.restoredToEphemeral && voMsg.loggedViews == 0 && voMsg.playedMarks == 0 && voMsg.lastMessageStatus == 0);
+    // Non-opened statuses (e.g. delivered/read = 3) must still pass through on incoming view-once.
+    [voMsg setMessageStatus:3 allowExternalSideEffects:YES allowsSendingStatusRegression:NO receiptTimestamp:nil];
+    CHECK(voMsg.lastMessageStatus == 3);
     voMsg.viewOnceCount = @1;
     CHECK(voMsg.expirations == 0 && voMsg.viewOnceCount == nil);
     [voMsg setValue:@1 forKey:@"_viewOnceCount"];
@@ -1809,6 +1858,28 @@ static int checkFullFeatures(void) {
         WAChatStorage *sentStorage = [WAChatStorage new];
         [sentStorage deleteExpiredViewOnceContent:sentVO completion:nil];
         CHECK(sentStorage.deletedViewOnceCount == 1);
+        // Mixed NSArray batch must filter out incoming view-once while letting outgoing view-once delete.
+        [sentStorage deleteExpiredViewOnceContent:@[voMsg, sentVO] completion:nil];
+        CHECK(sentStorage.deletedViewOnceCount == 2 &&
+              [sentStorage.lastDeletedViewOnceArg isKindOfClass:[NSArray class]] &&
+              [(NSArray *)sentStorage.lastDeletedViewOnceArg isEqualToArray:@[sentVO]]);
+        // Outgoing view-once must still allow played status, view logging, and expiration checks.
+        CHECK([sentVO isExpired] && [sentVO isPastViewOnceWindow]);
+        [sentVO restoreStateFromViewOnceToEmphemeral];
+        [sentVO logMessageView];
+        [sentVO markMessageAsPlayedWithXMPPConnection:nil];
+        [sentVO setMessageStatus:5 allowExternalSideEffects:YES allowsSendingStatusRegression:NO receiptTimestamp:nil];
+        CHECK(sentVO.restoredToEphemeral && sentVO.loggedViews == 1 && sentVO.playedMarks == 1 && sentVO.lastMessageStatus == 5);
+    }
+    // Regular (non-view-once) disappearing messages must still expire and accept status 5.
+    {
+        WAMessage *ephemeralMsg = [WAMessage new];
+        ephemeralMsg.realViewOnce = NO;
+        ephemeralMsg.expired = YES;
+        CHECK([ephemeralMsg isExpired]);
+        [ephemeralMsg markMessageAsPlayedWithXMPPConnection:nil];
+        [ephemeralMsg setMessageStatus:5 allowExternalSideEffects:YES allowsSendingStatusRegression:NO receiptTimestamp:nil];
+        CHECK(ephemeralMsg.playedMarks == 1 && ephemeralMsg.lastMessageStatus == 5);
     }
 
     WABlockScreenshotViewProvider *ssProv = [[WABlockScreenshotViewProvider alloc] initWithIsProtected:YES];
@@ -1832,6 +1903,25 @@ static int checkFullFeatures(void) {
 
     WAMediaBrowserViewController *mbVC = [[WAMediaBrowserViewController alloc] initWithMediaManager:nil selectedMedia:voMsg sendingWithForwardPicker:NO mediaBrowserAdditionalMenuItemsProviding:nil entryPoint:0 userContext:nil disableActionAndForward:YES restrictsMediaActions:YES];
     CHECK(!mbVC.capturedDisableAction && !mbVC.capturedRestricts);
+    CHECK(![mbVC restrictsMediaActions] && ![mbVC verifyScreenshotProtection]);
+    [mbVC userDidTakeScreenshot:nil];
+    CHECK(mbVC.screenshotEvents == 0);
+    WAMediaBrowserViewController *factoryMB = [WAMediaBrowserViewController newMediaBrowserViewControllerForMediaInMedia:voMsg sendingWithForwardPicker:NO singleMediaManager:YES mediaBrowserAdditionalMenuItemsProviding:nil entryPoint:0 userContext:nil restrictsMediaActions:YES];
+    CHECK(factoryMB && !factoryMB.capturedRestricts && ![factoryMB restrictsMediaActions]);
+    // Embedded Swift view-once content display VC as a child VC inside a UINavigationController must use the floating Save button (not an invisible navItem).
+    {
+        UIViewController *hostVC = [UIViewController new];
+        UINavigationController *hostNav = [[UINavigationController alloc] initWithRootViewController:hostVC];
+        _TtC23WAViewOnceMessageViewer43ViewOnceMessageContentDisplayViewController *swiftVO = [_TtC23WAViewOnceMessageViewer43ViewOnceMessageContentDisplayViewController new];
+        [hostVC addChildViewController:swiftVO];
+        [hostVC loadViewIfNeeded];
+        [swiftVO loadViewIfNeeded];
+        [hostVC.view addSubview:swiftVO.view];
+        [swiftVO didMoveToParentViewController:hostVC];
+        [swiftVO viewDidAppear:NO];
+        UIView *swiftFloat = [swiftVO.view viewWithTag:888779];
+        CHECK(hostNav && swiftVO.navigationItem.rightBarButtonItems.count == 0 && swiftFloat && !swiftFloat.hidden);
+    }
     [mbVC addSaveToCameraRollActionTo:nil media:voMsg isGroupSuspended:NO];
     CHECK(mbVC.maskedDuringAddSave && [voMsg isViewOnce]);
     Ivar handlerIvar = class_getInstanceVariable([mbVC.deferredSaveAction class], "_handler");
@@ -2848,7 +2938,10 @@ int main(int argc, char **argv) {
         waimmortal_selectSpoofTarget(@"iPhone14,2", 15, 1, &sv, &sb);
         CHECK([sv isEqualToString:@"15.8.8"] && [sb isEqualToString:@"19H422"]);
         waimmortal_selectSpoofTarget(@"iPhone14,2", 26, 1, &sv, &sb);
+        CHECK([sv isEqualToString:@"26.7.3"] && [sb isEqualToString:@"23H131"]);
+        waimmortal_selectSpoofTarget(@"iPad8,1", 26, 1, &sv, &sb);
         CHECK([sv isEqualToString:@"26.7.5"] && [sb isEqualToString:@"23H250"]);
+        CHECK(waimmortal_isUsableSpoofOverride(@"27.3.2", @"24C105", @"Unknown"));
         waimmortal_selectSpoofTarget(@"iPad8,1", 16, 0, &sv, &sb);
         CHECK([sv isEqualToString:@"26.7.5"] && [sb isEqualToString:@"23H250"]);
         waimmortal_selectSpoofTarget(@"iPad11,6", 15, 0, &sv, &sb);

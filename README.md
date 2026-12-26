@@ -67,6 +67,7 @@ Switching **Spoof Profile** to **Safe** reports the latest patched build on your
 - **Temporarily disabling without uninstalling:** Create an empty file named `WAImmortal.disabled` inside the app data container's `Documents` folder using Filza, then quit and reopen WhatsApp. Delete the file and relaunch to re-enable. Full and Lite share the same marker; WhatsApp Business has its own container.
 - **Custom spoof override (before a tweak update):** In **Full**, set **Custom Spoof Override** under **Firmware Spoofing** in Settings. In **Lite** (or manually in Full), create `Documents/WAImmortal.spoof` containing `<version> <build>` (for example `27.3.2 24C105`) and relaunch WhatsApp. Delete the file or clear the setting to return to the built-in table.
 - **Still seeing `"Update your phone's software to log back in"` or blocked before OTP:** Update to the latest release first, then check **Choicy** or **RootHide Manager** and make sure tweak injection is enabled for WhatsApp / WhatsApp Business. With **Full** installed, shake your phone on the login screen to confirm **WAImmortal Settings** opens.
+- **Checking hook health after a WhatsApp update (Full):** Open **WAImmortal Settings**, scroll to **Firmware Spoofing** and check **Hook Status**. Tap it to view any missing selectors if a new WhatsApp build renamed an internal method.
 - **RootHide / Relaxin jailbreaks:** Convert the rootless `.deb` with **RootHide Patcher** before installing in Sileo and confirm WhatsApp is not on the RootHide blacklist.
 - **Using alongside other WhatsApp tweaks:** Install **WAImmortal Lite** instead of **Full** to keep the OS and expiry bypass without conflicting with other privacy or UI tweaks.
 
@@ -116,6 +117,7 @@ THEOS=~/theos ./tests/run.sh --build-runtime-checks
 On a jailbroken device or test container, run the compiled `waimmortal_runtime_checks` binary against a standalone dylib:
 
 ```bash
+# Modes: on (default), off (WAImmortal.disabled), corrupt (corrupt anti-revoke plist), locked (unreadable store)
 HOME="$TEST_HOME" CFFIXED_USER_HOME="$TEST_HOME" TMPDIR="$TEST_HOME/tmp" \
   ./waimmortal_runtime_checks ./WAImmortal.dylib "$TEST_HOME" on
 ```

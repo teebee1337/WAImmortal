@@ -57,7 +57,7 @@ if [ "$BUILD_RUNTIME" -eq 1 ]; then
         "$SCRIPT_DIR/runtime_checks.m" -o "$OUT"
     ldid -S "$OUT"
     echo "Built $OUT"
-    echo "Run on device with: HOME=\$DIR CFFIXED_USER_HOME=\$DIR TMPDIR=\$DIR/tmp $OUT <WAImmortal.dylib|WAImmortalLite.dylib> \$DIR <on|off>"
+    echo "Run on device with: HOME=\$DIR CFFIXED_USER_HOME=\$DIR TMPDIR=\$DIR/tmp $OUT <WAImmortal.dylib|WAImmortalLite.dylib> \$DIR <on|off|corrupt|locked>"
 fi
 
 echo "=== DONE ($REPO_ROOT) ==="

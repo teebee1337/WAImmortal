@@ -17,4 +17,6 @@ jobs:
           python3 tests/test_settings.py
           python3 tests/test_control.py
           python3 tests/test_locales.py
-          bash -n scripts/build_release.sh WAImmortal/build_standalone.sh WAImmortal_Lite/build_standalone.sh tests/run.sh
+          for script in scripts/build_release.sh WAImmortal/build_standalone.sh WAImmortal_Lite/build_standalone.sh tests/run.sh; do
+            bash -n "$script"
+          done

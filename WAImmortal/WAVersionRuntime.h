@@ -784,7 +784,7 @@ static void waimmortal_prepareSystemVersionSnapshot(void) {
     NSString *dir = [appSupport stringByAppendingPathComponent:@"WAImmortal"];
     NSString *path = [dir stringByAppendingPathComponent:@"SystemVersion.plist"];
     if ([[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil] &&
-        [outData writeToFile:path options:NSDataWritingAtomic error:nil]) {
+        [outData writeToFile:path options:(NSDataWritingAtomic | NSDataWritingFileProtectionNone) error:nil]) {
         chmod(path.fileSystemRepresentation, 0644);
         NSURL *snapshotURL = [NSURL fileURLWithPath:path];
         [snapshotURL setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
