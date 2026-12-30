@@ -39,6 +39,10 @@ Full and Lite `.deb` packages declare `Conflicts`/`Replaces` with each other, so
   - **Media & Audio:** Status Downloader (saves original media files), Save Profile Photos (restores native Save & Share on contact profile photos) and Voice Note Exporter.
   - **Interface:** Hide Meta AI floating button, hide Updates (Status & Channels) or Communities tabs, move or hide Archived chats and optional Shake to Open settings.
 
+**Manual Blue Ticks (Full)** holds up to 500 receipts per chat in memory until you reply. If a receipt can't be queued safely, WAImmortal withholds it. Force-quitting clears the queue. When you turn the feature off or reset settings with receipts pending, choose **Send** for all chats, **Discard** to clear them or **Cancel** to leave everything unchanged.
+
+**Anti-Revoke (Full)** finishes saving deletion markers before closing WhatsApp from the restart prompt. If saving fails, WhatsApp stays open.
+
 ## How the Spoof Works
 
 WAImmortal runs on rootful iOS/iPadOS 14.0+, rootless iOS/iPadOS 15.0 to 18.x and TrollStore iOS 14.0 to 16.6.1, 16.7 RC and 17.0. You do not need to be on the iOS versions listed below.
@@ -67,7 +71,7 @@ Switching **Spoof Profile** to **Safe** reports the latest patched build on your
 - **Temporarily disabling without uninstalling:** Create an empty file named `WAImmortal.disabled` inside the app data container's `Documents` folder using Filza, then quit and reopen WhatsApp. Delete the file and relaunch to re-enable. Full and Lite share the same marker; WhatsApp Business has its own container.
 - **Custom spoof override (before a tweak update):** In **Full**, set **Custom Spoof Override** under **Firmware Spoofing** in Settings. In **Lite** (or manually in Full), create `Documents/WAImmortal.spoof` containing `<version> <build>` (for example `27.3.2 24C105`) and relaunch WhatsApp. Delete the file or clear the setting to return to the built-in table.
 - **Still seeing `"Update your phone's software to log back in"` or blocked before OTP:** Update to the latest release first, then check **Choicy** or **RootHide Manager** and make sure tweak injection is enabled for WhatsApp / WhatsApp Business. With **Full** installed, shake your phone on the login screen to confirm **WAImmortal Settings** opens.
-- **Checking hook health after a WhatsApp update (Full):** Open **WAImmortal Settings**, scroll to **Firmware Spoofing** and check **Hook Status**. Tap it to view any missing selectors if a new WhatsApp build renamed an internal method.
+- **Checking hooks after a WhatsApp update (Full):** Tap **Hook Status** under **Firmware Spoofing**. It lists missing methods separately from hooks that haven't run since launch. Try the feature and reopen Hook Status. A recorded call confirms the hook ran, but the result still needs to be checked. Activity stays in memory and contains no chat data.
 - **RootHide / Relaxin jailbreaks:** Convert the rootless `.deb` with **RootHide Patcher** before installing in Sileo and confirm WhatsApp is not on the RootHide blacklist.
 - **Using alongside other WhatsApp tweaks:** Install **WAImmortal Lite** instead of **Full** to keep the OS and expiry bypass without conflicting with other privacy or UI tweaks.
 
@@ -118,6 +122,7 @@ On a jailbroken device or test container, run the compiled `waimmortal_runtime_c
 
 ```bash
 # Modes: on (default), off (WAImmortal.disabled), corrupt (corrupt anti-revoke plist), locked (unreadable store)
+# Full only: privacy (receipt choices, overflow, hook activity and restart during a write)
 HOME="$TEST_HOME" CFFIXED_USER_HOME="$TEST_HOME" TMPDIR="$TEST_HOME/tmp" \
   ./waimmortal_runtime_checks ./WAImmortal.dylib "$TEST_HOME" on
 ```

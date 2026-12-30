@@ -27,6 +27,7 @@ COMMON_FLAGS=(
     -Wall
     -fvisibility=hidden
     -DWAIMMORTAL_JAILED=1
+    -DWAIMMORTAL_FULL=1
     -I"$SCRIPT_DIR/jailed_include"
     -I"$SCRIPT_DIR"
     -Wno-deprecated-declarations

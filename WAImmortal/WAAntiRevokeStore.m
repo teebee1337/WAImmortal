@@ -347,20 +347,25 @@ void waimmortal_flushRevokedStoreIfNeeded(void) {
     });
 }
 
-void waimmortal_flushRevokedStoreSync(void) {
-    os_unfair_lock_lock(&gWAIRevokedLock);
-    BOOL dirty = gWAIRevokedDirty;
-    os_unfair_lock_unlock(&gWAIRevokedLock);
-    if (!dirty) return;
-
+BOOL waimmortal_flushRevokedStoreSync(void) {
+    // The writer clears dirty before serializing. Always join its queue before testing the flag.
+    __block BOOL saved = NO;
+    void (^flush)(void) = ^{
+        os_unfair_lock_lock(&gWAIRevokedLock);
+        BOOL dirty = gWAIRevokedDirty;
+        os_unfair_lock_unlock(&gWAIRevokedLock);
+        if (dirty) waimmortal_writeRevokedStoreNow();
+        os_unfair_lock_lock(&gWAIRevokedLock);
+        saved = !gWAIRevokedDirty;
+        os_unfair_lock_unlock(&gWAIRevokedLock);
+    };
     dispatch_queue_t q = waimmortal_revokedPersistQueue();
     if (dispatch_get_specific(&kWAIRevokedPersistQueueKey) == &kWAIRevokedPersistQueueKey) {
-        waimmortal_writeRevokedStoreNow();
+        flush();
     } else {
-        dispatch_sync(q, ^{
-            waimmortal_writeRevokedStoreNow();
-        });
+        dispatch_sync(q, flush);
     }
+    return saved;
 }
 
 void waimmortal_markMessageRevokedByKey(NSString *key, void (^onAdded)(void)) {

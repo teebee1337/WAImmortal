@@ -560,7 +560,7 @@ static UIColor *waimmortal_settingsSegmentSelectedColor(void) {
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     switch (section) {
-        case 0: return WAI_LOC(@"Manual Blue Ticks only dispatches read receipts once you actually send a reply in that chat (pending receipts are kept in memory and clear if WhatsApp is force-quit). Freeze Last Seen can also stop WhatsApp from showing you other people's online status.", @"Manuel Mavi Tik, okundu bilgisini yalnızca o sohbette yanıt gönderdiğinizde iletir (bekleyen bilgiler bellekte tutulur ve WhatsApp zorla kapatıldığında temizlenir). Son Görülmeyi Dondur, başkalarının çevrimiçi durumunu görmenizi de engelleyebilir.");
+        case 0: return WAI_LOC(@"Manual Blue Ticks holds receipts until you reply. When turning it off or resetting settings, you can send or discard pending receipts. Force-quitting clears them. Freeze Last Seen may hide other people’s online status.", @"Manuel Mavi Tik, siz yanıt verene kadar okundu bilgisini bekletir. Özelliği kapatırken veya ayarları sıfırlarken bekleyen bilgileri gönderebilir ya da silebilirsiniz. WhatsApp’ı zorla kapatırsanız bu bilgiler silinir. Son Görülmeyi Dondur, başkalarının çevrimiçi durumunu görmenizi engelleyebilir.");
         case 1: return WAI_LOC(@"Confirm Calls prevents accidental calls. Unlimited Pinned Chats and Bypass Forward Limit remove local caps (server limits may still apply). Lock All Chats protects opened conversations only; chat-list previews and search results remain visible.", @"Aramaları Onayla yanlışlıkla aramaları önler. Sınırsız Sabitlenen Sohbet ve İletme Sınırını Aş yerel sınırları kaldırır (sunucu sınırları geçerli olabilir). Tüm Sohbetleri Kilitle yalnızca açılan sohbetleri korur; sohbet listesi önizlemeleri ve arama sonuçları görünür kalır.");
         case 2: return WAI_LOC(@"Hiding the Meta AI button leaves the regular Meta AI chat entry in your chats list intact. With Shake to Open Settings off, use the WAImmortal button in WhatsApp Settings.", @"Meta AI düğmesini gizlemek, sohbet listenizdeki normal Meta AI sohbetini etkilemez. Sallayarak Ayarları Aç kapalıyken WhatsApp Ayarlar'daki WAImmortal simgesini kullanın.");
         case 3: return WAI_LOC(@"Voice Note Exporter enables native Save / Share on voice memos to export them directly to Files.", @"Sesli Not Dışa Aktarıcı, sesli mesajlarda Dosyalar'a kaydetme ve paylaşma seçeneklerini açar.");
@@ -703,16 +703,12 @@ NSString *waimmortal_biometryName(void) {
     if (indexPath.section == 4 && indexPath.row == 4) {
         NSArray<NSString *> *missing = waimmortal_missingHooks();
         NSUInteger total = waimmortal_checkedHooksCount();
+        NSUInteger ran = total - missing.count - waimmortal_unobservedHooks().count;
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
         cell.textLabel.text = WAI_LOC(@"Hook Status", @"Kanca Durumu");
-        if (missing.count == 0) {
-            cell.detailTextLabel.text = [NSString stringWithFormat:WAI_LOC(@"All %lu checked hooks matched", @"Kontrol edilen %lu kancanın tümü eşleşti"), (unsigned long)total];
-            cell.accessoryType = UITableViewCellAccessoryCheckmark;
-        } else {
-            cell.textLabel.textColor = [UIColor systemOrangeColor];
-            cell.detailTextLabel.text = [NSString stringWithFormat:WAI_LOC(@"%lu of %lu hooks missing. Tap to view.", @"%lu / %lu kanca eksik. Görüntülemek için dokunun."), (unsigned long)missing.count, (unsigned long)total];
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        }
+        cell.detailTextLabel.text = [NSString stringWithFormat:WAI_LOC(@"%lu of %lu ran this session. %lu missing.", @"Bu oturumda %lu / %lu kanca çalıştı. %lu eksik."), (unsigned long)ran, (unsigned long)total, (unsigned long)missing.count];
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        if (missing.count) cell.textLabel.textColor = [UIColor systemOrangeColor];
         return cell;
     }
 
@@ -809,6 +805,32 @@ NSString *waimmortal_biometryName(void) {
     }];
 }
 
+- (void)finishReceiptDecision:(WAIReceiptDecision)decision resetting:(BOOL)resetting {
+    if (waimmortal_disableManualTicks(decision)) {
+        if (resetting) {
+            [self applyResetToDefaults];
+        } else {
+            [[WAImmortalSettings sharedSettings] saveSettings];
+            waimmortal_postSettingsChanged(@"manualBlueTicks");
+            [self.tableView reloadData];
+        }
+        return;
+    }
+    NSString *title = resetting ? WAI_LOC(@"Reset Settings?", @"Ayarlar sıfırlansın mı?") : WAI_LOC(@"Turn Off Manual Blue Ticks?", @"Manuel Mavi Tik kapatılsın mı?");
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+        message:WAI_LOC(@"Send pending read receipts for all chats or discard them? Receipts already sent cannot be recalled.", @"Tüm sohbetlerde bekleyen okundu bilgileri gönderilsin mi, silinsin mi? Gönderilen bilgiler geri alınamaz.")
+        preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Send", @"Gönder") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        [weakSelf finishReceiptDecision:WAIReceiptSend resetting:resetting];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Discard", @"Sil") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        [weakSelf finishReceiptDecision:WAIReceiptDiscard resetting:resetting];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Cancel", @"İptal") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 - (void)switchChanged:(UISwitch *)sender {
     const WAIPrefDescriptor *d = waimmortal_descriptorForTag(sender.tag);
     if (!d) return;
@@ -818,20 +840,36 @@ NSString *waimmortal_biometryName(void) {
     }
     WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
     NSString *key = [NSString stringWithUTF8String:d->key];
+    if ([key isEqualToString:@"manualBlueTicks"] && !sender.isOn) {
+        [sender setOn:s.manualBlueTicks animated:NO];
+        [self finishReceiptDecision:WAIReceiptAskIfPending resetting:NO];
+        return;
+    }
     [s setValue:@(sender.isOn) forKey:key];
     [s saveSettings];
     waimmortal_postSettingsChanged(key);
 }
 
+- (BOOL)prepareForRestart {
+    [[WAImmortalSettings sharedSettings] synchronizeSettings];
+    return waimmortal_flushRevokedStoreSync();
+}
+
 - (void)promptRestartForSpoofChange:(NSString *)message {
-    WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:WAI_LOC(@"Restart Required", @"Yeniden Başlatma Gerekli")
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Later", @"Sonra") style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"Close WhatsApp", @"WhatsApp'ı Kapat") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-        [s synchronizeSettings];
-        waimmortal_flushRevokedStoreSync();
+        if (![weakSelf prepareForRestart]) {
+            UIAlertController *failure = [UIAlertController alertControllerWithTitle:WAI_LOC(@"Couldn’t Save Deletion Markers", @"Silinme işaretleri kaydedilemedi")
+                message:WAI_LOC(@"WhatsApp stayed open to avoid losing recent markers. Try again later.", @"Son işaretlerin kaybolmaması için WhatsApp açık kaldı. Daha sonra tekrar deneyin.")
+                preferredStyle:UIAlertControllerStyleAlert];
+            [failure addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"OK", @"Tamam") style:UIAlertActionStyleDefault handler:nil]];
+            [weakSelf presentViewController:failure animated:YES completion:nil];
+            return;
+        }
         exit(0);
     }]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -971,9 +1009,11 @@ NSString *waimmortal_biometryName(void) {
     NSArray<NSString *> *missing = waimmortal_missingHooks();
     NSUInteger total = waimmortal_checkedHooksCount();
     NSString *title = WAI_LOC(@"Hook Status", @"Kanca Durumu");
-    NSString *msg = (missing.count == 0)
-        ? [NSString stringWithFormat:WAI_LOC(@"All %lu checked hook targets were found on this WhatsApp version.", @"Kontrol edilen %lu kanca hedefinin tümü bu WhatsApp sürümünde bulundu."), (unsigned long)total]
-        : [NSString stringWithFormat:WAI_LOC(@"%lu of %lu checked hooks were not found on this WhatsApp build:\n\n%@", @"Kontrol edilen %lu / %lu kanca bu WhatsApp sürümünde bulunamadı:\n\n%@"), (unsigned long)missing.count, (unsigned long)total, [missing componentsJoinedByString:@"\n"]];
+    NSArray<NSString *> *idle = waimmortal_unobservedHooks();
+    NSUInteger ran = total - missing.count - idle.count;
+    NSMutableString *msg = [NSMutableString stringWithFormat:WAI_LOC(@"%lu of %lu ran since launch. A call confirms the hook ran. It doesn’t verify the result. Unused features may stay idle.", @"Uygulama açıldığından beri %lu / %lu kanca çalıştı. Çağrı, kancanın çalıştığını gösterir. Sonucu doğrulamaz. Kullanmadığınız özellikler henüz çağrılmamış olabilir."), (unsigned long)ran, (unsigned long)total];
+    if (missing.count) [msg appendFormat:WAI_LOC(@"\n\nMissing (%lu)\n%@", @"\n\nEksik (%lu)\n%@"), (unsigned long)missing.count, [missing componentsJoinedByString:@"\n"]];
+    if (idle.count) [msg appendFormat:WAI_LOC(@"\n\nNot called yet (%lu)\n%@", @"\n\nHenüz çağrılmadı (%lu)\n%@"), (unsigned long)idle.count, [idle componentsJoinedByString:@"\n"]];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:WAI_LOC(@"OK", @"Tamam") style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -988,6 +1028,10 @@ NSString *waimmortal_biometryName(void) {
 }
 
 - (void)performResetToDefaults {
+    [self finishReceiptDecision:WAIReceiptAskIfPending resetting:YES];
+}
+
+- (void)applyResetToDefaults {
     WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
     BOOL hasFileOverride = [[NSFileManager defaultManager] fileExistsAtPath:waimmortal_spoofOverrideFilePath()];
     BOOL spoofChanged = (s.spoofProfile != 0) ||

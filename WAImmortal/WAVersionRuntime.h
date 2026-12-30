@@ -1,4 +1,5 @@
 #pragma once
+#import "WAIHookActivity.h"
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <CoreFoundation/CoreFoundation.h>
@@ -341,6 +342,12 @@ static void waimmortal_hookUserAgentMethod1(Class targetClass, SEL sel) {
     if (ret[0] != '@' || a2[0] != '@') return;
     IMP orig = method_getImplementation(m);
     IMP hook = imp_implementationWithBlock(^id(id receiver, id arg0) {
+#ifdef WAIMMORTAL_FULL
+        if (!strcmp(sel_getName(sel), "facebookStyleUserAgentWithUnprocessedLanguageWithAbProperties:") &&
+            !strcmp(class_getName(targetClass), "WAGraphQLHTTPUserAgent")) {
+            WAI_OBSERVE(WAGraphQLHTTPUserAgent, sel);
+        }
+#endif
         id ua = ((id (*)(id, SEL, id))orig)(receiver, sel, arg0);
         return waimmortal_rewriteUserAgentString(ua);
     });
@@ -932,6 +939,7 @@ static void waimmortal_installClientPayloadHooks(const char *logTag) {
 
         IMP origGet = method_getImplementation(gm);
         IMP hookGet = imp_implementationWithBlock(^id(id receiver) {
+            if (!i) WAI_OBSERVE(WAPBClientPayload_UserAgent, getter);
             (void)((id(*)(id, SEL))origGet)(receiver, getter);
             return rep;
         });
@@ -941,6 +949,7 @@ static void waimmortal_installClientPayloadHooks(const char *logTag) {
 }
 
 static BOOL _new_DisableOpticCallCameraOnLegacyIOS(id receiver, SEL _cmd) {
+    WAI_OBSERVE(WAABProperties, _cmd);
     return NO;
 }
 

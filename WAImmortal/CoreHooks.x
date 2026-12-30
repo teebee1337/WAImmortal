@@ -3,6 +3,7 @@
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import "WABannerHelpers.h"
+#import "WAIHookActivity.h"
 
 extern BOOL waimmortal_shouldHideOSUpdateBanner(void);
 extern BOOL waimmortal_isNetworkSpoofActive(void);
@@ -158,6 +159,7 @@ extern NSData *waimmortal_coreRewriteSystemVersionData(NSData *data, id pathOrUR
 }
 
 - (id)chooseBestPromotionForSurfaceID:(id)surfaceID triggerID:(id)triggerID {
+    WAI_OBSERVE(WAQuickPromotionsManager, _cmd);
     id promo = %orig(surfaceID, triggerID);
     if (promo && waimmortal_shouldHideOSUpdateBanner() &&
         waimmortal_isOSUpdateQuickPromotion(promo)) {
@@ -190,6 +192,7 @@ extern NSData *waimmortal_coreRewriteSystemVersionData(NSData *data, id pathOrUR
 %hook WABannersManager
 
 - (id)eligibleBannerCell {
+    WAI_OBSERVE(WABannersManager, _cmd);
     id cell = %orig;
     if (cell && waimmortal_shouldHideOSUpdateBanner() &&
         !waimmortal_isProxyObject(cell) &&
@@ -231,6 +234,7 @@ extern NSData *waimmortal_coreRewriteSystemVersionData(NSData *data, id pathOrUR
 %hook WARootViewController
 
 - (bool)isBuildExpired {
+    WAI_OBSERVE(WARootViewController, _cmd);
     return NO;
 }
 
@@ -243,6 +247,7 @@ extern NSData *waimmortal_coreRewriteSystemVersionData(NSData *data, id pathOrUR
 }
 
 - (void)setBuildExpiredByServer {
+    WAI_OBSERVE(WhatsAppAppDelegate, _cmd);
     return;
 }
 
@@ -267,6 +272,7 @@ extern NSData *waimmortal_coreRewriteSystemVersionData(NSData *data, id pathOrUR
 }
 
 - (void)setIphone_jailbroken:(double)jb {
+    WAI_OBSERVE(WamEventDaily, _cmd);
     %orig(0);
 }
 

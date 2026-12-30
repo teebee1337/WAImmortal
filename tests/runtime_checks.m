@@ -1522,7 +1522,115 @@ static int checkAntiRevoke(id settings) {
     return 0;
 }
 
-static int checkManualReceipts(id settings) {
+static int checkReceiptChoices(id settings, WATestReceiptMessage *first, WATestReceiptMessage *second) {
+    XMPPConnectionMain *conn = [XMPPConnectionMain new];
+    conn.userContext = [NSObject new];
+    conn.loggedIn = YES;
+    WAMessageSender *sender = [WAMessageSender new];
+    sender.userContext = conn.userContext;
+    UITableViewController *vc = [NSClassFromString(@"WAImmortalSettingsViewController") new];
+    CHECK(vc);
+    __block UIAlertController *prompt = nil;
+    Method present = class_getInstanceMethod(UIViewController.class, @selector(presentViewController:animated:completion:));
+    IMP capture = imp_implementationWithBlock(^(id receiver, UIViewController *modal, BOOL anim, void (^done)(void)) {
+        prompt = (UIAlertController *)modal;
+    });
+    IMP original = method_setImplementation(present, capture);
+    @try {
+        [settings setValue:@YES forKey:@"manualBlueTicks"];
+        [settings setValue:@NO forKey:@"sendHaptics"];
+        SEL showStatus = NSSelectorFromString(@"showHookStatusDetails");
+        ((void (*)(id, SEL))objc_msgSend)(vc, showStatus);
+        NSString *target = @"XMPPConnectionMain.sendReadReceiptsForMessagesIfNeeded:";
+        CHECK([[prompt.message componentsSeparatedByString:@"\n"] containsObject:target]);
+        [conn sendReadReceiptsForMessagesIfNeeded:@[first, second]];
+        ((void (*)(id, SEL))objc_msgSend)(vc, showStatus);
+        CHECK(prompt && ![[prompt.message componentsSeparatedByString:@"\n"] containsObject:target]);
+        puts("PASS Hook Status moves a real callback out of the idle list");
+        prompt = nil;
+        UISwitch *toggle = [UISwitch new];
+        toggle.tag = 102;
+        void (^turnOff)(void) = ^{
+            toggle.on = NO;
+            ((void (*)(id, SEL, id))objc_msgSend)(vc, NSSelectorFromString(@"switchChanged:"), toggle);
+        };
+        turnOff();
+        CHECK(toggle.on && prompt.actions.count == 3 && !conn.submitted.count);
+        CHECK([prompt.actions[2] style] == UIAlertActionStyleCancel);
+        // Dismissing the prompt without choosing Send or Discard leaves the queue intact.
+        prompt = nil;
+        CHECK([[settings valueForKey:@"manualBlueTicks"] boolValue]);
+        ((void (*)(id, SEL))objc_msgSend)(vc, NSSelectorFromString(@"performResetToDefaults"));
+        CHECK(prompt.actions.count == 3 && ![[settings valueForKey:@"sendHaptics"] boolValue]);
+        UIAlertAction *discard = prompt.actions[1];
+        CHECK(discard.style == UIAlertActionStyleDestructive);
+        void (^drop)(UIAlertAction *) = [discard valueForKey:@"handler"];
+        CHECK(drop);
+        drop(discard);
+        settleMainQueue();
+        CHECK([[settings valueForKey:@"sendHaptics"] boolValue]);
+        CHECK(![[settings valueForKey:@"manualBlueTicks"] boolValue] && !conn.submitted.count);
+        [settings setValue:@YES forKey:@"manualBlueTicks"];
+        [settings setValue:@NO forKey:@"sendHaptics"];
+        [sender sendMessage:first];
+        settleMainQueue();
+        CHECK(!conn.submitted.count);
+        [conn sendReadReceiptsForMessagesIfNeeded:@[first, second]];
+        prompt = nil;
+        turnOff();
+        CHECK(prompt.actions.count == 3);
+        UIAlertAction *send = prompt.actions.firstObject;
+        void (^submit)(UIAlertAction *) = [send valueForKey:@"handler"];
+        CHECK(submit);
+        submit(send);
+        settleMainQueue();
+        CHECK(![[settings valueForKey:@"manualBlueTicks"] boolValue]);
+        CHECK(conn.submitted.count == 2 && [conn.submitted containsObject:first.objectID] && [conn.submitted containsObject:second.objectID]);
+        puts("PASS Receipt switch and reset wait for a decision, discard clears the queue and send submits both chats");
+    } @finally {
+        method_setImplementation(present, original);
+        imp_removeBlock(capture);
+    }
+    return 0;
+}
+
+static int checkReceiptEdges(id settings, WATestReceiptMessage *first) {
+    NSEntityDescription *entity = first.entity;
+    NSManagedObjectContext *context = first.managedObjectContext;
+    WATestReceiptMessage *another = [[WATestReceiptMessage alloc] initWithEntity:entity insertIntoManagedObjectContext:context];
+    another.chatJID = @"another-chat";
+    CHECK([context save:nil]);
+    CHECK(checkReceiptChoices(settings, first, another) == 0);
+    [settings setValue:@YES forKey:@"manualBlueTicks"];
+    XMPPConnectionMain *busy = [XMPPConnectionMain new];
+    busy.userContext = [NSObject new];
+    busy.loggedIn = YES;
+    WATestReceiptMessage *detached = [[WATestReceiptMessage alloc] initWithEntity:entity insertIntoManagedObjectContext:nil];
+    detached.chatJID = @"detached";
+    WATestReceiptMessage *unknown = [[WATestReceiptMessage alloc] initWithEntity:entity insertIntoManagedObjectContext:nil];
+    [busy sendReadReceiptsForMessagesIfNeeded:@[detached, unknown]];
+    CHECK(!busy.submitted.count);
+    NSMutableArray *batch = [NSMutableArray array];
+    for (NSUInteger i = 0; i < 500; ++i) {
+        WATestReceiptMessage *item = [[WATestReceiptMessage alloc] initWithEntity:entity insertIntoManagedObjectContext:context];
+        item.chatJID = first.chatJID;
+        [batch addObject:item];
+    }
+    CHECK([context save:nil]);
+    [busy sendReadReceiptsForMessagesIfNeeded:batch];
+    WAMessageSender *busySender = [WAMessageSender new];
+    busySender.userContext = busy.userContext;
+    [busySender sendMessage:first];
+    [busy sendReadReceiptsForMessagesIfNeeded:@[first]];
+    CHECK(!busy.submitted.count);
+    settleMainQueue();
+    CHECK(busy.submitted.count == 500 && ![busy.submitted containsObject:first.objectID]);
+    puts("PASS Detached, unidentified and overflow receipts stay private during a 500-message flush");
+
+    return 0;
+}
+
+static int checkManualReceipts(id settings, BOOL privacy) {
     NSEntityDescription *entity = [NSEntityDescription new];
     entity.name = @"ReceiptMessage";
     entity.managedObjectClassName = NSStringFromClass(WATestReceiptMessage.class);
@@ -1542,6 +1650,7 @@ static int checkManualReceipts(id settings) {
     second.chatJID = first.chatJID;
     CHECK([context save:nil] && !first.objectID.isTemporaryID && !second.objectID.isTemporaryID);
 
+    if (privacy) CHECK(checkReceiptEdges(settings, first) == 0);
     XMPPConnectionMain *primary = [XMPPConnectionMain new];
     primary.userContext = [NSObject new];
     primary.loggedIn = YES;
@@ -1799,7 +1908,7 @@ static int checkFullFeatures(void) {
     CHECK(checkStatusDownloader(settings) == 0);
     CHECK(checkChatLock(settings) == 0);
 
-    CHECK(checkManualReceipts(settings) == 0);
+    CHECK(checkManualReceipts(settings, NO) == 0);
     CHECK(checkCallConfirm(settings) == 0);
     CHECK(checkAntiRevoke(settings) == 0);
 
@@ -2929,6 +3038,50 @@ static int checkLockedRevokedStore(void) {
     return 0;
 }
 
+static int checkRestartFlush(id settings) {
+    [settings setValue:@YES forKey:@"antiRevoke"];
+    WAMessage *incoming = [WAMessage new];
+    incoming.uniqueKey = @"restart|in-flight";
+    incoming.stanzaID = @"in-flight";
+    incoming.chatJID = @"restart";
+    WAChatStorage *storage = [WAChatStorage new];
+    id vc = [NSClassFromString(@"WAImmortalSettingsViewController") new];
+    CHECK([vc respondsToSelector:NSSelectorFromString(@"prepareForRestart")]);
+    // Pause serialization after the writer takes its snapshot and clears the dirty bit.
+    dispatch_semaphore_t writing = dispatch_semaphore_create(0);
+    dispatch_semaphore_t releaseWriter = dispatch_semaphore_create(0);
+    dispatch_semaphore_t finished = dispatch_semaphore_create(0);
+    SEL encode = @selector(dataWithPropertyList:format:options:error:);
+    Method method = class_getClassMethod(NSPropertyListSerialization.class, encode);
+    IMP original = method_getImplementation(method);
+    IMP pause = imp_implementationWithBlock(^NSData *(id cls, id plist, NSPropertyListFormat format, NSUInteger options, NSError **error) {
+        if ([plist isKindOfClass:NSArray.class] && [plist containsObject:incoming.uniqueKey]) {
+            dispatch_semaphore_signal(writing);
+            dispatch_semaphore_wait(releaseWriter, dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC));
+        }
+        return ((NSData *(*)(id, SEL, id, NSPropertyListFormat, NSUInteger, NSError **))original)(cls, encode, plist, format, options, error);
+    });
+    method_setImplementation(method, pause);
+    [storage revokeIncomingMessage:incoming updatedStanzaID:nil outOfOrder:NO revokeDate:[NSDate date] deferAction:nil];
+    [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationDidEnterBackgroundNotification object:nil];
+    CHECK(dispatch_semaphore_wait(writing, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0);
+    __block BOOL saved = NO;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        saved = ((BOOL (*)(id, SEL))objc_msgSend)(vc, NSSelectorFromString(@"prepareForRestart"));
+        dispatch_semaphore_signal(finished);
+    });
+    CHECK(dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC)) != 0);
+    dispatch_semaphore_signal(releaseWriter);
+    CHECK(dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0 && saved);
+    method_setImplementation(method, original);
+    imp_removeBlock(pause);
+    NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *path = [support stringByAppendingPathComponent:@"WAImmortal/revoked_messages.plist"];
+    CHECK([[NSArray arrayWithContentsOfFile:path] containsObject:incoming.uniqueKey]);
+    puts("PASS Settings waits for an in-flight Anti-Revoke write and the deletion marker reaches disk");
+    return 0;
+}
+
 // Run inside a disposable .app directory with a separate data directory, once per library and mode.
 int main(int argc, char **argv) {
     @autoreleasepool {
@@ -2990,9 +3143,24 @@ int main(int argc, char **argv) {
         CHECK(original && system && version);
         NSString *other = [documents stringByAppendingPathComponent:@"Diagnostic.plist"];
         CHECK([original writeToFile:other atomically:YES]);
+        BOOL privacy = !strcmp(argv[3], "privacy");
+        if (privacy) {
+            // Keep this check in memory even when cfprefsd uses a shared suite outside HOME.
+            Method suite = class_getInstanceMethod(NSUserDefaults.class, @selector(initWithSuiteName:));
+            IMP init = method_getImplementation(suite);
+            method_setImplementation(suite, imp_implementationWithBlock(^id(id obj, NSString *name) {
+                if ([name isEqualToString:@"com.turkbro.waimmortal"]) return nil;
+                return ((id (*)(id, SEL, id))init)(obj, @selector(initWithSuiteName:), name);
+            }));
+        }
         void *handle = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
         if (!handle) fprintf(stderr, "%s\n", dlerror());
         CHECK(handle);
+        if (privacy) {
+            id prefs = [(Class<WATestSettings>)NSClassFromString(@"WAImmortalSettings") sharedSettings];
+            CHECK(prefs && checkManualReceipts(prefs, YES) == 0);
+            return checkRestartFlush(prefs);
+        }
         NSOperatingSystemVersion now = NSProcessInfo.processInfo.operatingSystemVersion;
         CHECK(os.majorVersion == now.majorVersion && os.minorVersion == now.minorVersion && os.patchVersion == now.patchVersion);
         CHECK([UIDevice.currentDevice.systemVersion isEqual:version]);

@@ -11,4 +11,4 @@ FOUNDATION_EXPORT BOOL waimmortal_isMessageRevokedByKey(NSString *key);
 FOUNDATION_EXPORT BOOL waimmortal_isMessageRevokedByKeyNonBlocking(NSString *key);
 FOUNDATION_EXPORT void waimmortal_markMessageRevokedByKey(NSString *key, void (^onAdded)(void));
 FOUNDATION_EXPORT void waimmortal_flushRevokedStoreIfNeeded(void);
-FOUNDATION_EXPORT void waimmortal_flushRevokedStoreSync(void);
+FOUNDATION_EXPORT BOOL waimmortal_flushRevokedStoreSync(void);
