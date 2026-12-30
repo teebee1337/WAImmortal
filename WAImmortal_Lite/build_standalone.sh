@@ -37,6 +37,7 @@ COMMON_FLAGS=(
     -framework UIKit
     -framework CoreGraphics
     -framework QuartzCore
+    -framework Security
     -lobjc
     -install_name @rpath/WAImmortalLite.dylib
 )

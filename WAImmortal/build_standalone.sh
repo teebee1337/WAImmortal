@@ -40,6 +40,7 @@ COMMON_FLAGS=(
     -framework QuartzCore
     -framework Photos
     -framework LocalAuthentication
+    -framework Security
     -lobjc
     -install_name @rpath/WAImmortal.dylib
 )

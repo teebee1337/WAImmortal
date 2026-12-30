@@ -27,6 +27,7 @@ LC_DYLD_CHAINED_FIXUPS = 0x80000034
 SYSTEM_CLASSES = {
     "NSObject", "NSDictionary", "NSMutableDictionary", "NSArray", "NSMutableArray",
     "NSData", "NSMutableData", "NSString", "NSMutableString", "NSBundle", "NSURL",
+    "NSFileManager", "NSUserDefaults",
     "UIView", "UIViewController", "UITabBarController", "UINavigationController",
     "UINavigationItem", "UIWindow", "UIAction", "UIAlertController", "UITableView",
     "UITableViewCell", "UIApplication", "UIScene", "UILabel", "UIButton",
@@ -34,6 +35,8 @@ SYSTEM_CLASSES = {
 
 SYSTEM_C_SYMBOLS = {
     "sysctlbyname", "sysctl", "fopen", "fopen$DARWIN_EXTSN", "CFReadStreamCreateWithFile",
+    "SecItemAdd", "SecItemCopyMatching", "SecItemUpdate", "SecItemDelete",
+    "SecKeyCreateRandomKey", "SecKeyGeneratePair",
 }
 
 LEGACY_ALLOWED_C_SYMBOLS = {

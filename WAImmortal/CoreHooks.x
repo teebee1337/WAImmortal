@@ -39,7 +39,46 @@ extern NSData *waimmortal_coreRewriteSystemVersionData(NSData *data, id pathOrUR
 @interface WDSBanner : UIView
 @end
 
+static BOOL waimmortal_isWhatsAppGroupIdentifier(NSString *groupID) {
+    if (![groupID isKindOfClass:[NSString class]] || groupID.length == 0) return NO;
+    return [groupID hasPrefix:@"group.net.whatsapp."] || [groupID hasPrefix:@"group.com.facebook."];
+}
+
+static NSURL *waimmortal_fallbackAppGroupContainerURL(NSFileManager *fm, NSString *groupID) {
+    if (!waimmortal_isWhatsAppGroupIdentifier(groupID)) return nil;
+    if ([groupID containsString:@"/"] || [groupID containsString:@".."]) return nil;
+    NSString *appSupport = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) firstObject];
+    if (!appSupport.length) return nil;
+    NSString *dir = [[appSupport stringByAppendingPathComponent:@"WAImmortalAppGroups"] stringByAppendingPathComponent:groupID];
+    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    return [NSURL fileURLWithPath:dir isDirectory:YES];
+}
+
 %group WACoreHooks
+
+// Sideload App Group container fallback: only activates when the real entitlement is missing (%orig returns nil).
+%hook NSFileManager
+
+- (NSURL *)containerURLForSecurityApplicationGroupIdentifier:(NSString *)groupIdentifier {
+    NSURL *url = %orig(groupIdentifier);
+    if (url != nil) return url;
+    return waimmortal_fallbackAppGroupContainerURL(self, groupIdentifier);
+}
+
+%end
+
+%hook NSUserDefaults
+
+- (instancetype)initWithSuiteName:(NSString *)suitename {
+    id res = %orig(suitename);
+    if (res != nil) return res;
+    if (waimmortal_isWhatsAppGroupIdentifier(suitename)) {
+        return [NSUserDefaults standardUserDefaults];
+    }
+    return nil;
+}
+
+%end
 
 // Dual-layer SystemVersion.plist hooks
 %hook NSDictionary

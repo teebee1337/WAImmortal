@@ -3,6 +3,7 @@
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <CoreFoundation/CoreFoundation.h>
+#import <Security/Security.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #include <dlfcn.h>
@@ -21,6 +22,7 @@
 
 static NSInteger gRealMajor, gRealMinor, gRealPatch;
 static BOOL gShouldSpoofNetwork;
+static BOOL gIsSideloadedEnv;
 static NSString *gRealVersionStr, *gRealBuildStr, *gNetworkOSVersion, *gNetworkOSBuild, *gDeviceMachine;
 static char gNetworkOSBuildCStr[32];
 static int gBuildVersionMIB[CTL_MAXNAME];
@@ -280,6 +282,25 @@ static BOOL waimmortal_isBoolEncoding(char c) {
     return c == 'B' || c == 'c';
 }
 
+static inline BOOL waimmortal_shouldBypassAttestation(void) {
+    waimmortal_initSpoofConfig();
+    return gShouldSpoofNetwork || gIsSideloadedEnv;
+}
+
+static void waimmortal_hookZeroArgBoolWhenBypassingAttestation(Class cls, SEL sel) {
+    Method m = waimmortal_resolveInstanceMethod(cls, sel);
+    if (!m || method_getNumberOfArguments(m) != 2) return;
+    char ret[16] = {0};
+    method_getReturnType(m, ret, sizeof(ret));
+    if (!waimmortal_isBoolEncoding(ret[0])) return;
+    IMP orig = method_getImplementation(m);
+    IMP hook = imp_implementationWithBlock(^BOOL(id receiver) {
+        if (waimmortal_shouldBypassAttestation()) return NO;
+        return ((BOOL (*)(id, SEL))orig)(receiver, sel);
+    });
+    class_replaceMethod(cls, sel, hook, method_getTypeEncoding(m));
+}
+
 static void waimmortal_hookZeroArgBoolWhenSpoofing(Class cls, SEL sel) {
     Method m = waimmortal_resolveInstanceMethod(cls, sel);
     if (!m || method_getNumberOfArguments(m) != 2) return;
@@ -378,7 +399,7 @@ static void waimmortal_installRegistrationAndIntegrityHooks(const char *logTag) 
     // 1. DCAppAttestService & WAAttestation gating
     Class dcCls = NSClassFromString(@"DCAppAttestService");
     if (dcCls) {
-        waimmortal_hookZeroArgBoolWhenSpoofing(dcCls, NSSelectorFromString(@"isSupported"));
+        waimmortal_hookZeroArgBoolWhenBypassingAttestation(dcCls, NSSelectorFromString(@"isSupported"));
     }
 
     Class abCls = NSClassFromString(@"WAABProperties");
@@ -391,23 +412,21 @@ static void waimmortal_installRegistrationAndIntegrityHooks(const char *logTag) 
             IMP orig = method_getImplementation(rm);
             if (ret[0] == 'q' || ret[0] == 'Q' || ret[0] == 'l' || ret[0] == 'L') {
                 IMP hook = imp_implementationWithBlock(^long long(id receiver) {
-                    waimmortal_initSpoofConfig();
-                    if (gShouldSpoofNetwork) return 0;
+                    if (waimmortal_shouldBypassAttestation()) return 0;
                     return ((long long (*)(id, SEL))orig)(receiver, rolloutSel);
                 });
                 class_replaceMethod(abCls, rolloutSel, hook, method_getTypeEncoding(rm));
             } else if (ret[0] == 'i' || ret[0] == 'I' || ret[0] == 's' || ret[0] == 'S' || waimmortal_isBoolEncoding(ret[0])) {
                 IMP hook = imp_implementationWithBlock(^int(id receiver) {
-                    waimmortal_initSpoofConfig();
-                    if (gShouldSpoofNetwork) return 0;
+                    if (waimmortal_shouldBypassAttestation()) return 0;
                     return ((int (*)(id, SEL))orig)(receiver, rolloutSel);
                 });
                 class_replaceMethod(abCls, rolloutSel, hook, method_getTypeEncoding(rm));
             }
         }
-        waimmortal_hookZeroArgBoolWhenSpoofing(abCls, NSSelectorFromString(@"ios_attestation_enabled"));
-        waimmortal_hookZeroArgBoolWhenSpoofing(abCls, NSSelectorFromString(@"ban_appeals_app_attest_collection"));
-        waimmortal_hookZeroArgBoolWhenSpoofing(abCls, NSSelectorFromString(@"ban_appeals_app_attest_collection_online"));
+        waimmortal_hookZeroArgBoolWhenBypassingAttestation(abCls, NSSelectorFromString(@"ios_attestation_enabled"));
+        waimmortal_hookZeroArgBoolWhenBypassingAttestation(abCls, NSSelectorFromString(@"ban_appeals_app_attest_collection"));
+        waimmortal_hookZeroArgBoolWhenBypassingAttestation(abCls, NSSelectorFromString(@"ban_appeals_app_attest_collection_online"));
     }
 
     NSArray<NSString *> *regAttestNames = @[
@@ -427,8 +446,7 @@ static void waimmortal_installRegistrationAndIntegrityHooks(const char *logTag) 
             if (ret[0] == 'v') {
                 IMP orig = method_getImplementation(pm0);
                 IMP hook = imp_implementationWithBlock(^(id receiver) {
-                    waimmortal_initSpoofConfig();
-                    if (gShouldSpoofNetwork) {
+                    if (waimmortal_shouldBypassAttestation()) {
                         waimmortal_invokeZeroArgVoidIfPresent(receiver, clearCacheSel);
                     }
                     ((void (*)(id, SEL))orig)(receiver, prep0Sel);
@@ -446,8 +464,7 @@ static void waimmortal_installRegistrationAndIntegrityHooks(const char *logTag) 
             if (ret[0] == 'v' && a2[0] == '@') {
                 IMP orig = method_getImplementation(pm);
                 IMP hook = imp_implementationWithBlock(^(id receiver, id completion) {
-                    waimmortal_initSpoofConfig();
-                    if (gShouldSpoofNetwork) {
+                    if (waimmortal_shouldBypassAttestation()) {
                         waimmortal_invokeZeroArgVoidIfPresent(receiver, clearCacheSel);
                     }
                     ((void (*)(id, SEL, id))orig)(receiver, prepSel, completion);
@@ -465,8 +482,7 @@ static void waimmortal_installRegistrationAndIntegrityHooks(const char *logTag) 
             if (ret[0] == '@' && a2[0] == '@') {
                 IMP orig = method_getImplementation(plm);
                 IMP hook = imp_implementationWithBlock(^id(id receiver, id endpoint) {
-                    waimmortal_initSpoofConfig();
-                    if (gShouldSpoofNetwork) {
+                    if (waimmortal_shouldBypassAttestation()) {
                         waimmortal_invokeZeroArgVoidIfPresent(receiver, clearCacheSel);
                         return nil;
                     }
@@ -486,8 +502,7 @@ static void waimmortal_installRegistrationAndIntegrityHooks(const char *logTag) 
             if (ret[0] == '@' && a2[0] == '@' && a3[0] == '@') {
                 IMP orig = method_getImplementation(am);
                 IMP hook = imp_implementationWithBlock(^id(id receiver, id arg0, id arg1) {
-                    waimmortal_initSpoofConfig();
-                    if (gShouldSpoofNetwork) {
+                    if (waimmortal_shouldBypassAttestation()) {
                         waimmortal_invokeZeroArgVoidIfPresent(receiver, clearCacheSel);
                         return nil;
                     }
@@ -509,8 +524,7 @@ static void waimmortal_installRegistrationAndIntegrityHooks(const char *logTag) 
             if (ret[0] == 'v') {
                 IMP orig = method_getImplementation(om);
                 IMP hook = imp_implementationWithBlock(^(id receiver) {
-                    waimmortal_initSpoofConfig();
-                    if (gShouldSpoofNetwork) {
+                    if (waimmortal_shouldBypassAttestation()) {
                         waimmortal_invokeZeroArgVoidIfPresent(receiver, clearSel);
                     }
                     ((void (*)(id, SEL))orig)(receiver, obsSel);
@@ -975,11 +989,232 @@ static void waimmortal_installLegacyCallCameraFix(const char *logTag) {
     NSLog(@"[%s] Disabled broken pre-iOS 17 Optic call camera pipeline on iOS %ld", logTag, (long)gRealMajor);
 }
 
+// Sideload Keychain entitlement fallback: when signed with a regular Apple Developer certificate,
+// WhatsApp's hardcoded Meta keychain access groups (57T9237FN3.*, UKFA9XBX6K.*, group.net.whatsapp.*)
+// fail with errSecMissingEntitlement (-34018), breaking companion QR code generation and registration.
+// Original calls run unmodified first so jailbroken, TrollStore and App Store installs stay untouched.
+static OSStatus (*_orig_SecItemAdd)(CFDictionaryRef, CFTypeRef *);
+static OSStatus (*_orig_SecItemCopyMatching)(CFDictionaryRef, CFTypeRef *);
+static OSStatus (*_orig_SecItemUpdate)(CFDictionaryRef, CFDictionaryRef);
+static OSStatus (*_orig_SecItemDelete)(CFDictionaryRef);
+static SecKeyRef (*_orig_SecKeyCreateRandomKey)(CFDictionaryRef, CFErrorRef *);
+static OSStatus (*_orig_SecKeyGeneratePair)(CFDictionaryRef, SecKeyRef *, SecKeyRef *);
+
+static CFDictionaryRef waimmortal_copySanitizedSecDict(CFDictionaryRef dict, BOOL stripSync, BOOL *outModified) {
+    if (outModified) *outModified = NO;
+    if (!dict) return NULL;
+
+    BOOL hasAccessGroup = CFDictionaryContainsKey(dict, kSecAttrAccessGroup);
+    BOOL hasSync = stripSync && CFDictionaryContainsKey(dict, kSecAttrSynchronizable);
+
+    CFDictionaryRef newPriv = NULL;
+    CFDictionaryRef newPub = NULL;
+    BOOL privMod = NO;
+    BOOL pubMod = NO;
+
+    const void *rawPriv = CFDictionaryGetValue(dict, kSecPrivateKeyAttrs);
+    if (rawPriv && CFGetTypeID(rawPriv) == CFDictionaryGetTypeID()) {
+        newPriv = waimmortal_copySanitizedSecDict((CFDictionaryRef)rawPriv, stripSync, &privMod);
+    }
+    const void *rawPub = CFDictionaryGetValue(dict, kSecPublicKeyAttrs);
+    if (rawPub && CFGetTypeID(rawPub) == CFDictionaryGetTypeID()) {
+        newPub = waimmortal_copySanitizedSecDict((CFDictionaryRef)rawPub, stripSync, &pubMod);
+    }
+
+    if (!hasAccessGroup && !hasSync && !privMod && !pubMod) {
+        if (newPriv) CFRelease(newPriv);
+        if (newPub) CFRelease(newPub);
+        return NULL;
+    }
+
+    CFMutableDictionaryRef mut = CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, dict);
+    if (!mut) {
+        if (newPriv) CFRelease(newPriv);
+        if (newPub) CFRelease(newPub);
+        return NULL;
+    }
+    if (hasAccessGroup) {
+        CFDictionaryRemoveValue(mut, kSecAttrAccessGroup);
+    }
+    if (hasSync) {
+        CFDictionaryRemoveValue(mut, kSecAttrSynchronizable);
+    }
+    if (privMod && newPriv) {
+        CFDictionarySetValue(mut, kSecPrivateKeyAttrs, newPriv);
+    }
+    if (pubMod && newPub) {
+        CFDictionarySetValue(mut, kSecPublicKeyAttrs, newPub);
+    }
+    if (newPriv) CFRelease(newPriv);
+    if (newPub) CFRelease(newPub);
+    if (outModified) *outModified = YES;
+    return mut;
+}
+
+static OSStatus _new_SecItemAdd(CFDictionaryRef attributes, CFTypeRef *result) {
+    OSStatus (*fn)(CFDictionaryRef, CFTypeRef *) = _orig_SecItemAdd ?: &SecItemAdd;
+    OSStatus st = fn(attributes, result);
+    if (st != errSecMissingEntitlement || !attributes) return st;
+
+    BOOL mod = NO;
+    CFDictionaryRef s1 = waimmortal_copySanitizedSecDict(attributes, NO, &mod);
+    if (mod && s1) {
+        st = fn(s1, result);
+        CFRelease(s1);
+    }
+    if (st == errSecMissingEntitlement) {
+        CFDictionaryRef s2 = waimmortal_copySanitizedSecDict(attributes, YES, &mod);
+        if (mod && s2) {
+            st = fn(s2, result);
+            CFRelease(s2);
+        }
+    }
+    return st;
+}
+
+static OSStatus _new_SecItemCopyMatching(CFDictionaryRef query, CFTypeRef *result) {
+    OSStatus (*fn)(CFDictionaryRef, CFTypeRef *) = _orig_SecItemCopyMatching ?: &SecItemCopyMatching;
+    OSStatus st = fn(query, result);
+    if (st != errSecMissingEntitlement || !query) return st;
+
+    BOOL mod = NO;
+    CFDictionaryRef s1 = waimmortal_copySanitizedSecDict(query, NO, &mod);
+    if (mod && s1) {
+        st = fn(s1, result);
+        CFRelease(s1);
+    }
+    if (st == errSecMissingEntitlement) {
+        CFDictionaryRef s2 = waimmortal_copySanitizedSecDict(query, YES, &mod);
+        if (mod && s2) {
+            st = fn(s2, result);
+            CFRelease(s2);
+        }
+    }
+    return st;
+}
+
+static OSStatus _new_SecItemUpdate(CFDictionaryRef query, CFDictionaryRef attributesToUpdate) {
+    OSStatus (*fn)(CFDictionaryRef, CFDictionaryRef) = _orig_SecItemUpdate ?: &SecItemUpdate;
+    OSStatus st = fn(query, attributesToUpdate);
+    if (st != errSecMissingEntitlement) return st;
+
+    BOOL qMod = NO, aMod = NO;
+    CFDictionaryRef sq1 = waimmortal_copySanitizedSecDict(query, NO, &qMod);
+    CFDictionaryRef sa1 = waimmortal_copySanitizedSecDict(attributesToUpdate, NO, &aMod);
+    if (qMod || aMod) {
+        st = fn(sq1 ?: query, sa1 ?: attributesToUpdate);
+    }
+    if (sq1) CFRelease(sq1);
+    if (sa1) CFRelease(sa1);
+
+    if (st == errSecMissingEntitlement) {
+        qMod = NO; aMod = NO;
+        CFDictionaryRef sq2 = waimmortal_copySanitizedSecDict(query, YES, &qMod);
+        CFDictionaryRef sa2 = waimmortal_copySanitizedSecDict(attributesToUpdate, YES, &aMod);
+        if (qMod || aMod) {
+            st = fn(sq2 ?: query, sa2 ?: attributesToUpdate);
+        }
+        if (sq2) CFRelease(sq2);
+        if (sa2) CFRelease(sa2);
+    }
+    return st;
+}
+
+static OSStatus _new_SecItemDelete(CFDictionaryRef query) {
+    OSStatus (*fn)(CFDictionaryRef) = _orig_SecItemDelete ?: &SecItemDelete;
+    OSStatus st = fn(query);
+    if (st != errSecMissingEntitlement || !query) return st;
+
+    BOOL mod = NO;
+    CFDictionaryRef s1 = waimmortal_copySanitizedSecDict(query, NO, &mod);
+    if (mod && s1) {
+        st = fn(s1);
+        CFRelease(s1);
+    }
+    if (st == errSecMissingEntitlement) {
+        CFDictionaryRef s2 = waimmortal_copySanitizedSecDict(query, YES, &mod);
+        if (mod && s2) {
+            st = fn(s2);
+            CFRelease(s2);
+        }
+    }
+    return st;
+}
+
+static SecKeyRef _new_SecKeyCreateRandomKey(CFDictionaryRef parameters, CFErrorRef *error) {
+    SecKeyRef (*fn)(CFDictionaryRef, CFErrorRef *) = _orig_SecKeyCreateRandomKey ?: &SecKeyCreateRandomKey;
+    CFErrorRef localErr = NULL;
+    SecKeyRef key = fn(parameters, &localErr);
+    if (!key && parameters && localErr && CFErrorGetCode(localErr) == errSecMissingEntitlement) {
+        BOOL mod = NO;
+        CFDictionaryRef s1 = waimmortal_copySanitizedSecDict(parameters, NO, &mod);
+        if (mod && s1) {
+            CFRelease(localErr);
+            localErr = NULL;
+            key = fn(s1, &localErr);
+            CFRelease(s1);
+        }
+        if (!key && localErr && CFErrorGetCode(localErr) == errSecMissingEntitlement) {
+            CFDictionaryRef s2 = waimmortal_copySanitizedSecDict(parameters, YES, &mod);
+            if (mod && s2) {
+                CFRelease(localErr);
+                localErr = NULL;
+                key = fn(s2, &localErr);
+                CFRelease(s2);
+            }
+        }
+    }
+    if (error) {
+        *error = localErr;
+    } else if (localErr) {
+        CFRelease(localErr);
+    }
+    return key;
+}
+
+static OSStatus _new_SecKeyGeneratePair(CFDictionaryRef parameters, SecKeyRef *publicKey, SecKeyRef *privateKey) {
+    OSStatus (*fn)(CFDictionaryRef, SecKeyRef *, SecKeyRef *) = _orig_SecKeyGeneratePair ?: &SecKeyGeneratePair;
+    OSStatus st = fn(parameters, publicKey, privateKey);
+    if (st != errSecMissingEntitlement || !parameters) return st;
+
+    BOOL mod = NO;
+    CFDictionaryRef s1 = waimmortal_copySanitizedSecDict(parameters, NO, &mod);
+    if (mod && s1) {
+        st = fn(s1, publicKey, privateKey);
+        CFRelease(s1);
+    }
+    if (st == errSecMissingEntitlement) {
+        CFDictionaryRef s2 = waimmortal_copySanitizedSecDict(parameters, YES, &mod);
+        if (mod && s2) {
+            st = fn(s2, publicKey, privateKey);
+            CFRelease(s2);
+        }
+    }
+    return st;
+}
+
 static void waimmortal_prepareCoreRuntime(const char *logTag) {
     waimmortal_initSpoofConfig();
     waimmortal_prepareSystemVersionSnapshot();
 
-    NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
+    // Detect regular developer-certificate sideloading before CoreHooks hooks NSFileManager.
+    NSBundle *mainBundle = [NSBundle mainBundle];
+    NSString *bid = [mainBundle bundleIdentifier] ?: @"";
+    BOOL officialBID = ([bid isEqualToString:@"net.whatsapp.WhatsApp"] ||
+                        [bid isEqualToString:@"net.whatsapp.WhatsAppSMB"]);
+    NSString *exeName = [mainBundle objectForInfoDictionaryKey:@"CFBundleExecutable"] ?: @"";
+    NSString *primaryGroup = ([bid isEqualToString:@"net.whatsapp.WhatsAppSMB"] ||
+                              [exeName rangeOfString:@"SMB" options:NSCaseInsensitiveSearch].location != NSNotFound)
+        ? @"group.net.whatsapp.WhatsAppSMB.shared"
+        : @"group.net.whatsapp.WhatsApp.shared";
+    NSURL *realGroupURL = [[NSFileManager defaultManager] containerURLForSecurityApplicationGroupIdentifier:primaryGroup];
+    gIsSideloadedEnv = (!officialBID || realGroupURL == nil);
+    if (gIsSideloadedEnv) {
+        NSLog(@"[%s] Sideloaded environment detected (bundleID=%@, primaryGroup=%@); enabling Keychain/AppGroup/AppAttest compatibility",
+              logTag, bid, realGroupURL ? @"ok" : @"missing");
+    }
+
+    NSString *bundlePath = [mainBundle bundlePath];
     NSString *sharedModulesPath = [bundlePath stringByAppendingPathComponent:@"Frameworks/SharedModules.framework/SharedModules"];
     if (!dlopen([sharedModulesPath UTF8String], RTLD_LAZY)) {
         NSLog(@"[%s] SharedModules could not be loaded: %s", logTag, dlerror());
@@ -1000,6 +1235,12 @@ static void waimmortal_installCoreRuntimeHooks(const char *logTag) {
     _orig_WASystemVersionFromOSVersion = (NSString *(*)(NSOperatingSystemVersion))dlsym(RTLD_DEFAULT, "WASystemVersionFromOSVersion");
     _orig_WABuildHTTPUserAgentString = (NSString *(*)(void))dlsym(RTLD_DEFAULT, "WABuildHTTPUserAgentString");
     _orig_METAOSGetVersionString = (NSString *(*)(void))dlsym(RTLD_DEFAULT, "METAOSGetVersionString");
+    _orig_SecItemAdd = (OSStatus (*)(CFDictionaryRef, CFTypeRef *))dlsym(RTLD_NEXT, "SecItemAdd") ?: &SecItemAdd;
+    _orig_SecItemCopyMatching = (OSStatus (*)(CFDictionaryRef, CFTypeRef *))dlsym(RTLD_NEXT, "SecItemCopyMatching") ?: &SecItemCopyMatching;
+    _orig_SecItemUpdate = (OSStatus (*)(CFDictionaryRef, CFDictionaryRef))dlsym(RTLD_NEXT, "SecItemUpdate") ?: &SecItemUpdate;
+    _orig_SecItemDelete = (OSStatus (*)(CFDictionaryRef))dlsym(RTLD_NEXT, "SecItemDelete") ?: &SecItemDelete;
+    _orig_SecKeyCreateRandomKey = (SecKeyRef (*)(CFDictionaryRef, CFErrorRef *))dlsym(RTLD_NEXT, "SecKeyCreateRandomKey") ?: &SecKeyCreateRandomKey;
+    _orig_SecKeyGeneratePair = (OSStatus (*)(CFDictionaryRef, SecKeyRef *, SecKeyRef *))dlsym(RTLD_NEXT, "SecKeyGeneratePair") ?: &SecKeyGeneratePair;
 
     WAHookFnPtr inlineHook = NULL;
 #ifdef WAIMMORTAL_JAILED
@@ -1024,6 +1265,12 @@ static void waimmortal_installCoreRuntimeHooks(const char *logTag) {
         waimmortal_safelyHookSymbol("WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion, inlineHook, logTag);
         waimmortal_safelyHookSymbol("WABuildHTTPUserAgentString", (void *)&_new_WABuildHTTPUserAgentString, (void **)&_orig_WABuildHTTPUserAgentString, inlineHook, logTag);
         waimmortal_safelyHookSymbol("METAOSGetVersionString", (void *)&_new_METAOSGetVersionString, (void **)&_orig_METAOSGetVersionString, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("SecItemAdd", (void *)&_new_SecItemAdd, (void **)&_orig_SecItemAdd, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("SecItemCopyMatching", (void *)&_new_SecItemCopyMatching, (void **)&_orig_SecItemCopyMatching, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("SecItemUpdate", (void *)&_new_SecItemUpdate, (void **)&_orig_SecItemUpdate, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("SecItemDelete", (void *)&_new_SecItemDelete, (void **)&_orig_SecItemDelete, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("SecKeyCreateRandomKey", (void *)&_new_SecKeyCreateRandomKey, (void **)&_orig_SecKeyCreateRandomKey, inlineHook, logTag);
+        waimmortal_safelyHookSymbol("SecKeyGeneratePair", (void *)&_new_SecKeyGeneratePair, (void **)&_orig_SecKeyGeneratePair, inlineHook, logTag);
         waimmortal_safelyHookSymbol("WADeferredCheckMethodExistsInClass", (void *)&_new_WADeferredCheckMethodExistsInClass, NULL, inlineHook, logTag);
         waimmortal_safelyHookSymbol("WAGetIsDeviceJailbroken", (void *)&_new_ReturnNO, NULL, inlineHook, logTag);
         waimmortal_safelyHookSymbol("WADeferredCheckMethodExistsInClassFastCheck", (void *)&_new_ReturnNO, NULL, inlineHook, logTag);
@@ -1049,6 +1296,12 @@ static void waimmortal_installCoreRuntimeHooks(const char *logTag) {
         {"WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion},
         {"WABuildHTTPUserAgentString", (void *)&_new_WABuildHTTPUserAgentString, (void **)&_orig_WABuildHTTPUserAgentString},
         {"METAOSGetVersionString", (void *)&_new_METAOSGetVersionString, (void **)&_orig_METAOSGetVersionString},
+        {"SecItemAdd", (void *)&_new_SecItemAdd, (void **)&_orig_SecItemAdd},
+        {"SecItemCopyMatching", (void *)&_new_SecItemCopyMatching, (void **)&_orig_SecItemCopyMatching},
+        {"SecItemUpdate", (void *)&_new_SecItemUpdate, (void **)&_orig_SecItemUpdate},
+        {"SecItemDelete", (void *)&_new_SecItemDelete, (void **)&_orig_SecItemDelete},
+        {"SecKeyCreateRandomKey", (void *)&_new_SecKeyCreateRandomKey, (void **)&_orig_SecKeyCreateRandomKey},
+        {"SecKeyGeneratePair", (void *)&_new_SecKeyGeneratePair, (void **)&_orig_SecKeyGeneratePair},
         {"WADeferredCheckMethodExistsInClass", (void *)&_new_WADeferredCheckMethodExistsInClass, NULL},
         {"WAGetIsDeviceJailbroken", (void *)&_new_ReturnNO, NULL},
         {"WADeferredCheckMethodExistsInClassFastCheck", (void *)&_new_ReturnNO, NULL},
